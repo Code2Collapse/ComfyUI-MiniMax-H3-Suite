@@ -117,7 +117,21 @@ def director_nodes() -> list:
                                                    MiniMaxH3SaveLastFrame]
     if MiniMaxH3_DirectorAllInOne is not None:
         nodes.append(MiniMaxH3_DirectorAllInOne)
+    nodes.extend(ng_nodes())
     return nodes
+
+
+def ng_nodes() -> list:
+    """Director 1.0.1 NG nodes (upstream ids NG*, ported in slice 2). Own guard: NG failing must not cost the five
+    Director nodes or the pack; inside NG each module is guarded again (ng/nodes/__init__.py)."""
+    if _IMPORT_ERROR is not None:
+        return []   # NG builds on the Director modules (minimax_media/_plan/_core); without them it cannot work
+    try:
+        from .ng.nodes import NODES as _ng
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[MiniMaxSuite] Director NG nodes unavailable: %s", exc)
+        return []
+    return list(_ng)
 
 
 __all__ = [
@@ -129,4 +143,5 @@ __all__ = [
     "deferred_routes",
     "MiniMaxH3_DirectorAllInOne",
     "director_nodes",
+    "ng_nodes",
 ]
