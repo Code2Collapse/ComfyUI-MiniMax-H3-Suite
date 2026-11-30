@@ -4,6 +4,8 @@
 
 GPL-3.0 node pack (see `LICENSE`) for MiniMax H3 production workflows (V3 `io.ComfyNode` API).
 
+> **Recent changes (2026-11-30).** New **H3 Frame-Count Schedule** (MiniMax H3/Sampling): steps and shift_video from the clip length for base / turbo / refine, plus a megapixel budget check. The values are the Varanasi R&D doc's starting points, not measured; the node only outputs numbers.
+
 ## Nodes
 
 Every node shows its stage, its run status and H3 errors in plain English. That status follows the node inside (nested) subgraphs too: the server names such a node `outer:inner`, and the root graph alone never finds it.
