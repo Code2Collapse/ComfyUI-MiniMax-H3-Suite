@@ -49,6 +49,7 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.protected_layer_guard", "MiniMaxH3_ProtectedLayerGuard"),
     (".mmx_nodes.accelerator_conflict", "MiniMaxH3_AcceleratorConflict"),
     (".mmx_nodes.legal_scheduler", "MiniMaxH3_LegalScheduler"),
+    (".mmx_nodes.frame_count_schedule", "MiniMaxH3_FrameCountSchedule"),
     (".mmx_nodes.sigma_shift_locked", "MiniMaxH3_SigmaShiftLocked"),
     (".mmx_nodes.dual_clock_shim", "MiniMaxH3_DualClockShim"),
     (".mmx_nodes.per_frame_denoise", "MiniMaxH3_PerFrameDenoise"),
@@ -324,6 +325,10 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                 from .mmx_nodes.legal_scheduler import MiniMaxH3_LegalScheduler
 
                 nodes.append(MiniMaxH3_LegalScheduler)
+            elif mod_path.endswith("frame_count_schedule"):
+                from .mmx_nodes.frame_count_schedule import MiniMaxH3_FrameCountSchedule
+
+                nodes.append(MiniMaxH3_FrameCountSchedule)
             elif mod_path.endswith("sigma_shift_locked"):
                 from .mmx_nodes.sigma_shift_locked import MiniMaxH3_SigmaShiftLocked
 
