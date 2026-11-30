@@ -21,6 +21,8 @@ NestedTensor — `_video_stream` unpacks it with core's own `unpack_latents`.
 
 # PORTED FROM: ComfyUI-MiniMaxH3-Director by CGlide (GPL-3.0)
 #   https://github.com/  -- see CREDITS.md
+#   Base v0.2.2 (5846ce8). Deliberately NOT synced to v1.0.1: upstream changed this node's schema;
+#   the v1.0.1 logic is in minimax_preview_v1.py (unwired).
 # This pack is GPL-3.0, so the licences agree. The canvas timeline front-end
 # was deliberately not taken; see mmx_nodes/director/__init__.py.
 

@@ -11,6 +11,7 @@ fall out of sync with what was actually generated.
 
 # PORTED FROM: ComfyUI-MiniMaxH3-Director by CGlide (GPL-3.0)
 #   https://github.com/  -- see CREDITS.md
+#   Synced with upstream v1.0.1 (commit 6664d75) by a 3-way merge from v0.2.2 (5846ce8).
 # This pack is GPL-3.0, so the licences agree. The canvas timeline front-end
 # was deliberately not taken; see mmx_nodes/director/__init__.py.
 
@@ -46,8 +47,14 @@ def _silence(seconds):
 def _audio_slice(path, start_sec, dur_sec):
     """Stereo 44.1 kHz slice of a file's soundtrack, silence-padded when short."""
     want = max(1, int(round(dur_sec * AUDIO_SR)))
+    # `path` is a timeline reference relative to the input folder, which is not necessarily
+    # the process's working directory; the video side resolves it, so the audio side must too
+    resolved = media.resolve_input_path(path)
+    if resolved is None:
+        log.warning("[MiniMaxRetake] base video not found in the input folder: %s", path)
+        return _silence(dur_sec)
     try:
-        waveform = media._decode_audio_stereo(path)
+        waveform = media._decode_audio_stereo(resolved)
     except Exception as e:
         log.warning("[MiniMaxRetake] could not read audio from %s: %s", path, e)
         waveform = None

@@ -15,6 +15,7 @@ prompts forbid both, and `_clean()` removes them anyway when the model ignores t
 
 # PORTED FROM: ComfyUI-MiniMaxH3-Director by CGlide (GPL-3.0)
 #   https://github.com/  -- see CREDITS.md
+#   Synced with upstream v1.0.1 (commit 6664d75) by a 3-way merge from v0.2.2 (5846ce8).
 # This pack is GPL-3.0, so the licences agree. The canvas timeline front-end
 # was deliberately not taken; see mmx_nodes/director/__init__.py.
 import logging
@@ -301,9 +302,20 @@ def clean_prompt(text, preset, max_words=0):
     lines = [ln.rstrip() for ln in text.strip().splitlines()]
     # split_audio_music() reads line by line and stops at a blank line, so the Audio: and
     # Music: lines have to sit together at the end with nothing blank between them
-    body, audio, music = [], None, None
-    for ln in lines:
+    body, audio, music, taken = [], None, None, set()
+    labels = ("audio:", "sound:", "sfx:", "music:", "score:")
+    for index, ln in enumerate(lines):
+        if index in taken:
+            continue
         low = ln.strip().lower()
+        if low.startswith(labels) and not ln.partition(":")[2].strip():
+            # A label alone on its line carries the next paragraph: Qwen3-VL 4B wrote "Audio:" and the sound below it,
+            # which became an empty "Audio:" line at the end and the sound as loose prose.
+            following = next((i for i in range(index + 1, len(lines)) if lines[i].strip()), None)
+            if following is not None and not lines[following].strip().lower().startswith(labels):
+                taken.add(following)
+                ln = ln.rstrip() + " " + lines[following].strip()
+                low = ln.strip().lower()
         if low.startswith(("audio:", "sound:", "sfx:")) and audio is None:
             head, _, rest = ln.strip().partition(":")
             audio = "%s: %s" % (head.strip(), _first_sentences(_unwrap(rest), 4))
@@ -409,7 +421,7 @@ class MiniMaxH3EnhancePrompt(io.ComfyNode):
                                 tooltip="Empty = the provider's default (Ollama "
                                         "http://127.0.0.1:11434, LM Studio "
                                         "http://127.0.0.1:1234). http:// is added if you "
-                                        "leave it off. No path — just host and port.", extra_dict={'c2c_section': 'Server'}),
+                                        "leave it off. Host and port; a trailing /v1 is fine.", extra_dict={'c2c_section': 'Server'}),
                 io.String.Input("model", default="", optional=True,
                                 tooltip="Model name. Must be a VISION model — a text-only model "
                                         "will ignore your images without saying so. Empty falls "

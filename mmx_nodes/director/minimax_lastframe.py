@@ -21,6 +21,7 @@ written, and the node body stays about *which* frame.
 
 # PORTED FROM: ComfyUI-MiniMaxH3-Director by CGlide (GPL-3.0)
 #   https://github.com/  -- see CREDITS.md
+#   Synced with upstream v1.0.1 (commit 6664d75) by a 3-way merge from v0.2.2 (5846ce8).
 # This pack is GPL-3.0, so the licences agree. The canvas timeline front-end
 # was deliberately not taken; see mmx_nodes/director/__init__.py.
 

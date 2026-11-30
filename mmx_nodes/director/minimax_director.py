@@ -16,9 +16,11 @@ conditions completely differently from LTX 2.3:
   timeline images resolve to first_frame / last_frame. Images in the middle become
   <Picture i> references instead (ref2va), the closest thing H3 offers.
 
-* Audio: H3 generates native stereo audio jointly with the video, so there is no audio
-  latent to inpaint. Imported audio becomes an <Audio j> reference for voice/music
-  style, and is always also emitted on `combined_audio` for muxing.
+* Audio: H3 generates native stereo audio jointly with the video. A timeline audio clip
+  can be used three ways, chosen per clip: as an <Audio j> reference (the retention marker
+  says whether the signal is only followed or copied), or *locked* — encoded into the
+  target audio stream and held there, so the video is made around sound the model cannot
+  change. Every clip is also on `combined_audio` for muxing, which is the bit-exact copy.
 
 * The reference-video track (the old IC-LoRA track) feeds <Video k> references.
 
@@ -32,18 +34,22 @@ chain node cannot drift from what actually gets encoded.
 
 # PORTED FROM: ComfyUI-MiniMaxH3-Director by CGlide (GPL-3.0)
 #   https://github.com/  -- see CREDITS.md
+#   Synced with upstream v1.0.1 (commit 6664d75) by a 3-way merge from v0.2.2 (5846ce8).
 # This pack is GPL-3.0, so the licences agree. The canvas timeline front-end
 # was deliberately not taken; see mmx_nodes/director/__init__.py.
 
 import json
 import logging
+import math
 
 import torch
 
+import comfy.nested_tensor
 from comfy_api.latest import io
 
 from . import minimax_media as media
 from . import minimax_plan as plan
+from . import minimax_refprep as refprep
 from .minimax_core import core
 
 log = logging.getLogger(__name__)
@@ -83,6 +89,35 @@ def _snap(value, multiple):
     # derived edge never grows past the box. 16:9 at height 768 lands on 1344, H3's native
     # canvas, instead of overshooting to 1376.
     return max(multiple, (int(value) // multiple) * multiple)
+
+
+def lock_audio_latent(latent, encoded, spans, latent_fps):
+    """Put already-encoded audio into the target audio stream and hold it there.
+
+    `spans` are (start, end) seconds into the render window, one per locked clip. Inside
+    them the noise mask is 0, which the sampler reads as "keep"; everywhere else it is 1
+    and the model generates, so the gaps between clips and anything past the last one
+    stay the model's. The video half of the mask is all ones — the picture is free.
+
+    The mask has the audio stream's own shape, the same thing core's LTXVConcatAVLatent
+    builds; a smaller one is broadcast onto the 24-channel video latent and blacks the
+    frames out. `encoded` is cut or zero-padded to the stream's length.
+    """
+    video, audio = latent["samples"].unbind()
+    length = audio.shape[-1]
+    held = encoded[..., :length].to(device=audio.device, dtype=audio.dtype)
+    if held.shape[-1] < length:
+        held = torch.nn.functional.pad(held, (0, length - held.shape[-1]))
+    mask = torch.ones_like(audio)
+    for start, end in spans:
+        first = max(0, int(math.floor(start * latent_fps)))
+        last = min(length, int(math.ceil(end * latent_fps)))
+        if last > first:
+            mask[..., first:last] = 0.0
+    out = dict(latent)
+    out["samples"] = comfy.nested_tensor.NestedTensor((video, held))
+    out["noise_mask"] = comfy.nested_tensor.NestedTensor((torch.ones_like(video), mask))
+    return out
 
 
 def resolve_canvas(mm, custom_width, custom_height, divisible_by, resize_method, first_image):
@@ -396,6 +431,10 @@ class MiniMaxH3Director(io.ComfyNode):
                                      "node here; leave it unconnected to use the panel."),
                 io.Int.Input("height", force_input=True, optional=True, default=0,
                              tooltip="Automation (connection-only). Output height. See width."),
+                io.String.Input("prepend_text", force_input=True, optional=True, default="",
+                                tooltip="Connection-only. Text put in front of the global prompt — LoRA "
+                                        "trigger words from a loader node, say. It is part of the "
+                                        "`prompt` output, but the panel's live preview cannot see it."),
             ],
             outputs=[
                 io.Model.Output(display_name="model",
@@ -465,7 +504,7 @@ class MiniMaxH3Director(io.ComfyNode):
                 override_audio=False, ref_image_size="match",
                 shift_video=12.0, shift_audio=3.0, ref_images=None, ref_image_notes="",
                 start=None, end=None, duration=None,
-                width=None, height=None) -> io.NodeOutput:
+                width=None, height=None, prepend_text="") -> io.NodeOutput:
 
         mm = core()
         tdata = plan.parse_timeline(timeline_data)
@@ -490,7 +529,8 @@ class MiniMaxH3Director(io.ComfyNode):
                                use_custom_audio=use_custom_audio,
                                override_audio=override_audio,
                                extra_ref_image_count=extra_refs,
-                               ref_image_notes=ref_image_notes)
+                               ref_image_notes=ref_image_notes,
+                               prepend_text=prepend_text)
 
         length = p["length"]
         if length > plan.TRAINED_MAX_FRAMES:
@@ -576,11 +616,17 @@ class MiniMaxH3Director(io.ComfyNode):
         if p["ref_mode_on"]:
             ref_image_tensors = load_ref_image_tensors(p["ref_image_slots"], fit, ref_images)
 
-            for seg in p["ref_video_segs"]:
+            for i, seg in enumerate(p["ref_video_segs"]):
                 idx = len(ref_videos)
                 seg_start = float(seg.get("start", 0))
                 seg_len = float(seg.get("length", 1))
-                offset = max(0.0, win_start - seg_start)
+                # Only a clip that reaches into the window has a head the window cuts off. A
+                # clip parked outside it goes whole, on its own trim: the window start is then
+                # nothing to do with the clip, and subtracting it would eat the front of a
+                # reference for a reason that has no bearing on it.
+                offset = (max(0.0, win_start - seg_start)
+                          if plan.overlaps(seg, win_start, win_start + duration_frames)
+                          else 0.0)
                 trim = float(seg.get("trimStart", 0)) + offset
                 # The segment's own length is the answer, capped only at the model card's
                 # ceiling. It used to be floored at 2s as well, which meant trimming a clip
@@ -600,7 +646,9 @@ class MiniMaxH3Director(io.ComfyNode):
                     max_pixels=int(short_edge * short_edge * plan.REF_VIDEO_ASPECT_BUDGET))
                 if frames.shape[0] < 5:
                     log.warning("[MiniMaxDirector] Reference video '%s' is shorter than 5 "
-                                "frames — skipped.", seg.get("fileName", seg["videoFile"]))
+                                "frames — skipped. The prompt still declares it as "
+                                "<Video %d>, so that label and every one after it now name "
+                                "a clip the model was not given.", plan.seg_name(seg), i + 1)
                     continue
                 ref_videos["ref_video_%d" % idx] = frames
                 if override_audio:
@@ -610,10 +658,24 @@ class MiniMaxH3Director(io.ComfyNode):
                     if clip_audio is not None:
                         ref_video_audios["ref_video_audio_%d" % idx] = clip_audio
 
-            for seg in p["ref_audio_segs"]:
+            for i, seg in enumerate(p["ref_audio_segs"]):
                 clip_audio = media.load_audio_segment(seg, fps)
-                if clip_audio is not None:
-                    ref_audios["ref_audio_%d" % len(ref_audios)] = clip_audio
+                if clip_audio is None:
+                    # The prompt is already written, and it numbers <Audio N> by the clip's place
+                    # on the track. Dropping one in silence therefore does not just lose a
+                    # reference: every label from here on names a different clip than the model
+                    # was handed. load_audio_segment has already said why this one failed.
+                    log.warning("[MiniMaxDirector] Reference audio '%s' could not be loaded — "
+                                "the prompt still declares it as <Audio %d>, so that label and "
+                                "every one after it now name a clip the model was not given.",
+                                plan.seg_name(seg), i + 1)
+                    continue
+                seconds = clip_audio["waveform"].shape[-1] / float(clip_audio["sample_rate"])
+                if seconds < plan.REF_AUDIO_MIN_SEC:
+                    log.warning("[MiniMaxDirector] Reference audio '%s' is %.1fs; H3 wants "
+                                "%.0f-%.0fs per clip.", plan.seg_name(seg), seconds,
+                                plan.REF_AUDIO_MIN_SEC, plan.REF_AUDIO_MAX_SEC)
+                ref_audios["ref_audio_%d" % len(ref_audios)] = clip_audio
 
             if first_frame is not None or last_frame is not None:
                 log.info("[MiniMaxDirector] ref2va has no first/last keyframe slot — the "
@@ -636,10 +698,13 @@ class MiniMaxH3Director(io.ComfyNode):
                 raise ValueError(
                     "MiniMax H3 Director: audio references need the audio VAE. Connect "
                     "minimax_h3_audio_vae to the Director's 'audio_vae' input (or turn off "
-                    "the audio track / Override Audio)."
+                    "the audio track / Override Audio, and remove any voice clip from the "
+                    "subject slots)."
                 )
+            ref_videos, ref_video_audios = refprep.grid_references(
+                ref_videos, ref_video_audios, refprep.chunk_frames(length))
             out = mm.MiniMaxH3ReferenceToVideo.execute(
-                clip=clip, vae=vae, audio_vae=audio_vae, prompt=prompt,
+                clip=refprep.h3_clip(clip), vae=vae, audio_vae=audio_vae, prompt=prompt,
                 width=width, height=height, length=length,
                 ref_image_size=ref_image_size,
                 ref_images={"ref_image_%d" % i: t for i, t in enumerate(ref_image_tensors)} or None,
@@ -655,12 +720,33 @@ class MiniMaxH3Director(io.ComfyNode):
                             "they were ignored — switch the toolbar to 'Refs ON (ref2va)' to "
                             "use them as <Picture i> references.", len(middles))
             out = mm.MiniMaxH3ImageToVideo.execute(
-                clip=clip, vae=vae, prompt=prompt,
+                clip=refprep.h3_clip(clip), vae=vae, prompt=prompt,
                 width=width, height=height, length=length,
                 first_frame=first_frame, last_frame=last_frame,
             )
 
         conditioning, latent = _unpack(out)[:2]
+
+        if p["lock_audio_segs"]:
+            if audio_vae is None:
+                raise ValueError(
+                    "MiniMax H3 Director: an audio clip is set to lock, which encodes it into "
+                    "the audio stream and needs the audio VAE. Connect minimax_h3_audio_vae to "
+                    "the Director's 'audio_vae' input, or set the clip back to reference.")
+            window_frames = max(1, int(round(p["actual_seconds"] * fps)))
+            mix = media.build_combined_audio(timeline_data, win_start, window_frames, fps,
+                                             only=plan.is_audio_lock)
+            encoded, _ = mm._encode_ref_audio(audio_vae, mix)
+            spans = []
+            for seg in p["lock_audio_segs"]:
+                seg_start = float(seg.get("start", 0))
+                first = max(seg_start, win_start) - win_start
+                last = min(seg_start + float(seg.get("length", 1)), win_start + window_frames) - win_start
+                spans.append((first / fps, last / fps))
+            latent = lock_audio_latent(latent, encoded, spans, mm.AUDIO_LATENT_FPS)
+            log.info("[MiniMaxDirector] %d audio clip(s) locked into the audio stream "
+                     "(%s); the model generates the rest.", len(spans),
+                     ", ".join("%.2f-%.2fs" % sp for sp in spans))
 
         chosen_model = pick_model(model, model_ref2va, p["ref_mode_on"])
         patched_model = _unpack(mm.MiniMaxH3SigmaShift.execute(
