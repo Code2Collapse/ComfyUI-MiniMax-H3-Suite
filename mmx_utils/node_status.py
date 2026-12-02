@@ -27,6 +27,37 @@ _REGISTERED_ON: set[int] = set()
 
 def register_status(node_type: str, provider: Callable[[], dict]) -> None:
     _PROVIDERS[str(node_type)] = provider
+    mirror_into_cnp()
+
+
+def _cnp_registry():
+    """CNP's provider dict (its ``nodes/_node_status.py``) when that pack is loaded, else None. Found by module shape
+    in sys.modules - never imported (the Suite must work alone)."""
+    import sys
+
+    for name, mod in list(sys.modules.items()):
+        if mod is None or mod is sys.modules.get(__name__) or not name.endswith("nodes._node_status"):
+            continue
+        reg = getattr(mod, "_PROVIDERS", None)
+        if isinstance(reg, dict) and callable(getattr(mod, "register_status", None)):
+            return reg
+    return None
+
+
+def mirror_into_cnp() -> int:
+    """agy plan s2 #5: when CNP's engine copy owns the page it asks only ``/c2c/node_status``, so a Suite provider
+    must also be answerable there. Copies Suite providers into CNP's registry (never replacing CNP's own entry).
+    Runs on every register_status and once at server start (every pack loaded by then, any load order).
+    Returns how many were added."""
+    reg = _cnp_registry()
+    if reg is None:
+        return 0
+    added = 0
+    for k, fn in _PROVIDERS.items():
+        if k not in reg:
+            reg[k] = fn
+            added += 1
+    return added
 
 
 def status_of(node_type: str) -> dict:
@@ -53,4 +84,11 @@ def register_routes(server) -> bool:
             return web.json_response({"error": str(exc)}, status=500)
 
     _REGISTERED_ON.add(id(server))
+    try:  # after every pack has loaded (CNP may load after the Suite)
+        async def _mirror_on_startup(_app) -> None:
+            mirror_into_cnp()
+
+        server.app.on_startup.append(_mirror_on_startup)
+    except Exception as exc:  # noqa: BLE001 - a stub server / frozen app: register_status still mirrors
+        LOG.debug("node status startup mirror not hooked: %s", exc)
     return True

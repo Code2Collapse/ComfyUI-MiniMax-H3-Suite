@@ -161,7 +161,8 @@ export function bindExecutionLifecycle(node, st, { onStart, onAbort }) {
 
   // fe 1.53 sends the executing node's id ITSELF as the detail ("12" or "12:5" inside a subgraph), not {node}
   // (L9.259: the loading state never started and errors never reached the panels)
-  const isMe = (id) => id != null && (findNodeByExecId(id) === node || String(id) === String(node.id));
+  // execution id only: a bare local-id fallback made a subgraph node "5" answer for root node "5" (agy plan s2 #1)
+  const isMe = (id) => isExecIdOf(node, id);
   add("executing", (e) => {
     const d = e.detail;
     const id = d != null && typeof d === "object" ? d.node : d;
@@ -360,7 +361,7 @@ export function vueSyncNodeWidgets(node) {
     w.options = w.options || {};
     w.options.hidden = String(w.type).includes("hidden") || w.hidden === true;
   }
-  if (!document.querySelector(`[data-node-id="${node.id}"]`)) return;   // before the first mount: nothing to nudge
+  if (!vueNodeElement(node)) return;   // before the first mount (or not in the shown graph): nothing to nudge
   if (node.__mecVueNudgePending) return;
   node.__mecVueNudgePending = true;
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -379,7 +380,7 @@ export function vueFitNodeHeight(node) {
   let wait = 60, settle = 3;
   const done = () => { node.__mecVueFitPending = false; };
   const step = () => {
-    const el = document.querySelector(`[data-node-id="${node.id}"]`);
+    const el = vueNodeElement(node);
     if ((!el || node.__mecVueNudgePending) && --wait > 0) { requestAnimationFrame(step); return; }
     if (--settle > 0) { requestAnimationFrame(step); return; }
     if (!el || !node.graph) { done(); return; }
@@ -419,6 +420,24 @@ export function findNodeByExecId(idLike) {
     }
   }
   return node;
+}
+
+/** Whether a server event's node id (plain or "outer:inner") names exactly this node instance. No bare local-id
+ *  fallback: ids are unique per graph only, so "5" inside a subgraph is not root node "5". */
+export function isExecIdOf(node, idLike) {
+  return !!node && idLike != null && idLike !== "" && findNodeByExecId(idLike) === node;
+}
+
+/** The Nodes 2.0 element of `node`, or null. Only the graph on screen is mounted and ids are unique per graph only:
+ *  for a node of another graph (root "5" while subgraph "5" is shown) a document-wide [data-node-id] lookup returns
+ *  the WRONG node's element, so that case answers null. */
+export function vueNodeElement(node) {
+  if (!node || node.id == null) return null;
+  const shown = app?.canvas?.graph;
+  if (shown && node.graph && node.graph !== shown) return null;
+  const id = String(node.id);
+  const sel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/["\\]/g, "\\$&");
+  try { return document.querySelector(`[data-node-id="${sel}"]`); } catch (_e) { return null; }
 }
 
 /** Every node of the workflow, subgraphs included (each subgraph definition visited once). */

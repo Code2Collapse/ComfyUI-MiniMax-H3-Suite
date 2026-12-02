@@ -379,7 +379,7 @@ class MiniMaxH3_ImageResolution(io.ComfyNode):
                             "'source image' copies a connected reference ratio.",
                 ),
                 io.Float.Input(
-                    "megapixels", default=1.00, min=0.10, max=64.00, step=0.10,
+                    "megapixels", default=1.00, min=0.10, max=300.00, step=0.10,
                     tooltip="Target area in ComfyUI megapixels (1 MP = 1024²). "
                             "Above ~1 MP you are outside H3-Base's native training envelope.",
                     extra_dict={'c2c_show_if': {'aspect_ratio': ['source image', '1:1 square', '4:5 portrait', '3:4 portrait', '2:3 portrait', '9:16 portrait', '16:9 landscape', '3:2 landscape', '4:3 landscape', '21:9 ultrawide']}},
@@ -392,9 +392,9 @@ class MiniMaxH3_ImageResolution(io.ComfyNode):
                             "VRAM spikes and soft detail from out-of-distribution resolution.",
                     extra_dict={'c2c_section': 'Size'},
                 ),
-                io.Int.Input("custom_width", default=2048, min=32, max=16384, step=32,
+                io.Int.Input("custom_width", default=2048, min=32, max=32768, step=32,
                              tooltip='Only when aspect_ratio is "custom dimensions".', extra_dict={'c2c_show_if': {'aspect_ratio': ['custom dimensions']}}),
-                io.Int.Input("custom_height", default=2048, min=32, max=16384, step=32,
+                io.Int.Input("custom_height", default=2048, min=32, max=32768, step=32,
                              tooltip='Only when aspect_ratio is "custom dimensions".', extra_dict={'c2c_show_if': {'aspect_ratio': ['custom dimensions']}}),
                 io.Image.Input("source_image", optional=True,
                                tooltip='Required only for aspect_ratio "source image".'),
@@ -451,7 +451,7 @@ class MiniMaxH3_ImageResolutionPreset(io.ComfyNode):
                                tooltip='Only read when aspect_ratio is "source image": its width/height ratio is '
                                        "used (pixels are not used). Error if that option is chosen and nothing "
                                        "is connected."),
-                io.Float.Input("custom_megapixels", default=2.0, min=0.10, max=64.0, step=0.10, optional=True,
+                io.Float.Input("custom_megapixels", default=2.0, min=0.10, max=300.0, step=0.10, optional=True,
                                tooltip='Only when resolution_profile is "custom megapixels".', extra_dict={'c2c_show_if': {'resolution_profile': ['custom megapixels']}}),
                 io.Boolean.Input(
                     "limit_to_native_area", default=False, optional=True,
@@ -511,10 +511,10 @@ class MiniMaxH3_ImagePrepare(io.ComfyNode):
                 io.String.Input("prompt", default="", multiline=True,
                                 tooltip="Describe ONE final still. Video phrasing ('pan left', 'over 3 seconds') "
                                         "makes the temporal packet wander between frames."),
-                io.Int.Input("width", default=1344, min=32, max=16384, step=32,
+                io.Int.Input("width", default=1344, min=32, max=32768, step=32,
                              tooltip="Canvas width in pixels, rounded to the nearest multiple of 32. The empty "
                                      "latent is width/16 wide; sources are fitted to this width."),
-                io.Int.Input("height", default=768, min=32, max=16384, step=32,
+                io.Int.Input("height", default=768, min=32, max=32768, step=32,
                              tooltip="Canvas height in pixels, rounded to the nearest multiple of 32. The empty "
                                      "latent is height/16 tall; sources are fitted to this height."),
                 io.Combo.Input("frame_preset", options=list(FRAME_PRESETS.keys()),
@@ -626,10 +626,10 @@ class MiniMaxH3_TextToImagePrepare(io.ComfyNode):
                                       "input is used in text-to-image."),
                 io.String.Input("prompt", default="", multiline=True,
                                 tooltip="One finished still — not a shot list or storyboard."),
-                io.Int.Input("width", default=1344, min=32, max=16384, step=32,
+                io.Int.Input("width", default=1344, min=32, max=32768, step=32,
                              tooltip="Canvas width in pixels, rounded to the nearest multiple of 32. The empty "
                                      "latent is width/16 wide."),
-                io.Int.Input("height", default=768, min=32, max=16384, step=32,
+                io.Int.Input("height", default=768, min=32, max=32768, step=32,
                              tooltip="Canvas height in pixels, rounded to the nearest multiple of 32. The empty "
                                      "latent is height/16 tall."),
                 io.Combo.Input("quality_profile", options=list(FRAME_PRESETS.keys()),
@@ -695,10 +695,10 @@ class MiniMaxH3_ImageToImagePrepare(io.ComfyNode):
                 io.String.Input("edit_instruction", default="", multiline=True,
                                 tooltip="What to change in the source, as one final still. Refer to the source as "
                                         "<Picture 1>. Motion, camera or timeline words add a warning to the report."),
-                io.Int.Input("width", default=1344, min=32, max=16384, step=32,
+                io.Int.Input("width", default=1344, min=32, max=32768, step=32,
                              tooltip="Canvas width in pixels, rounded to the nearest multiple of 32. The source is "
                                      "fitted to this width; the latent is width/16 wide."),
-                io.Int.Input("height", default=768, min=32, max=16384, step=32,
+                io.Int.Input("height", default=768, min=32, max=32768, step=32,
                              tooltip="Canvas height in pixels, rounded to the nearest multiple of 32. The source "
                                      "is fitted to this height; the latent is height/16 tall."),
                 io.Combo.Input("quality_profile", options=list(FRAME_PRESETS.keys()),
@@ -777,10 +777,10 @@ class MiniMaxH3_ReferenceEditPrepare(io.ComfyNode):
                                        "is used."),
                 io.String.Input("edit_instruction", default="", multiline=True,
                                 tooltip="Refer to inputs as <Picture 1>, <Picture 2>, …"),
-                io.Int.Input("width", default=1344, min=32, max=16384, step=32,
+                io.Int.Input("width", default=1344, min=32, max=32768, step=32,
                              tooltip="Canvas width in pixels, rounded to the nearest multiple of 32. The latent is "
                                      "width/16 wide; also sets the reference area for match_generation_area."),
-                io.Int.Input("height", default=768, min=32, max=16384, step=32,
+                io.Int.Input("height", default=768, min=32, max=32768, step=32,
                              tooltip="Canvas height in pixels, rounded to the nearest multiple of 32. The latent is "
                                      "height/16 tall; also sets the reference area for match_generation_area."),
                 io.Combo.Input("quality_profile", options=list(FRAME_PRESETS.keys()),

@@ -20,6 +20,7 @@ from mmx_utils.dcc_bridge import (
     DCCSequenceError,
     build_retention_payload,
     load_exr_sequence,
+    resolve_exr_paths,
     retention_json_text,
 )
 from mmx_utils.device import run_with_cpu_fallback
@@ -28,6 +29,24 @@ try:
     import comfy.model_management as mm
 except Exception:  # not just ImportError: the comfy_kitchen skew raises AttributeError
     mm = None
+
+
+def _sequence_stamp(exr_sequence: str) -> str:
+    """Matched file names with size + mtime_ns (os.stat only), for fingerprint_inputs."""
+    import os
+
+    try:
+        paths = resolve_exr_paths(exr_sequence)
+    except Exception as exc:  # noqa: BLE001 - empty / missing: execute reports it
+        return f"unresolved:{type(exc).__name__}"
+    parts = [str(len(paths))]
+    for p in paths:
+        try:
+            st = os.stat(p)
+            parts.append(f"{p}|{st.st_size}|{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{p}|missing")
+    return "\n".join(parts)
 
 
 class MiniMaxH3_DCCBridge(io.ComfyNode):
@@ -70,7 +89,11 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, exr_sequence="", sim_type="fluid", interaction_mode="fully_preserved", fps=24.0):
-        return hashlib.md5(f"{exr_sequence}|{sim_type}|{interaction_mode}|{fps}".encode()).hexdigest()
+        h = hashlib.md5(f"{exr_sequence}|{sim_type}|{interaction_mode}|{fps}".encode())
+        # agy plan s2 #7: frames re-rendered in place (same path) must invalidate the cache. Listing + stat only,
+        # never a pixel read; an unresolvable path hashes as such and execute() raises the real error.
+        h.update(_sequence_stamp(exr_sequence).encode())
+        return h.hexdigest()
 
     @classmethod
     def execute(

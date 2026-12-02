@@ -15,8 +15,9 @@
  *  - helpers come from ./shared.js (the Suite's port of _widget_visibility.js); failures go to console.warn;
  *  - model status: GET /c2c/node_status?type=<type> first (CNP's providers), on 404 GET /mmx/node_status (the
  *    Suite's providers, mmx_utils/node_status.py). A type neither pack knows never matches c2c_show_if_status.
- *    While the CNP copy is the active engine only /c2c/node_status is asked: a Suite node must not rely on
- *    c2c_show_if_status until both copies ask both routes (none does today).
+ *    While the CNP copy is the active engine only /c2c/node_status is asked; the Suite's Python side therefore
+ *    mirrors its providers into CNP's registry when CNP is loaded (mmx_utils/node_status.py mirror_into_cnp), so
+ *    both packs' statuses answer on either route whichever engine copy wins.
  *
  * Option keys on an input spec (V3 extra_dict; the V1 adapter maps c2c_* option keys there; core passes them to
  * nodeData.input untouched):

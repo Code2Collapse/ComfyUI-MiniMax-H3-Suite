@@ -381,7 +381,7 @@ def calculate_preset_resolution(
 
     target_mp = RESOLUTION_PROFILES[resolution_profile]
     if target_mp is None:
-        target_mp = max(0.10, min(64.0, float(custom_megapixels)))
+        target_mp = max(0.10, min(300.0, float(custom_megapixels)))  # owner 2026-12-02: up to 300 MP (was 64)
     cap = NATIVE_MAX_PIXELS if limit_to_native_area else None
     width, height = fit_area_to_ratio(target_mp * MEBIPIXEL, ratio, CANVAS_MULTIPLE, cap)
     actual_mp = width * height / MEBIPIXEL

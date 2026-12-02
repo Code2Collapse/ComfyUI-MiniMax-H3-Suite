@@ -39,6 +39,26 @@ const STAGE_COLOR = {
   Authoring: ["overlay2", "#8a8a8a"],
   QC:        ["red",      "#d16a6a"],
   Conditioning: ["lavender", "#9a8fd1"],
+  // agy plan s2 #3: every shipped category gets a stage (pairs re-used from the rows above - no new hues).
+  // Order matters for stageOf's substring fallback: DEPR before Regenerate ("DEPR/Regenerate IC").
+  HDR:       ["yellow",   "#d1a33a"],
+  Color:     ["lavender", "#9a8fd1"],
+  Replace:   ["maroon",   "#c85a7d"],
+  Subject:   ["maroon",   "#c85a7d"],
+  Director:  ["mauve",    "#a07cc8"],
+  Continuation: ["mauve", "#a07cc8"],
+  "Temporal Windows": ["mauve", "#a07cc8"],
+  Bridge:    ["teal",     "#4fb3a5"],
+  Media:     ["teal",     "#4fb3a5"],
+  Audio:     ["sky",      "#5aa8c8"],
+  Control:   ["green",    "#7db35a"],
+  Finish:    ["blue",     "#5a8fc8"],
+  Latent:    ["peach",    "#c8894a"],
+  Image:     ["peach",    "#c8894a"],
+  Diagnostics: ["red",    "#d16a6a"],
+  Job:       ["overlay2", "#8a8a8a"],
+  DEPR:      ["overlay2", "#8a8a8a"],
+  Regenerate: ["peach",   "#c8894a"],
 };
 
 function stageColor(stage) {
@@ -82,8 +102,35 @@ function buildStrip(stage) {
   status.style.cssText =
     "flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.7;";
 
-  el.append(badge, status);
-  return { el, badge, status };
+  // L9 agy #5: copy the full error (message + traceback) - the 3-line strip and the hover both cut it
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "copy";
+  copy.title = "Copy the full error text";
+  copy.style.cssText =
+    "flex:0 0 auto;display:none;padding:0 5px;border-radius:4px;font:10px system-ui,sans-serif;line-height:12px;" +
+    "cursor:pointer;color:var(--c2c-fg, #e8e6f7);background:var(--c2c-bg2, #0c0d23);" +
+    "border:1px solid var(--c2c-surface2, #585b70);";
+  // a stage-less node gets no badge element at all (an empty span still took the flex gap)
+  if (stage) el.append(badge);
+  el.append(status, copy);
+  return { el, badge, status, copy };
+}
+
+/** Clipboard write with the textarea fallback (http:// LAN pages have no navigator.clipboard). Resolves true/false. */
+function copyText(text) {
+  const legacy = () => {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.cssText = "position:fixed;left:-9999px;top:0;";
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand("copy"); ta.remove(); return ok;
+    } catch (_e) { return false; }
+  };
+  try {
+    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(() => true, () => legacy());
+  } catch (_e) { /* fall through */ }
+  return Promise.resolve(legacy());
 }
 
 /** Hover text for an error: the plain-English message, then the exception's own first line (L9.259 - the hover used
@@ -134,6 +181,7 @@ function setStatus(st, text, tone) {
   st.status.style.overflowWrap = err ? "anywhere" : "";
   st.status.title = err ? errorTooltip(text, st.fullError) : "";
   st.ui.el.style.alignItems = err ? "flex-start" : "center";
+  if (st.ui.copy) st.ui.copy.style.display = err ? "" : "none";
   refitStrip(st, err);
 }
 
@@ -188,6 +236,13 @@ app.registerExtension({
         if (!this[ST]) {
           const ui = buildStrip(stage);
           const st = { ui, status: ui.status, t0: 0, fullError: "", node: null, height: 18 };
+          ui.copy.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            copyText(st.fullError || st.status.textContent || "").then((ok) => {
+              ui.copy.textContent = ok ? "copied" : "copy failed";
+              setTimeout(() => { ui.copy.textContent = "copy"; }, 1200);
+            });
+          });
           this[ST] = st;
           // ComfyUI insets a DOM widget by `margin` (default 10) on every side:
           // a 15px slot gave the strip no room and its badge spilled past the
@@ -304,7 +359,7 @@ app.registerExtension({
       st.fullError = raw;                    // full text on hover
       st.state = "error";
       setStatus(st, humaniseH3Error(raw), "error");
-      n.setDirtyCanvas(true, true);
+      n.setDirtyCanvas?.(true, true);
     });
 
     api.addEventListener("execution_interrupted", () => {

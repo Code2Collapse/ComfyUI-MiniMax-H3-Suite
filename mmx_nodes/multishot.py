@@ -58,8 +58,11 @@ class MiniMaxH3_ScriptSplit(io.ComfyNode):
                     "shot_count",
                     default=0,
                     min=0,
-                    max=3,
-                    tooltip="0 = count from the script. 2 = third segment continues scene 2.",
+                    # agy plan s2 #8: was max=3 although split_script_for_workflow fills four outputs (shot_4);
+                    # a script with 4+ shots already reached shot_4 at 0 - only forcing 4 was impossible
+                    max=4,
+                    tooltip="0 = count from the script. 2 = third segment continues scene 2. 4 = fill shot_4 "
+                            "too (the last prompt repeats when the script has fewer).",
                 ),
             ],
             outputs=[
