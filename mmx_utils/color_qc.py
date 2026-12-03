@@ -95,6 +95,26 @@ def _box_lowpass_luma(luma_hw: torch.Tensor, radius: int = 4) -> torch.Tensor:
 HIST_BINS = 16
 CHROMA_MAX = 0.32          # Oklab chroma of the sRGB primaries tops out near 0.32 (blue)
 BAND_PLATEAU = 8           # a visible band: >= 8 px flat on both sides of a one-code step
+SHADOW_CLIP = 0.01         # display luma below this = crushed shadow (L9.422)
+ENTROPY_BINS = 256         # 8-bit display luma histogram for the entropy metric
+
+
+def banding_flatness(frame: torch.Tensor) -> tuple[int, int]:
+    """HEURISTIC (L9.422): among neighbour pairs of 8-bit display luma that differ by at most one code, in rows /
+    columns that contain at least one one-code step, the count that are exactly flat. Returns (flat, smooth). A wide
+    8-bit-quantised gradient gives a ratio near 1 (long plateaus between steps); the same gradient dithered gives much
+    less; flat fields and textured rows (no one-code steps / large steps) do not count."""
+    rgb = frame[..., :3].float().clamp(0.0, 1.0)
+    codes = torch.round((0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) * 255.0)
+    flat, smooth = 0, 0
+    for c in (codes, codes.transpose(0, 1)):
+        if c.shape[1] < 2:
+            continue
+        d = (c[:, 1:] - c[:, :-1]).abs()
+        rows = (d == 1).any(dim=1, keepdim=True)
+        flat += int(((d == 0) & rows).sum().item())
+        smooth += int(((d <= 1) & rows).sum().item())
+    return flat, smooth
 
 
 def _hasler_sums(frame: torch.Tensor) -> torch.Tensor:
@@ -180,6 +200,12 @@ def measure_color_qc(
     luma_hist = torch.zeros(HIST_BINS, dtype=torch.float64)
     band_edges, band_px = 0, 0
     de_frames: list[float] = []
+    chroma_q: list[list[float]] = []
+    rms_contrasts: list[float] = []
+    entropy_hist = torch.zeros(ENTROPY_BINS, dtype=torch.float64)
+    shadow_fracs: list[float] = []
+    flat_n, smooth_n = 0, 0
+    chroma_means: list[float] = []
     if reference is not None and reference.ndim == 3:
         reference = reference.unsqueeze(0)
 
@@ -221,6 +247,18 @@ def measure_color_qc(
         disp = frame[..., :3].float().clamp(0, 1)
         y_disp = 0.2126 * disp[..., 0] + 0.7152 * disp[..., 1] + 0.0722 * disp[..., 2]
         luma_hist += torch.histc(y_disp.cpu(), HIST_BINS, 0, 1).double()
+        # L9.422 appended metrics (nothing above changes)
+        cflat = chroma.reshape(-1).float()
+        if cflat.numel() > 8_000_000:                       # torch.quantile input limit; deterministic stride
+            cflat = cflat[:: math.ceil(cflat.numel() / 8_000_000)]
+        chroma_q.append([float(v) for v in torch.quantile(cflat, torch.tensor([0.5, 0.95, 0.99], device=cflat.device)).tolist()])
+        chroma_means.append(float(chroma.mean().item()))
+        rms_contrasts.append(float(y_disp.std(unbiased=False).item()))
+        entropy_hist += torch.histc(y_disp.cpu(), ENTROPY_BINS, 0, 1).double()
+        shadow_fracs.append(float((y_disp < SHADOW_CLIP).float().mean().item()))
+        fl, sm = banding_flatness(frame)
+        flat_n += fl
+        smooth_n += sm
         e, px = banding_edges(frame)
         band_edges += e
         band_px += px
@@ -278,6 +316,29 @@ def measure_color_qc(
             "delta_e_note": "per-pixel Oklab distance x100 against the reference (the same frame when the reference is "
                             "a clip of equal length, else its first frame); not CIEDE2000",
         })
+
+    # L9.422 appended keys (A/B Quality Metric Lab): existing keys above keep their values and order
+    ep = entropy_hist / max(float(entropy_hist.sum()), 1.0)
+    ep = ep[ep > 0]
+    d_l = [abs(float(ok_means[k][0] - ok_means[k - 1][0])) for k in range(1, len(ok_means))]
+    d_c = [abs(chroma_means[k] - chroma_means[k - 1]) for k in range(1, len(chroma_means))]
+    extra.update({
+        "oklab_chroma_p50": _r(sum(q[0] for q in chroma_q) / b, 5),
+        "oklab_chroma_p95": _r(sum(q[1] for q in chroma_q) / b, 5),
+        "oklab_chroma_p99": _r(sum(q[2] for q in chroma_q) / b, 5),
+        "rms_contrast": _r(sum(rms_contrasts) / b, 5),
+        "luma_entropy_bits": _r(float(-(ep * ep.log2()).sum()), 4),
+        "shadow_clipped_fraction": _r(sum(shadow_fracs) / b, 5),
+        "banding_flatness_ratio": _r(flat_n / smooth_n, 4) if smooth_n else 0.0,
+        "temporal_flicker_dL_mean": _r(sum(d_l) / len(d_l), 5) if d_l else 0.0,
+        "temporal_flicker_dL_max": _r(max(d_l), 5) if d_l else 0.0,
+        "temporal_flicker_dC_mean": _r(sum(d_c) / len(d_c), 5) if d_c else 0.0,
+        "temporal_flicker_dC_max": _r(max(d_c), 5) if d_c else 0.0,
+        "lab_metrics_note": "chroma pXX = per-frame Oklab chroma percentiles averaged over frames; rms_contrast = std "
+                            "of display luma; entropy over 256 display-luma bins (bits, max 8); shadow clip = display "
+                            "luma < 0.01; banding_flatness_ratio heuristic; dL/dC = |frame-to-frame change| of mean "
+                            "Oklab L / mean Oklab chroma",
+    })
 
     metrics = ColorQCMetrics(
         colourfulness=cf_mean,

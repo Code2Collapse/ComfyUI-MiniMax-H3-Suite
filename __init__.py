@@ -173,6 +173,7 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.tiled_vae_decode_stream", "MiniMaxH3_TiledVAEDecodeStream"),
     (".mmx_nodes.vram_budget_planner", "MiniMaxH3_VRAMBudgetPlanner"),
     (".mmx_nodes.film_grain_match", "MiniMaxH3_FilmGrainMatch"),
+    (".mmx_nodes.quality_ab", "MiniMaxH3_QualityAB"),
     (".mmx_nodes.tagged_refs", "MiniMaxH3_TaggedPicture"),
     (".mmx_nodes.tagged_refs", "MiniMaxH3_TaggedVideo"),
     (".mmx_nodes.tagged_refs", "MiniMaxH3_TaggedAudio"),
