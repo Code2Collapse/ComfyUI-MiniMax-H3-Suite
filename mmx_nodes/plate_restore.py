@@ -191,6 +191,19 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
                     tooltip="How far past the edit mask the cast may reach, as a share of the crop height.",
                     extra_dict={'c2c_section': 'Cast', 'c2c_show_if': {'cast_matte': [True]}},
                 ),
+                io.Float.Input(
+                    "grain_match",
+                    default=0.0,
+                    min=0.0,
+                    max=2.0,
+                    step=0.01,
+                    optional=True,
+                    tooltip=(
+                        "Add the plate's measured film grain inside the restored region (1.0 = match the plate, "
+                        "0 = off, output unchanged). Same model as H3 Film Grain Match."
+                    ),
+                    extra_dict={'c2c_section': 'Grain'},
+                ),
             ],
             outputs=[
                 io.Image.Output(
@@ -223,6 +236,7 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
         temporal_lag_check=True,
         cast_matte=False,
         cast_reach=0.07,
+        grain_match=0.0,
     ) -> io.NodeOutput:
         n = _align_frame_counts(cropped_images, original_images, bboxes, edit_mask)
         cropped_images = cropped_images[:n]
@@ -257,5 +271,14 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
             device=dev,
             label="MiniMaxH3_PlateRestore",
         )
+        if grain_match is not None and float(grain_match) > 0.0:
+            from mmx_utils.film_grain import grain_match as _grain_match, summary_text
+
+            images, _, grain_rep = _grain_match(
+                original_images, images, (restore_mask > 0).float(), float(grain_match), 0, True,
+                feather_px=0.0, alpha=restore_mask,
+            )
+            report_dict["grain_match"] = grain_rep
+            report_dict["summary"] = report_dict["summary"] + "\n" + summary_text(grain_rep)
         report_text = json.dumps(report_dict, separators=(",", ":")) + "\n\n" + report_dict["summary"]
         return io.NodeOutput(images, restore_mask, report_text)

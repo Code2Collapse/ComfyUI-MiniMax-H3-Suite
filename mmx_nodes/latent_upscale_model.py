@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -103,7 +104,7 @@ def load(model_name: str, precision: str, device):
 
 
 def upscale(latent, method="model", model_name=U.NO_MODEL, width=1280, height=704, device="auto", precision="fp16",
-            chunk_latent_steps=0, chunk_overlap_steps=4, offload_model=True, cells=None):
+            chunk_latent_steps=0, chunk_overlap_steps=4, offload_model=True, cells=None, spatial_tile_cells=0):
     """``cells`` = (h, w) latent cells to resize to (the sizing planner's content size); else width / height px."""
     video, audio = _parts(latent)
     if method not in U.METHODS:
@@ -132,7 +133,13 @@ def upscale(latent, method="model", model_name=U.NO_MODEL, width=1280, height=70
                 pass
         model = load(model_name, "fp32" if dtype == torch.float32 else precision, dev)
         try:
-            up = U.run_model(model, video, h_out, w_out, dev, dtype, int(chunk_latent_steps), int(chunk_overlap_steps))
+            if int(spatial_tile_cells or 0) > 0:
+                up, tnote = run_tiled(model, video, h_out, w_out, dev, dtype, int(chunk_latent_steps),
+                                      int(chunk_overlap_steps), int(spatial_tile_cells))
+                lines.append(tnote)
+            else:
+                up = U.run_model(model, video, h_out, w_out, dev, dtype, int(chunk_latent_steps),
+                                 int(chunk_overlap_steps))
         finally:
             if offload_model:
                 model.to("cpu")
@@ -170,6 +177,82 @@ def upscale(latent, method="model", model_name=U.NO_MODEL, width=1280, height=70
         out["noise_mask"] = _pack_mask(vm5, am, audio)
         lines.append("the video noise mask was resized with it (nearest)")
     return out, "\n".join(lines)
+
+
+def receptive_radius(model, scale: float) -> int:
+    """Spatial receptive radius in INPUT cells, counted from the conv stack (L9.416): conv_in and each ResBlock's
+    two 3x3x3 convs add 1 cell each before the resize; after it, out-block convs + conv_out add 1 OUTPUT cell each
+    (= 1/scale input cells). TemporalConv is (k,1,1): no spatial reach. Attention blocks (if any) and GroupNorm see
+    the whole tile, so tiling is approximate for them whatever the overlap."""
+    def k(m):
+        ks = getattr(m, "kernel_size", (1, 1, 1))
+        return (int(ks[-1]) - 1) // 2
+    import torch.nn as nn
+    pre = k(model.conv_in) + sum(k(c) for b in model.in_blocks for c in b.modules() if isinstance(c, nn.Conv3d)
+                                 and getattr(c, "groups", 1) == 1 and c.kernel_size[-1] > 1)
+    post = k(model.conv_out) + sum(k(c) for b in model.out_blocks for c in b.modules() if isinstance(c, nn.Conv3d)
+                                   and getattr(c, "groups", 1) == 1 and c.kernel_size[-1] > 1)
+    return int(pre + math.ceil(post / max(scale, 1e-6)))
+
+
+def _axis_tiles(n: int, tile: int, overlap: int, g: int) -> list[tuple[int, int]]:
+    """[(start, end)) input ranges covering [0, n); starts and sizes are multiples of g (so the output grid of
+    every tile lines up exactly with the whole-image resize)."""
+    tile = max(g, (tile // g) * g)
+    if tile >= n:
+        return [(0, n)]
+    step = max(g, ((tile - overlap) // g) * g)
+    out, s = [], 0
+    while s + tile < n:
+        out.append((s, s + tile))
+        s += step
+    last = max(out[-1][0] + g, ((n - tile) // g) * g)       # flush with the edge, on the grid (g divides n)
+    out.append((last, n))
+    return out
+
+
+def _ramp(length: int, lead: int, trail: int) -> torch.Tensor:
+    w = torch.ones(length, dtype=torch.float32)
+    if lead > 0:
+        w[:lead] = torch.linspace(0.0, 1.0, lead + 2)[1:-1]
+    if trail > 0:
+        w[length - trail:] = torch.minimum(w[length - trail:], torch.linspace(1.0, 0.0, trail + 2)[1:-1])
+    return w
+
+
+def run_tiled(model, video, h_out, w_out, device, dtype, chunk=0, chunk_overlap=4, tile_cells=64):
+    """Spatial tiling (L9.416): overlapping input tiles, each upscaled at the same scale, linear-feathered in the
+    output over the overlap. Exact for a conv-only network when overlap >= receptive radius and away from
+    GroupNorm effects; GroupNorm statistics are per tile, so the real network is APPROXIMATE (tolerance tested on a
+    small random network, not measured on the real checkpoint)."""
+    b, c, t, h, w = video.shape
+    scale = ((w_out / w) + (h_out / h)) / 2.0
+    rf = receptive_radius(model, scale)
+    gy, gx = h // math.gcd(h, h_out), w // math.gcd(w, w_out)
+    ov = min(rf, max(0, int(tile_cells) // 2))
+    ys, xs = _axis_tiles(h, int(tile_cells), ov, gy), _axis_tiles(w, int(tile_cells), ov, gx)
+    if len(ys) == 1 and len(xs) == 1:
+        return U.run_model(model, video, h_out, w_out, device, dtype, chunk, chunk_overlap), (
+            f"spatial_tile_cells {tile_cells}: the latent fits one tile, not tiled")
+    out = torch.zeros((b, c, t, h_out, w_out), dtype=torch.float32)
+    wsum = torch.zeros((1, 1, 1, h_out, w_out), dtype=torch.float32)
+    for i, (y0, y1) in enumerate(ys):
+        oy0, oy1 = y0 * h_out // h, y1 * h_out // h
+        for j, (x0, x1) in enumerate(xs):
+            ox0, ox1 = x0 * w_out // w, x1 * w_out // w
+            y = U.run_model(model, video[..., y0:y1, x0:x1], oy1 - oy0, ox1 - ox0, device, dtype, chunk,
+                            chunk_overlap).float()
+            lead_y = (ys[i - 1][1] * h_out // h - oy0) if i > 0 else 0
+            trail_y = (oy1 - ys[i + 1][0] * h_out // h) if i + 1 < len(ys) else 0
+            lead_x = (xs[j - 1][1] * w_out // w - ox0) if j > 0 else 0
+            trail_x = (ox1 - xs[j + 1][0] * w_out // w) if j + 1 < len(xs) else 0
+            wt = (_ramp(oy1 - oy0, max(0, lead_y), max(0, trail_y)).view(-1, 1)
+                  * _ramp(ox1 - ox0, max(0, lead_x), max(0, trail_x)).view(1, -1)).view(1, 1, 1, oy1 - oy0, ox1 - ox0)
+            out[..., oy0:oy1, ox0:ox1] += y * wt
+            wsum[..., oy0:oy1, ox0:ox1] += wt
+    note = (f"spatially tiled: {len(ys)} x {len(xs)} tiles of <= {tile_cells} cells, overlap {ov} cells "
+            f"(conv receptive radius {rf} cells), linear feather; approximate (GroupNorm statistics are per tile)")
+    return (out / wsum.clamp(min=1e-12)).to(video.dtype), note
 
 
 SIZE_BY = A.SIZE_BY
@@ -309,6 +392,13 @@ class MiniMaxH3_LatentUpscaleModel(io.ComfyNode):
                                tooltip="fit = pad: repeat the border cells, or zero latent. Either way the padded "
                                        "area is marked in the noise mask for the next sampler pass to generate.",
                                        extra_dict={"c2c_show_if": {"fit": ["pad"]}}),
+                # L9.416, appended: spatial tiles so very large latents (> ~33 MP) do not run out of memory
+                io.Int.Input("spatial_tile_cells", default=0, min=0, max=1024, step=2, optional=True,
+                             tooltip="0: off (the whole frame in one pass, exact). > 0: run the upscaler over "
+                                     "overlapping tiles of this many INPUT latent cells (16 px each), feathered "
+                                     "together. The overlap is taken from the network's receptive field (capped at "
+                                     "half a tile). Approximate (GroupNorm sees each tile on its own); less memory.",
+                             extra_dict={"c2c_section": "Performance", "c2c_show_if": {"method": ["model"]}}),
             ],
             outputs=[io.Latent.Output(display_name="latent",
                                       tooltip="H3 AV latent with the video half resized to the target cells (audio "
@@ -325,7 +415,7 @@ class MiniMaxH3_LatentUpscaleModel(io.ComfyNode):
     def execute(cls, latent, method="model", model_name=U.NO_MODEL, width=1280, height=704, device="auto",
                 precision="fp16", chunk_latent_steps=0, chunk_overlap_steps=4, offload_model=True,
                 size_by=None, scale=2.0, megapixels=1.0, aspect=None, custom_ratio=None, fit=None, anchor=None,
-                pad_fill=None) -> io.NodeOutput:
+                pad_fill=None, spatial_tile_cells=0) -> io.NodeOutput:
         video, _audio = _parts(latent)
         try:
             plan = A.plan(tuple(video.shape[-2:]), size_by or SIZE_BY[0], width, height, scale, megapixels,
@@ -333,7 +423,8 @@ class MiniMaxH3_LatentUpscaleModel(io.ComfyNode):
         except A.SizingError as exc:
             raise U.UpscalerError(f"H3 Latent Upscale: {exc}") from None
         out, report = upscale(latent, method, model_name, width, height, device, precision, chunk_latent_steps,
-                              chunk_overlap_steps, offload_model, cells=plan.content_cells)
+                              chunk_overlap_steps, offload_model, cells=plan.content_cells,
+                              spatial_tile_cells=int(spatial_tile_cells or 0))
         out, note = frame(out, plan, pad_fill or "edge")
         report = "\n".join(x for x in (plan.report(), report, note) if x)
         return io.NodeOutput(out, report, ui={"text": [report]})

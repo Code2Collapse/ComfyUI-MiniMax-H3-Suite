@@ -791,6 +791,23 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
     return out
 
 
+def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min_cosine: float, window: int) -> dict:
+    """The identity drift check on the ACCEPTED frames (mmx_utils/identity_qc.py), global frame numbers."""
+    from mmx_utils import identity_qc as IQ
+    p = seg["plan"]
+    off, n = accepted_slice(p)
+    if images.shape[0] >= off + n > off:
+        kept, a0 = images[off: off + n], int(p["accepted"][0])
+        fm = None
+        if face_mask is not None:
+            fm = face_mask if face_mask.ndim == 3 else face_mask[..., 0]
+            if fm.shape[0] == images.shape[0]:
+                fm = fm[off: off + n]
+    else:
+        kept, a0, fm = images, 0, face_mask
+    return IQ.identity_check(kept, reference, min_cosine, window, fm, first=a0)
+
+
 class MiniMaxH3_QCGate(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -844,18 +861,40 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                     io.Float.Input("seam_ratio_max", default=1.5, min=0.0, max=20.0, step=0.1,
                                    tooltip="With a plate and continuation: the step into this segment may be at most "
                                            "this many times the steps around it, and this many times the plate's own "
-                                           "ratio there (real motion is not a seam). 0 = do not judge.", extra_dict={'c2c_section': 'Continuity'})],
+                                           "ratio there (real motion is not a seam). 0 = do not judge.", extra_dict={'c2c_section': 'Continuity'}),
+                    io.Image.Input("reference_face", optional=True,
+                                   tooltip="Identity drift check (L9.416): a clear image of the subject's face (several "
+                                           "= averaged). Used only when identity_min_cosine > 0."),
+                    io.Mask.Input("face_mask", optional=True,
+                                  tooltip="Optional face mask of this segment's window: the face is looked for inside "
+                                          "its box (tiny faces are upscaled to 224 px first). Without it the detector's "
+                                          "face closest to the reference is used."),
+                    io.Float.Input("identity_min_cosine", default=0.0, min=0.0, max=1.0, step=0.01,
+                                   tooltip="0 = off (the gate behaves exactly as before). ArcFace cosine to "
+                                           "reference_face that every scored window's mean must reach; 0.45 is a "
+                                           "sensible start (same person on clean stills is usually 0.5-0.8, another "
+                                           "person below 0.3). Needs insightface + antelopev2 or buffalo_l in "
+                                           "models/insightface/models; without them the check is skipped with a "
+                                           "message, never downloaded."),
+                    io.Int.Input("identity_window", default=8, min=1, max=256,
+                                 tooltip="Frames per identity window: the window mean is judged, so one bad frame "
+                                         "(blink, motion blur) does not fail the segment.")],
             outputs=[io.String.Output("qc_report", tooltip="h3.qc_report JSON: segment, attempt, verdict (pass / "
                                                            "fail) and every check with its value. Feed H3 Job "
                                                            "Commit's qc_report."),
                      io.Boolean.Output("passed", tooltip="True when every check passed."),
-                     io.Image.Output("images", tooltip="The input images, unchanged (wire on to H3 Job Commit).")],
+                     io.Image.Output("images", tooltip="The input images, unchanged (wire on to H3 Job Commit)."),
+                     io.String.Output("identity_report",
+                                      tooltip="The identity check as JSON: per-frame cosine scores, windows, "
+                                              "failing_windows, model, or why it was skipped. Empty when off.")],
         )
 
     @classmethod
     def execute(cls, segment, images, context_images=None, diff_report="", min_mean=0.01, freeze_max=0.5,
                 seam_max=0.08, diff_max=0.0, memory="", colour_drift_max=12.0, plate=None, mask=None, protect_px=4,
-                background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5) -> io.NodeOutput:
+                background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
+                reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
+                ) -> io.NodeOutput:
         seg = json.loads(segment)
         dr = json.loads(diff_report) if str(diff_report or "").strip() else None
         mem = _json(memory, MEMORY, "H3 QC Gate") if str(memory or "").strip() else None
@@ -863,9 +902,16 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                         diff_report=dr, diff_max=diff_max, memory=mem, colour_drift_max=colour_drift_max,
                         plate=plate, mask=mask, protect_px=protect_px, background_max=background_max,
                         mask_jump_max=mask_jump_max, strict_masks=strict_masks, seam_ratio_max=seam_ratio_max)
+        ident = ""
+        if float(identity_min_cosine or 0) > 0:
+            ident_check = identity_qc_check(images, seg, reference_face, face_mask, float(identity_min_cosine),
+                                            int(identity_window))
+            rep["checks"].append(ident_check)
+            rep["verdict"] = "pass" if all(c["ok"] for c in rep["checks"]) else "fail"
+            ident = json.dumps(ident_check)
         j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
         j.record_qc(int(seg["segment"]), rep)
-        return io.NodeOutput(json.dumps(rep), rep["verdict"] == "pass", images)
+        return io.NodeOutput(json.dumps(rep), rep["verdict"] == "pass", images, ident)
 
 
 # ── H3 Job Commit (+ auto-continue) ────────────────────────────────────────────────────────────────────────────────
