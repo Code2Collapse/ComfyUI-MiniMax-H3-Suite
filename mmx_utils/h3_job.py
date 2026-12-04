@@ -492,8 +492,15 @@ class Job:
         self._commit_state(f"segment {seg_id} accepted ({take})")
 
     def reject(self, seg_id: int, reason: str, *, max_retries: int = 3) -> str:
-        """Returns 'retry' or 'review' (retries used up)."""
+        """Returns 'retry' or 'review' (retries used up), or 'alternate' when the rejected attempt was an extra take
+        of an accepted segment: then only that take is marked rejected; the chosen take, the segment status and the
+        job state stay put (C2C 2026-12-04, RE bug #4)."""
         s = self.seg(seg_id)
+        if s["attempts"] and s["attempts"][-1].get("alternate"):
+            s["attempts"][-1]["verdict"] = "rejected"
+            s["attempts"][-1]["reason"] = reason
+            self.save()
+            return "alternate"
         if s["attempts"]:
             s["attempts"][-1]["verdict"] = "rejected"
             s["attempts"][-1]["reason"] = reason

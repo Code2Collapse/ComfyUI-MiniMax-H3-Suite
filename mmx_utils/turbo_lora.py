@@ -408,7 +408,10 @@ def _inject_adaln_egrid(new_model, dm, lora, adaln, strength, fix_time_rows=Fals
     )
     for name in adaln:
         a = lora[name + ".lora_A.weight"]
-        b = lora[name + ".lora_B.weight"] * strength
+        # C2C 2026-12-04 (RE bug #8): the same alpha / rank scale the bypass / merge paths apply (1.0 without .alpha)
+        alpha = lora.get(name + ".alpha")
+        scale = float(alpha) / a.shape[0] if alpha is not None else 1.0
+        b = lora[name + ".lora_B.weight"] * (strength * scale)
         key = "diffusion_model." + name.rsplit(".linear", 1)[0]
         new_model.add_object_patch(
             key + ".forward",
@@ -468,6 +471,11 @@ def apply_turbo_lora(
         raise FileNotFoundError(f"Turbo LoRA weights not found: {lora_path!r}")
 
     lora = comfy.utils.load_torch_file(lora_path, safe_load=True)
+    # C2C 2026-12-04 (RE bug #8): keys saved with a "diffusion_model." prefix used to match nothing (the key map adds
+    # that prefix again) while the node still said "applied". Strip it; a LoRA that matches nothing now raises.
+    pref = "diffusion_model."
+    if any(k.startswith(pref) for k in lora):
+        lora = {(k[len(pref):] if k.startswith(pref) else k): v for k, v in lora.items()}
     dm = model.model.diffusion_model
     pruned = bool(getattr(dm, "use_adaln_curves", False))
     modules = sorted({k.rsplit(".lora_", 1)[0] for k in lora if ".lora_" in k})
@@ -500,6 +508,13 @@ def apply_turbo_lora(
         if fc2_fused:
             n_fc2 = _apply_merge_lora(new_model, lora, sorted(fc2_fused), strength)
             n += n_fc2
+
+    if n == 0 and not (pruned and adaln):
+        raise ValueError(
+            f"H3 Turbo LoRA: {os.path.basename(lora_path)} matched no module of this model ({len(modules)} LoRA "
+            f"modules, e.g. {modules[0] if modules else 'none'}). Connect a MiniMax H3 model, or pick the H3 Turbo "
+            "LoRA file."
+        )
 
     if pruned and adaln:
         _inject_adaln_egrid(new_model, dm, lora, adaln, strength, fix_time_rows=fix_time_rows)

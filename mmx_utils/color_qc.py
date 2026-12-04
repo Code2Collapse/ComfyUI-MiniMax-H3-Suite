@@ -67,11 +67,24 @@ def hasler_susstrunk_display(images: torch.Tensor) -> tuple[float, str]:
     return val, colourfulness_band(val)
 
 
+_QUANTILE_MAX = 1 << 24  # torch.quantile refuses larger inputs ("input tensor is too large")
+
+
 def _percentile(x: torch.Tensor, q: float) -> float:
     flat = x.reshape(-1).float()
-    if flat.numel() == 0:
+    n = flat.numel()
+    if n == 0:
         return 0.0
-    return float(torch.quantile(flat, q).item())
+    if n <= _QUANTILE_MAX:
+        return float(torch.quantile(flat, q).item())
+    # C2C 2026-12-04: an 8K frame (7680x4320 = 33 M px) is over torch.quantile's 2^24 limit. Same 'linear'
+    # interpolation, exact, via two kthvalue selections (O(n), no size limit).
+    pos = float(q) * (n - 1)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    v_lo = flat.kthvalue(lo + 1).values
+    v_hi = flat.kthvalue(hi + 1).values if hi != lo else v_lo
+    return float((v_lo + (v_hi - v_lo) * (pos - lo)).item())
 
 
 def _laplacian_luma(luma_hw: torch.Tensor) -> torch.Tensor:

@@ -24,18 +24,22 @@ CATEGORY = "MiniMax H3/HDR"
 J.register_routes()
 
 
-def _resolve(path: str) -> str:
+def _resolve(path: str, kind: str = "output", what: str = "folder") -> str:
+    """Relative = inside ComfyUI's output. C2C 2026-12-04: the result must lie inside output/ or models/ (input/
+    too for the dataset) or the MMX_H3_TRAIN_ALLOWED_DIRS allow-list; '..' escapes are refused (T.UnsafePath)."""
     p = (path or "").strip().strip('"')
     if not p:
         raise ValueError("a folder is required")
     if os.path.isabs(p):
-        return os.path.normpath(p)
-    try:
-        import folder_paths
-        base = folder_paths.get_output_directory()
-    except Exception:  # noqa: BLE001
-        base = os.getcwd()
-    return os.path.normpath(os.path.join(base, p))
+        full = os.path.normpath(p)
+    else:
+        try:
+            import folder_paths
+            base = folder_paths.get_output_directory()
+        except Exception:  # noqa: BLE001
+            base = os.getcwd()
+        full = os.path.normpath(os.path.join(base, p))
+    return T.confine(full, kind, what)
 
 
 class MiniMaxH3_HDRTrainICLoRA(io.ComfyNode):
@@ -55,10 +59,13 @@ class MiniMaxH3_HDRTrainICLoRA(io.ComfyNode):
                 io.String.Input("dataset_folder", default="hdr_dataset/pairs",
                                 tooltip="Make Pairs output (targets/ + control/). Relative = inside ComfyUI's output."),
                 io.String.Input("aitoolkit_dir", default="",
-                                tooltip="Your ai-toolkit folder (git clone of ostris/ai-toolkit, with MiniMax H3)."),
+                                tooltip="Your ai-toolkit folder (git clone of ostris/ai-toolkit, with MiniMax H3). Must be inside "
+                                        "ComfyUI's output/ or models/, or listed in the MMX_H3_TRAIN_ALLOWED_DIRS "
+                                        "environment variable; other folders are refused."),
                 io.String.Input("python", default="",
                                 tooltip="Python of the ai-toolkit environment; empty = its venv / .venv, else "
-                                        "ComfyUI's Python."),
+                                        "ComfyUI's Python. Only those two are accepted; any other program is "
+                                        "refused, never run."),
                 io.String.Input("job_name", default="h3_hdr_iclora_v1",
                                 tooltip="Names the run and its checkpoints. Same name = resume."),
                 io.String.Input("output_folder", default="hdr_lora",
@@ -108,15 +115,19 @@ class MiniMaxH3_HDRTrainICLoRA(io.ComfyNode):
     @classmethod
     def execute(cls, dataset_folder, aitoolkit_dir, python, job_name, output_folder, steps, learning_rate, save_every,
                 rank, alpha, resolution, partition, resume, dry_run, wait) -> io.NodeOutput:
-        prep = T.prepare(dataset_folder=_resolve(dataset_folder), toolkit_dir=(aitoolkit_dir or "").strip().strip('"'),
-                         output_dir=_resolve(output_folder), name=job_name.strip(), resume=resume, steps=steps,
+        toolkit = (aitoolkit_dir or "").strip().strip('"')
+        if toolkit:  # empty keeps the plain "ai-toolkit folder not found" advice from T.check_toolkit
+            toolkit = T.confine(toolkit, "toolkit", "aitoolkit_dir")
+        prep = T.prepare(dataset_folder=_resolve(dataset_folder, "dataset", "dataset_folder"), toolkit_dir=toolkit,
+                         output_dir=_resolve(output_folder, "output", "output_folder"), name=job_name.strip(),
+                         resume=resume, steps=steps,
                          lr=learning_rate, save_every=save_every, rank=rank, alpha=alpha, resolution=resolution,
                          partition=partition)
         report = T.verified_text(prep)
         if dry_run:
             report += "\n\ndry run: YAML written, training NOT started."
             return io.NodeOutput(report, prep["yaml"], ui={"text": [report]})
-        job = T.launch(prep, (python or "").strip().strip('"') or None)
+        job = T.launch(prep, T.safe_python((python or "").strip().strip('"'), prep["toolkit"]["toolkit"]))
         report += f"\n\ntraining started in the background: job {job.id}, log {prep['log']}"
         if wait:
             progress, interrupted = J.comfy_waiter()
@@ -130,7 +141,7 @@ class MiniMaxH3_HDRTrainICLoRA(io.ComfyNode):
                 raise RuntimeError(f"training ended with status {job.status}: {job.error}\n" + "\n".join(job.tail(20)))
             last = job.loss[-1] if job.loss else None
             report += f"\nfinished: {job.done}/{job.total} steps" + (f", last loss {last[1]:.4g}" if last else "")
-            ck = T.latest_checkpoint(_resolve(output_folder), job_name.strip())
+            ck = T.latest_checkpoint(_resolve(output_folder, "output", "output_folder"), job_name.strip())
             report += f"\nlast checkpoint: {ck}"
         return io.NodeOutput(report, prep["yaml"], ui={**J.ui_payload(job), "text": [report]})
 

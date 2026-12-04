@@ -208,8 +208,11 @@ def _subclass(module, name, body):
 
 
 def _curve_linear(linear, weight, state, strength):
+    own = []  # C2C 2026-12-04: super() of THIS subclass; super(self.__class__) recursed when a wrapped module is
+    #           wrapped again (two curve LoRAs in a chain, RE bug #3)
+
     def forward(self, *args, **kwargs):
-        out = super(self.__class__, self).forward(*args, **kwargs)
+        out = super(own[0], self).forward(*args, **kwargs)
         coords = state.coords(args[0] if args else kwargs["input"])
         if coords is None:
             return out
@@ -219,16 +222,21 @@ def _curve_linear(linear, weight, state, strength):
         return out + (coords @ w.t() * strength).to(out.dtype)
 
     wrapped = _subclass(linear, "OpenH3SharpCurveLinear", {"forward": forward})
+    own.append(wrapped.__class__)
     object.__setattr__(wrapped, "_open_h3_weights", {})
     return wrapped
 
 
 def _recording_embedder(embedder, state):
+    own = []  # see _curve_linear (RE bug #3)
+
     def forward(self, t):
         state.t = t.detach().to(torch.float32)
-        return super(self.__class__, self).forward(t)
+        return super(own[0], self).forward(t)
 
-    return _subclass(embedder, "OpenH3RecordingTimeEmbedder", {"forward": forward})
+    wrapped = _subclass(embedder, "OpenH3RecordingTimeEmbedder", {"forward": forward})
+    own.append(wrapped.__class__)
+    return wrapped
 
 
 def apply_lora(model, lora_path, strength, dtype):

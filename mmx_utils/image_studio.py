@@ -365,7 +365,7 @@ def calculate_custom_resolution(
     )
     report = (
         f"{width}×{height} | {mp:.3f} MP (1024²) | {source} | multiple {multiple} | "
-        f"{cap_text}{oversize_note}"
+        f"{cap_text}{oversize_note}{_large_note(width, height)}"
     )
     return width, height, report
 
@@ -400,26 +400,44 @@ def calculate_preset_resolution(
     )
     report = (
         f"{width}×{height} | {actual_mp:.3f} MP (1024²) | {source} | "
-        f"{profile_note} | {size_note}"
+        f"{profile_note} | {size_note}{_large_note(width, height)}"
     )
     return width, height, report
+
+
+def _small_frames(images: torch.Tensor, max_side: int) -> torch.Tensor:
+    """[B, 3, h, w] float frames, downscaled to max_side ONE FRAME AT A TIME (C2C 2026-12-04): the old full-batch
+    float copy of a 300 MP still batch held ~3.6 GB per frame before downscaling. Same values as before."""
+    height, width = images.shape[1:3]
+    scale = min(1.0, max_side / max(height, width))
+    if scale >= 1.0:
+        return images[..., :3].movedim(-1, 1).float().clone()
+    size = (max(16, round(height * scale)), max(16, round(width * scale)))
+    return torch.cat([
+        F.interpolate(images[i:i + 1, ..., :3].movedim(-1, 1).float(), size=size, mode="bilinear",
+                      align_corners=False, antialias=True)
+        for i in range(images.shape[0])
+    ])
+
+
+LARGE_DECODE_PIXELS = 16 * MEBIPIXEL
+
+
+def _large_note(width: int, height: int) -> str:
+    """Report note for big canvases (C2C 2026-12-04): what one decoded float32 frame costs, and to decode tiled."""
+    if width * height <= LARGE_DECODE_PIXELS:
+        return ""
+    gb = width * height * 3 * 4 / 1e9
+    over = " - over the 300 MP cap" if width * height > 300 * MEBIPIXEL else ""
+    return (f" | LARGE{over}: one decoded frame is ~{gb:.1f} GB float32 RAM; decode with a tiled VAE decode "
+            "(H3 Tiled VAE Decode (Stream) or core VAE Decode (Tiled)), not plain VAE Decode")
 
 
 def first_stable_edit_frame(images: torch.Tensor, max_side: int = 256) -> Tuple[int, float]:
     if images.ndim != 4 or images.shape[0] <= 1:
         return 0, 0.0
 
-    x = images[..., :3].movedim(-1, 1).float().clone()
-    height, width = x.shape[-2:]
-    scale = min(1.0, max_side / max(height, width))
-    if scale < 1.0:
-        x = F.interpolate(
-            x,
-            size=(max(16, round(height * scale)), max(16, round(width * scale))),
-            mode="bilinear",
-            align_corners=False,
-            antialias=True,
-        )
+    x = _small_frames(images, max_side)
 
     change = (x - x[:1]).abs().mean(dim=(1, 2, 3))
     robust_peak = torch.quantile(change[1:], 0.90)
@@ -436,17 +454,7 @@ def stable_quality_frame(images: torch.Tensor, max_side: int = 256) -> Tuple[int
     if images.ndim != 4 or images.shape[0] <= 1:
         return 0, 1.0
 
-    x = images[..., :3].movedim(-1, 1).float().clone()
-    height, width = x.shape[-2:]
-    scale = min(1.0, max_side / max(height, width))
-    if scale < 1.0:
-        x = F.interpolate(
-            x,
-            size=(max(16, round(height * scale)), max(16, round(width * scale))),
-            mode="bilinear",
-            align_corners=False,
-            antialias=True,
-        )
+    x = _small_frames(images, max_side)
     x = x.clamp(0.0, 1.0)
 
     def minmax(values: torch.Tensor) -> torch.Tensor:

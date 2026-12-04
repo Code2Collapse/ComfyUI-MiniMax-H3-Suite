@@ -117,6 +117,13 @@ def plan_context_windows(
     stride_req = win - ov_req
     stride = max(CYCLE, (stride_req // CYCLE) * CYCLE)
     overlap = win - stride
+    if overlap < 0 and total > win:
+        # C2C 2026-12-04 (RE bug #7): a 5-frame window cannot advance by a whole 17-frame cycle without skipping
+        # frames 5-16 of every stride (overlap 5 - 17 = -12) while the report said the clip was covered.
+        raise ContextWindowError(
+            f"window_frames {win} is shorter than one {CYCLE}-frame stride, so windows would skip frames: use "
+            f"window_frames >= {HEAD + CYCLE} (or one window of at least {snap_frame_count(total)} frames)."
+        )
 
     windows: list[dict[str, Any]] = []
     start = 0

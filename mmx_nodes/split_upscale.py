@@ -206,6 +206,19 @@ def build_guider(model, cond, negative, cfg):
     return guider
 
 
+def input_video_mask(latent, video_shape):
+    """The input latent's own noise_mask as a video mask [1, 1, T, h, w] (C2C 2026-12-04, RE bug #10), or None.
+    A nested (video, audio) mask gives its video member; a plain mask is the video mask, as in core's sampler.
+    Resized with core's reshape_mask (the same call core uses before sampling)."""
+    nm = latent.get("noise_mask")
+    if nm is None:
+        return None
+    if getattr(nm, "is_nested", False):
+        nm = nm.unbind()[0]
+    nm = nm.to(torch.float32)
+    return comfy.utils.reshape_mask(nm, (1, 1) + tuple(video_shape[2:]))[:1, :1]
+
+
 def sample_piece(piece, guider, noise_tensor, seed, sampler, sigmas, callback=None):
     latent = dict(piece)
     latent_image = latent["samples"]
@@ -611,6 +624,9 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
                                                               padded_hw=padded))
         for_tile = make_tile_progress(patcher, steps, n_tiles)
 
+        user_vm = input_video_mask(latent, video.shape)
+        if user_vm is not None:
+            user_vm = user_vm.to(video.device)
         source = video
         noise_v = noise.generate_noise({"samples": torch.zeros_like(video, dtype=torch.float32)})
         noise_a = noise.generate_noise({"samples": torch.zeros_like(audio, dtype=torch.float32)})
@@ -673,6 +689,10 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
                     if masked_noise > 0:
                         m = m + masked_noise * (1.0 - m)
                     mv = m[None, None, None].to(chunk_out.device)
+                    um = None
+                    if user_vm is not None:  # the input's protected area (mask 0) stays frozen in every tile
+                        um = pad_even(user_vm[:, :, k0:k1, r0:r0 + tr, c0:c0 + tc].contiguous())
+                        mv = mv * um
                     ma = torch.zeros(
                         (1, 32, 2, chunk_a.shape[-1]),
                         device=chunk_a.device, dtype=torch.float32,
@@ -690,7 +710,7 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
                     tile_model = fun_model(model, f0, f1, (r0, c0, tr, tc), (tr_s, tc_s))
                     dyn = dynamic_fade_function(
                         fade_mode, tr, tc, tr_s, tc_s, ovh, ovw, ri > 0, cj > 0, fh, fw, fade_min, seam_cap,
-                        masked_noise, int(tile[0].numel()),
+                        masked_noise, int(tile[0].numel()), user_mask=um,
                     )
                     if dyn is not None:
                         tile_model = model.clone() if tile_model is model else tile_model
@@ -777,6 +797,8 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
                         device=chunk_a.device, dtype=torch.float32,
                     )
                     wh, ww = win.shape[-2:]
+                    if user_vm is not None:
+                        mv = mv * user_vm[nsl]
                     mv = pad_even(mv)
                     mv[..., wh:, :] = 0.0
                     mv[..., :, ww:] = 0.0

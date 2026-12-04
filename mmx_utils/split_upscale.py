@@ -245,9 +245,11 @@ def fade_schedule(mode: str, fade: int, fade_min: int, steps: int) -> list[int]:
 
 
 def dynamic_fade_function(mode, tr, tc, tr_s, tc_s, ovh, ovw, done_top, done_left, fade_h, fade_w, fade_min,
-                          seam_cap, masked_noise, video_numel):
+                          seam_cap, masked_noise, video_numel, user_mask=None):
     """A core denoise_mask_function (model_options) that rebuilds the tile's freeze mask every step; None when
-    nothing varies. The packed mask holds the video first ([C, T, h, w] of this tile), then the audio."""
+    nothing varies. The packed mask holds the video first ([C, T, h, w] of this tile), then the audio.
+    user_mask (C2C 2026-12-04, RE bug #10): the input latent's own noise mask for this tile, [1, 1, T, h, w];
+    multiplied in so its protected (0) area stays frozen."""
     if mode == "off" or (fade_h <= fade_min and fade_w <= fade_min):
         return None
     if not ((done_top and ovh > 0) or (done_left and ovw > 0)):
@@ -277,6 +279,8 @@ def dynamic_fade_function(mode, tr, tc, tr_s, tc_s, ovh, ovw, done_top, done_lef
         masks = mask_for(max(1, n))
         idx = int((sigmas > float(sigma.flatten()[0]) + 1e-6).sum()) if sigmas is not None else 0
         m = masks[min(max(idx, 0), len(masks) - 1)].to(denoise_mask.device, denoise_mask.dtype)
+        if user_mask is not None:
+            m = m * user_mask[0, 0].to(denoise_mask.device, denoise_mask.dtype)      # [T, h, w]
         out = denoise_mask.clone()
         flat = out.reshape(out.shape[0], -1)
         flat[:, :video_numel] = m.reshape(1, -1).repeat(out.shape[0], video_numel // m.numel())

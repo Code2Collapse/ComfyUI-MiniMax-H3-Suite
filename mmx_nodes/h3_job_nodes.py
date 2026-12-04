@@ -1155,8 +1155,9 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
         else:
             res = j.reject(sid, f"QC {verdict}" if decision.startswith("auto") else "rejected",
                            max_retries=int(spec.get("max_retries", 2)))
-            notes.append(f"segment {sid} rejected - " + ("retrying with a new seed" if res == "retry"
-                                                          else "retries used up, waiting for review"))
+            notes.append(f"segment {sid}: alternate take rejected, the chosen take stays accepted" if res == "alternate"
+                         else f"segment {sid} rejected - " + ("retrying with a new seed" if res == "retry"
+                                                              else "retries used up, waiting for review"))
         final = ""
         if j.state == "ASSEMBLING":
             final = assemble(j, spec)

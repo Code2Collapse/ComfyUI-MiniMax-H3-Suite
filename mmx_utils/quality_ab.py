@@ -84,10 +84,27 @@ def parse_thresholds(thresholds: dict | str | None) -> tuple[float, dict[str, fl
     return neutral, max_worse
 
 
+def _non_finite(metrics: dict | str) -> set[str]:
+    """Keys whose value is a number that is NaN / inf (flatten_metrics drops them silently)."""
+    if isinstance(metrics, str):
+        metrics = json.loads(metrics) if metrics.strip() else {}
+    out = set()
+    if isinstance(metrics, dict):
+        for src in (metrics, metrics.get("extra") or {}):
+            for k, v in src.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(float(v)):
+                    out.add(k)
+    return out
+
+
 def compare(metrics_a: dict | str, metrics_b: dict | str, thresholds: dict | str | None = None) -> dict[str, Any]:
     a, b = flatten_metrics(metrics_a), flatten_metrics(metrics_b)
     neutral_pct, max_worse = parse_thresholds(thresholds)
     rows, failures = [], []
+    # C2C 2026-12-04 (RE bug #6): a guard metric that B cannot vouch for (NaN / inf, or measured in A but missing in
+    # B) fails the gate instead of being skipped; no comparable metric at all is not a pass either.
+    bad_b = _non_finite(metrics_b)
+    unverified = sorted(k for k in max_worse if k in bad_b or (k in a and k not in b))
     for key, (direction, eps, label) in METRICS.items():
         if key not in a or key not in b:
             continue
@@ -104,12 +121,14 @@ def compare(metrics_a: dict | str, metrics_b: dict | str, thresholds: dict | str
             failures.append(key)
         rows.append({"metric": key, "label": label, "better_when": direction, "a": va, "b": vb, "delta": delta,
                      "pct_change": pct, "call": call, "max_worse": gate, "gate_failed": failed})
+    failures += [k for k in unverified if k not in failures]
     calls = {r["metric"]: r["call"] for r in rows}
     richer_up = [k for k in RICHNESS if calls.get(k) == "better"]
     richer = bool(richer_up) and not failures
     return {
         "rows": rows,
-        "pass": not failures,
+        "pass": bool(rows) and not failures,
+        "unverified_guards": unverified,
         "gate_failures": failures,
         "richer": richer,
         "better": [r["metric"] for r in rows if r["call"] == "better"],
@@ -130,13 +149,16 @@ def _summary(rows: list[dict], failures: list[str], richer_up: list[str], richer
                      + " up) without clipping, banding or flicker getting worse beyond the thresholds.")
     elif richer_up:
         parts.append("B has more colour (" + ", ".join(by[k]["label"] for k in richer_up)
-                     + ") but is NOT called richer: " + ", ".join(by[k]["label"] for k in failures)
-                     + " got worse beyond the threshold.")
+                     + ") but is NOT called richer: " + ", ".join(
+                         METRICS[k][2] + (" got worse beyond the threshold" if k in by
+                                          else " is not measurable in B (NaN / inf or missing)") for k in failures)
+                     + ".")
     else:
         parts.append("B is not more colourful than A.")
     if failures and not richer_up:
-        parts.append("Failed guards: " + ", ".join(f"{by[k]['label']} (+{_fmt(abs(by[k]['delta']))}, limit "
-                                                   f"{_fmt(by[k]['max_worse'])})" for k in failures) + ".")
+        parts.append("Failed guards: " + ", ".join(
+            f"{by[k]['label']} (+{_fmt(abs(by[k]['delta']))}, limit {_fmt(by[k]['max_worse'])})" if k in by
+            else f"{METRICS[k][2]} (not measurable in B: NaN / inf or missing)" for k in failures) + ".")
     better = [r["label"] for r in rows if r["call"] == "better" and r["metric"] not in richer_up]
     worse = [r["label"] for r in rows if r["call"] == "worse" and r["metric"] not in failures]
     if better:

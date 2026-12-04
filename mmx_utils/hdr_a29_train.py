@@ -60,6 +60,61 @@ def h3_train_tool():
     return mod
 
 
+class UnsafePath(ValueError):
+    """A widget asked for a program or a folder outside what this node may run / write (C2C 2026-12-04)."""
+
+
+# Extra folders (os.pathsep-separated) the owner allows for ai-toolkit / dataset / output, e.g. D:/ai-toolkit.
+ALLOW_ENV = "MMX_H3_TRAIN_ALLOWED_DIRS"
+
+
+def _norm(p) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(p))))
+
+
+def allowed_roots(kind: str) -> list[str]:
+    """Folders a saved workflow may point this node at. kind: 'toolkit', 'dataset' (read) or 'output' (write).
+    ComfyUI's output/ and models/ folders (plus input/ for the dataset), and the owner's MMX_H3_TRAIN_ALLOWED_DIRS."""
+    roots: list[str] = []
+    try:
+        import folder_paths
+        roots += [folder_paths.get_output_directory(), folder_paths.models_dir]
+        if kind == "dataset":
+            roots.append(folder_paths.get_input_directory())
+    except Exception:  # noqa: BLE001 - outside ComfyUI: only the env allow-list
+        pass
+    roots += [r for r in os.environ.get(ALLOW_ENV, "").split(os.pathsep) if r.strip()]
+    return [_norm(r) for r in roots]
+
+
+def confine(path: str, kind: str, what: str) -> str:
+    """The absolute path when it lies inside an allowed root, else UnsafePath (plain words, nothing is run)."""
+    full = _norm(path)
+    for root in allowed_roots(kind):
+        if full == root or full.startswith(root.rstrip("\\/") + os.sep):
+            return os.path.normpath(os.path.abspath(str(path)))
+    raise UnsafePath(f"{what} {path!r} is outside ComfyUI's output / models folders, refused (a loaded workflow "
+                     f"must not run or write files elsewhere). Use a folder inside output/ or models/, or add the "
+                     f"folder to the {ALLOW_ENV} environment variable ({os.pathsep}-separated) and restart ComfyUI.")
+
+
+def safe_python(requested: str | None, toolkit_dir: str) -> str:
+    """The interpreter to run ai-toolkit with: empty = default_python(toolkit_dir). A typed value is accepted only
+    when it IS that toolkit's venv Python or ComfyUI's own (sys.executable); anything else is refused, never run."""
+    default = default_python(toolkit_dir)
+    if not (requested or "").strip():
+        return default
+    allowed = {_norm(sys.executable), _norm(default)}
+    allowed |= {_norm(Path(toolkit_dir) / rel) for rel in ("venv/Scripts/python.exe", ".venv/Scripts/python.exe",
+                                                             "venv/bin/python", ".venv/bin/python")
+                if (Path(toolkit_dir) / rel).is_file()}
+    if _norm(requested) in allowed:
+        return requested
+    raise UnsafePath(f"python {requested!r} is not the ai-toolkit venv's Python nor ComfyUI's own, refused (a loaded "
+                     "workflow must not start other programs). Leave python empty: the node uses "
+                     "<ai-toolkit>/venv or .venv, else ComfyUI's Python.")
+
+
 class ToolkitNotReady(RuntimeError):
     """The ai-toolkit folder cannot run the H3 HDR IC-LoRA (missing, or a commit without minimax_h3)."""
 
@@ -138,8 +193,9 @@ def build_config(*, name: str, dataset_folder: str, output_dir: str, steps: int 
         raise ValueError(f"partition must be one of {PARTITIONS}")
     if num_frames < 22 or (num_frames - 5) % 17:
         raise ValueError(f"num_frames {num_frames} is not on the 17k+5 grid")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or ""):
-        raise ValueError("job_name may use letters, digits, '_', '-' and '.' only (it names the checkpoint files)")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or "") or ".." in name:
+        raise ValueError("job_name may use letters, digits, '_', '-' and '.' only, no '..' (it names the checkpoint "
+                         "files)")
     d = Path(dataset_folder)
     return {
         "job": "extension",

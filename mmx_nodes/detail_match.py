@@ -38,7 +38,9 @@ def _align_counts(cropped_images, original_images, bboxes, edit_mask):
         "cropped_images": cropped_images.shape[0],
         "original_images": original_images.shape[0],
     }
-    if isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
+    # C2C 2026-12-04 (RE bug #9): one static box list ([[box]]) is broadcast by _normalize_boxes, it is not a 1-frame
+    # clip; counting it made n = 1 and only frame 0 was matched. Same guard as Plate Restore.
+    if isinstance(bboxes, list) and len(bboxes) > 1 and all(isinstance(f, list) and f for f in bboxes):
         counts["bboxes"] = len(bboxes)
     if edit_mask is not None and edit_mask.shape[0] > 1:
         counts["edit_mask"] = edit_mask.shape[0]

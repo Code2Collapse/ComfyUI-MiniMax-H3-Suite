@@ -424,7 +424,8 @@ def _seed_prompt_segment(tdata: dict, prompt: str) -> dict:
     text = (prompt or "").strip()
     if not text or tdata.get("segments"):
         return tdata
-    tdata["segments"] = [{"description": text, "weight": 1}]
+    # C2C 2026-12-04: every reader uses seg.get("prompt"); "description" alone dropped the prompt (RE bug #2)
+    tdata["segments"] = [{"prompt": text, "description": text, "weight": 1}]
     return tdata
 
 

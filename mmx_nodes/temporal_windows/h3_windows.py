@@ -81,17 +81,33 @@ def plan_windows(latent_t, window_frames, overlap_frames, min_final_frames=0, av
     ov = min(tokens_for_frames(overlap_frames), win - CLIP_TOKENS)
     min_tok = min(win, tokens_for_frames(min_final_frames)) if min_final_frames > 0 else win
     windows = [(0, win)]
+    # C2C 2026-12-04: hard bound. Every pass must move the start forward; an off-grid latent length (not 17k+5
+    # frames) used to re-append the same pulled-back window forever and never cover the last token.
+    max_iter = latent_t + 2
     while windows[-1][0] + win < latent_t:
+        max_iter -= 1
+        if max_iter < 0:
+            raise RuntimeError("Minimax H3 windows: window plan did not converge (latent_t={}, window {} tokens, "
+                               "overlap {} tokens).".format(latent_t, win, ov))
         prev = windows[-1][0]
         start = prev + win - ov
         if av_exact and start // AV_EXACT_TOKENS * AV_EXACT_TOKENS > prev:
             start = start // AV_EXACT_TOKENS * AV_EXACT_TOKENS
         if start + win > latent_t and latent_t - start < min_tok:
             start = (latent_t - min_tok) // CLIP_TOKENS * CLIP_TOKENS
+            if start + win < latent_t:
+                # off-grid latent length: rounding down leaves the last token(s) uncovered (and the loop would
+                # re-append this window forever). Round UP instead; the last window ends on the last frame, up to
+                # 4 tokens shorter. It is > prev because prev + win < latent_t (loop condition).
+                start = -(-(latent_t - win) // CLIP_TOKENS) * CLIP_TOKENS
+                if start >= latent_t:
+                    start = latent_t - win
             if av_exact:
                 # round UP so the last window still ends on the last frame (it may be up to 14 tokens shorter)
                 up = -(-(latent_t - min_tok) // AV_EXACT_TOKENS) * AV_EXACT_TOKENS
-                if prev < up <= latent_t - 2:
+                # C2C 2026-12-04: never past prev + win - ov, or the frames between the two windows are never
+                # sampled (latent 17, window 39, overlap 5: old plan [(0, 12), (15, 2)] left tokens 12-14 empty).
+                if prev < up <= min(latent_t - 2, prev + win - ov):
                     start = up
         windows.append((start, min(win, latent_t - start)))
     return windows
