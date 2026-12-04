@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ import torch
 import torch.nn.functional as F
 
 from mmx_utils.sigma_schedule import TRAINED_SHIFT_AUDIO, TRAINED_SHIFT_VIDEO, time_shift_sigma
+
+log = logging.getLogger(__name__)
 
 SHIFT_V = TRAINED_SHIFT_VIDEO
 SHIFT_A = TRAINED_SHIFT_AUDIO
@@ -83,6 +86,116 @@ def _unique_t(timestep, shift_v, shift_a, payload):
     return sorted(s)
 
 
+# --- C2C S7 (N1): the core time-row set --------------------------------------------------------------------------
+# PORTED FROM: ComfyUI comfy/ldm/minimax/model.py MiniMaxH3Model._forward (GPL-3.0, core e8665ca8), the unique_t
+# block. _unique_t above leaves out the 0.999 ref_img row of VIDEO refs, the ref_audio row of video_audio refs and
+# every denoise-mask level, so on a pruned base whose adaln_t_table is not the 1025-row grid the row counts differ
+# and _make_adaln_forward drops the LoRA's adaLN delta without a word (measured: core 5 vs turbo 2 rows at sigma 0.5
+# for ref2va + prefix mask; docs/evidence/h3tw_2026-12-03/h3tw_checks.json M1).
+
+_VISUAL_COND_T = 0.999
+_AUDIO_COND_T = 1.0
+
+
+def _mask_row_values(mask, latent_t, lat_h, lat_w):
+    """Core mask_row_values: [T,H,W] denoise mask -> per-2x2-patch-row value, None when every row generates."""
+    m = F.pad(mask, (0, lat_w - mask.shape[-1], 0, lat_h - mask.shape[-2]), mode="replicate")
+    m = m.reshape(latent_t, lat_h // 2, 2, lat_w // 2, 2).amax(dim=(2, 4))
+    values = m.reshape(-1)
+    if bool((values >= 1.0 - 1e-3).all()):
+        return None
+    return values
+
+
+def _segment_kinds(payload, layout_signature=None):
+    """Segment kinds of the packed sequence: the prebuilt layout's when it matches, else derived like PackedLayout."""
+    layout = payload.get("layout")
+    if layout is not None and getattr(layout, "segments", None) is not None and (
+            layout_signature is None or getattr(layout, "signature", layout_signature) == layout_signature):
+        return {k for _a, _b, k in layout.segments}
+    kinds = {"text", "audio", "video"}
+    for kf in payload.get("keyframes") or ():
+        if kf.get("latent") is not None:
+            kinds.add("cond")
+        if kf.get("audio_latent") is not None:
+            kinds.add("cond_audio")
+    for blk in payload.get("refs") or ():
+        kind = blk.get("kind")
+        if kind == "image":
+            kinds.add("ref_img")
+        elif kind == "audio":
+            if blk.get("ref_audio_t", 0) > 0:
+                kinds.add("ref_audio")
+        elif kind in ("video", "video_audio"):
+            kinds.add("ref_img")
+            if blk.get("ref_audio_t", 0) > 0:
+                kinds.add("ref_audio")
+    return kinds
+
+
+def core_unique_t(timestep, payload, *, shift_v, shift_a, denoise_mask=None, audio_denoise_mask=None,
+                  video_shape=None, text_len=None, audio_t=None):
+    """The sorted unique timestep rows core builds t_emb from (refs, video_audio refs, mask levels included)."""
+    sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
+    t_v = float(1.0 - sigma_v)
+    t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
+    vis_aug = float(payload.get("visual_cond_noise_aug", _VISUAL_COND_T))
+    aud_aug = float(payload.get("audio_cond_noise_aug", _AUDIO_COND_T))
+    seg_t = {"text": t_v, "video": t_v, "audio": t_a,
+             "cond": max(t_v, vis_aug), "ref_img": max(t_v, vis_aug),
+             "cond_audio": max(t_a, aud_aug), "ref_audio": max(t_a, aud_aug)}
+    t_pin_v = max(t_v, _VISUAL_COND_T)
+    t_pin_a = max(t_a, _AUDIO_COND_T)
+    lt = lh = lw = None
+    if video_shape is not None:
+        lt, h, w = int(video_shape[2]), int(video_shape[3]), int(video_shape[4])
+        lh, lw = h + (-h % 2), w + (-w % 2)              # pad_to_patch_size (1, 2, 2)
+    extra = set()
+    if denoise_mask is not None and lt is not None:
+        m = _mask_row_values(denoise_mask[0, 0].to(torch.float32), lt, lh, lw)
+        if m is not None:
+            rows_t = (1.0 - m * sigma_v.to(m.device)).clamp(max=t_pin_v)
+            if rows_t.unique().numel() == 1:
+                seg_t["video"] = float(rows_t[0])
+            else:
+                extra |= set(rows_t.unique().tolist())
+    if audio_denoise_mask is not None:
+        m = audio_denoise_mask[0, 0].to(torch.float32).reshape(-1)
+        if not bool((m >= 1.0 - 1e-3).all()):
+            rows_t = (1.0 - m * (1.0 - t_a)).clamp(max=t_pin_a)
+            if rows_t.unique().numel() == 1:
+                seg_t["audio"] = float(rows_t[0])
+            else:
+                extra |= set(rows_t.unique().tolist())
+    sig = (text_len, lt, lh, lw, audio_t) if None not in (text_len, lt, audio_t) else None
+    kinds = _segment_kinds(payload, sig)
+    return sorted({t_v, t_a} | {seg_t[k] for k in kinds if k in seg_t} | extra)
+
+
+def t_from_curve(t_emb, table):
+    """Invert core's lerp on the adaln_t_table curve: each t_emb row -> its t in [0, 1] (any table size).
+    Nearest grid row, then the exact fraction on the better of its two neighbouring segments."""
+    te = t_emb.detach().float()
+    tb = table.to(te.device, torch.float32)
+    g = tb.shape[0]
+    i = torch.cdist(te, tb).argmin(dim=1)
+    best_t = best_r = None
+    for j0 in ((i - 1).clamp(0, g - 2), i.clamp(0, g - 2)):
+        a, b = tb[j0], tb[j0 + 1]
+        v = b - a
+        f = ((te - a) * v).sum(-1) / (v * v).sum(-1).clamp_min(1e-20)
+        f = f.clamp(0.0, 1.0)
+        r = (te - (a + f.unsqueeze(1) * v)).norm(dim=-1)
+        t = (j0.float() + f) / float(g - 1)
+        if best_t is None:
+            best_t, best_r = t, r
+        else:
+            better = r < best_r
+            best_t = torch.where(better, t, best_t)
+            best_r = torch.where(better, r, best_r)
+    return best_t.tolist()
+
+
 def _interp_egrid(unique_t, egrid, device, dtype):
     egrid = egrid.to(device)
     n = egrid.shape[0]
@@ -92,6 +205,45 @@ def _interp_egrid(unique_t, egrid, device, dtype):
         i0 = min(int(math.floor(pos)), n - 2)
         rows.append(torch.lerp(egrid[i0].float(), egrid[i0 + 1].float(), pos - i0))
     return torch.stack(rows).to(dtype)
+
+
+def _warn_once(shared, key, msg):
+    stats = shared.setdefault("stats", {})
+    stats[key] = stats.get(key, 0) + 1
+    if stats[key] == 1:
+        log.warning("%s", msg)
+
+
+def _row_mismatch(shared, st, t_emb, x):
+    """The time-row set handed in does not match the model's rows. Fix off: warn (the delta is skipped, as upstream).
+    Fix on: recover the rows from the model's own curve table (any size); None when that is impossible."""
+    if not shared.get("fix"):
+        _warn_once(shared, "skipped", (
+            f"[H3 Turbo LoRA] time-row MISMATCH: the model built {x.shape[0]} timestep rows, the turbo row set has "
+            f"{st.shape[0]} - the LoRA's adaLN (time-modulation) update is SKIPPED on these steps (refs / masks / "
+            "prefix windows on a pruned base). Switch on fix_time_rows on H3 Turbo LoRA to apply it."))
+        return st
+    table, egrid = shared.get("curve_table"), shared.get("egrid")
+    if table is not None and egrid is not None:
+        try:
+            key = (t_emb.data_ptr(), tuple(t_emb.shape))
+            cached = shared.get("recovered_cache")
+            if cached is not None and cached[0] == key:      # one inversion per forward, not one per block
+                return cached[1]
+            ts = t_from_curve(t_emb, table)
+            stats = shared.setdefault("stats", {})
+            stats["recovered"] = stats.get("recovered", 0) + 1
+            if stats["recovered"] == 1:
+                log.info("[H3 Turbo LoRA] fix_time_rows: rows recovered from the %d-row adaln_t_table", table.shape[0])
+            st = _interp_egrid(ts, egrid, t_emb.device, t_emb.dtype)
+            shared["recovered_cache"] = (key, st)
+            return st
+        except Exception as exc:  # noqa: BLE001 - reported below, the delta is then skipped
+            log.warning("[H3 Turbo LoRA] could not recover time rows from adaln_t_table: %s", exc)
+    _warn_once(shared, "skipped_fix_on", (
+        f"[H3 Turbo LoRA] fix_time_rows is ON but the rows still differ (model {x.shape[0]}, set {st.shape[0]}) and "
+        "the model has no adaln_t_table to recover them from - the adaLN update is SKIPPED on these steps."))
+    return st
 
 
 def _make_adaln_forward(base, a, b, shared, table=None, egrid=None):
@@ -107,6 +259,8 @@ def _make_adaln_forward(base, a, b, shared, table=None, egrid=None):
                 st = None
         if st is None:
             st = shared.get("silu_temb")
+            if st is not None and st.shape[0] != x.shape[0]:
+                st = _row_mismatch(shared, st, t_emb, x)
         if st is not None and st.shape[0] == x.shape[0]:
             av = a.to(x.device, x.dtype)
             bv = b.to(x.device, x.dtype)
@@ -194,27 +348,58 @@ def _int8_fused_fc2(dm, modules):
     return fused
 
 
-def _inject_adaln_egrid(new_model, dm, lora, adaln, strength):
+def find_adaln_t_table(dm):
+    for _n, _t in list(dm.named_buffers()) + list(dm.named_parameters()):
+        if _n.endswith("adaln_t_table"):
+            return _t
+    return None
+
+
+def time_rows_for_forward(args, kwargs, shift_v, shift_a, fix=False):
+    """The t values the turbo injector interpolates silu(t_emb) at for one diffusion-model forward.
+    fix=False: upstream _unique_t (today). fix=True: core's row set; when it equals _unique_t's (same length, values
+    within 1e-6) the legacy list is returned verbatim, so runs whose counts already match stay bit-identical."""
+    ts = args[1] if len(args) > 1 else kwargs.get("timestep")
+    payload = kwargs.get("minimax_payload") or {}
+    legacy = _unique_t(ts, shift_v, shift_a, payload)
+    if not fix:
+        return legacy
+    x = args[0] if args else kwargs.get("x")
+    ctx = args[2] if len(args) > 2 else kwargs.get("context")
+    to = args[3] if len(args) > 3 else (kwargs.get("transformer_options") or {})
+    sv = float((to or {}).get("minimax_h3_sigma_shift_video", shift_v))
+    sa = float((to or {}).get("minimax_h3_sigma_shift_audio", shift_a))
+    try:
+        video_shape = tuple(x[0].shape) if x is not None else None
+        audio_t = int(x[1].shape[-1]) if x is not None else None
+    except Exception:  # noqa: BLE001 - a non-H3 x: no mask geometry
+        video_shape, audio_t = None, None
+    text_len = int(ctx.shape[1]) if ctx is not None and getattr(ctx, "ndim", 0) >= 2 else None
+    core = core_unique_t(ts, payload, shift_v=sv, shift_a=sa, denoise_mask=kwargs.get("denoise_mask"),
+                         audio_denoise_mask=kwargs.get("audio_denoise_mask"), video_shape=video_shape,
+                         text_len=text_len, audio_t=audio_t)
+    if len(core) == len(legacy) and all(abs(p - q) <= 1e-6 for p, q in zip(core, legacy)):
+        return legacy
+    return core
+
+
+def _inject_adaln_egrid(new_model, dm, lora, adaln, strength, fix_time_rows=False):
     import comfy.patcher_extension
 
     egrid = _egrid()
-    shared = {"silu_temb": None}
+    curve = find_adaln_t_table(dm)
+    shared = {"silu_temb": None, "fix": bool(fix_time_rows), "egrid": egrid, "curve_table": curve, "stats": {}}
     shift_v = float(getattr(dm, "sigma_shift_video", SHIFT_V))
     shift_a = float(getattr(dm, "sigma_shift_audio", SHIFT_A))
 
-    tt = None
-    for _n, _t in list(dm.named_buffers()) + list(dm.named_parameters()):
-        if _n.endswith("adaln_t_table"):
-            tt = _t
-            break
+    tt = curve
     if tt is not None and tt.shape[0] != egrid.shape[0]:
         tt = None
 
     def wrap(executor, *args, **kwargs):
-        ts = args[1] if len(args) > 1 else kwargs.get("timestep")
         ctx = args[2] if len(args) > 2 else kwargs.get("context")
-        payload = kwargs.get("minimax_payload") or {}
-        us = _unique_t(ts, shift_v, shift_a, payload)
+        us = time_rows_for_forward(args, kwargs, shift_v, shift_a, fix=shared["fix"])
+        shared["recovered_cache"] = None
         shared["silu_temb"] = _interp_egrid(us, egrid, ctx.device, ctx.dtype)
         return executor(*args, **kwargs)
 
@@ -271,6 +456,7 @@ def apply_turbo_lora(
     strength: float,
     *,
     low_vram: bool = False,
+    fix_time_rows: bool = False,
 ) -> Any:
     """Apply turbo LoRA to a ComfyUI MODEL patcher. Raises on pruned path without grid."""
     try:
@@ -316,7 +502,31 @@ def apply_turbo_lora(
             n += n_fc2
 
     if pruned and adaln:
-        _inject_adaln_egrid(new_model, dm, lora, adaln, strength)
+        _inject_adaln_egrid(new_model, dm, lora, adaln, strength, fix_time_rows=fix_time_rows)
 
     _add_dbg_wrapper(new_model, dm, "pruned" if pruned else "full", mode)
     return new_model
+
+
+def time_row_status(dm, fix_time_rows: bool) -> str:
+    """Report line: which time-row path the pruned-base adaLN injection takes and whether it can skip the update."""
+    if not bool(getattr(dm, "use_adaln_curves", False)):
+        return ("time rows: full base - the adaLN update is a normal weight patch; fix_time_rows has no effect.")
+    table = find_adaln_t_table(dm)
+    path = resolve_egrid_path()
+    n_grid = None
+    if path is not None:
+        try:
+            n_grid = int(_egrid().shape[0])
+        except Exception:  # noqa: BLE001 - grid unreadable: reported as unknown
+            n_grid = None
+    if table is not None and n_grid is not None and int(table.shape[0]) == n_grid:
+        return (f"time rows: pruned base, adaln_t_table has {int(table.shape[0])} rows = the turbo grid - every row "
+                "is matched from the table; no update is skipped.")
+    tdesc = "no adaln_t_table" if table is None else f"adaln_t_table has {int(table.shape[0])} rows (grid {n_grid})"
+    if fix_time_rows:
+        return (f"time rows: pruned base, {tdesc} -> fix_time_rows ON: the core row set (refs, video+audio refs, "
+                "mask / prefix levels) is used, recovered from the curve table if it still differs.")
+    return (f"time rows: WARNING pruned base, {tdesc} -> legacy row set: on runs with references, masks or prefix "
+            "windows the row count differs from the model's and the LoRA's adaLN update is SKIPPED on those steps "
+            "(a log warning names it at run time). Switch on fix_time_rows.")

@@ -2,6 +2,9 @@
 # Copyright (c) 2026 Mohamed (mo-akkakk); licence text in THIRD_PARTY_LICENSES/
 # ComfyUI-MiniMaxH3-TemporalWindow-SpatialTiles-LICENSE.txt). Distributed as part of a GPL-3.0 work.
 # Modified by Code2Collapse, 2026-11-26: start frames (WindowsWrapper.start, encode_start) frozen at the video start.
+# Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6, S8 + audit D1-D5): pre-flight report, float
+# resizes, start_fit, exact plate pieces (h3_plate), ref_tail, av_exact_windows, sync calls the guider's own
+# predict_noise, start frames = the LAST frames (+ tail audio padded to whole ticks), audio guides kept per window.
 """Minimax H3 V2V Temporal Window & Spatial Tiles (mo-akkakk): temporal windows (stage 1 + 2) and spatial tiles (stage 2), as one model patch.
 
 The patch wraps the guider's sampling run (OUTER_SAMPLE), so it works with KSampler,
@@ -39,9 +42,12 @@ import comfy.samplers
 import comfy.utils
 from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 
+from . import h3_plate
+
 WRAPPER_KEY = "minimax_h3_windows"
 TEXT_SOURCE = "minimax_h3_text_source"
 CLIP_TOKENS = 5
+AV_EXACT_TOKENS = 15  # 51 frames = 85 audio ticks: a window starting on this grid has an integer audio tick
 FPS = 24
 COLOR_CLAMP = 0.05
 
@@ -59,12 +65,15 @@ def audio_ticks(frames):
     return round(frames * FRAME_RESCALE)
 
 
-def plan_windows(latent_t, window_frames, overlap_frames, min_final_frames=0):
+def plan_windows(latent_t, window_frames, overlap_frames, min_final_frames=0, av_exact=False):
     """[(start, length)] in latent tokens, clip-aligned.
 
     The last window ends on the last frame. By default it is pulled back to the full window
     length. With min_final_frames > 0 it keeps its natural (shorter) length when that is at
     least min_final_frames, and is otherwise pulled back only far enough to reach that minimum.
+    av_exact (C2C 2026-12-03, audit D4): window starts snap DOWN to 15 tokens (51 frames, 85 audio ticks), so every
+    window's audio starts on a whole tick (a start at 17m frames is otherwise up to 8.33 ms off). The overlap only
+    grows. A start that cannot snap (window stride under 15 tokens) keeps the 5-token grid (the report shows it).
     """
     win = tokens_for_frames(window_frames)
     if window_frames <= 0 or win >= latent_t:
@@ -73,9 +82,17 @@ def plan_windows(latent_t, window_frames, overlap_frames, min_final_frames=0):
     min_tok = min(win, tokens_for_frames(min_final_frames)) if min_final_frames > 0 else win
     windows = [(0, win)]
     while windows[-1][0] + win < latent_t:
-        start = windows[-1][0] + win - ov
+        prev = windows[-1][0]
+        start = prev + win - ov
+        if av_exact and start // AV_EXACT_TOKENS * AV_EXACT_TOKENS > prev:
+            start = start // AV_EXACT_TOKENS * AV_EXACT_TOKENS
         if start + win > latent_t and latent_t - start < min_tok:
             start = (latent_t - min_tok) // CLIP_TOKENS * CLIP_TOKENS
+            if av_exact:
+                # round UP so the last window still ends on the last frame (it may be up to 14 tokens shorter)
+                up = -(-(latent_t - min_tok) // AV_EXACT_TOKENS) * AV_EXACT_TOKENS
+                if prev < up <= latent_t - 2:
+                    start = up
         windows.append((start, min(win, latent_t - start)))
     return windows
 
@@ -195,20 +212,28 @@ def ref_size(w, h):
     return cw, ch
 
 
-def plate_latent(plate, vae, f_start, f_count, ys, xs, lat_h, lat_w, n_tokens, scale=1.0):
-    """Encode the tile's exact area of the full-resolution plate for frames [f_start, f_start + f_count)."""
+def plate_latent(plate, vae, f_start, f_count, ys, xs, lat_h, lat_w, n_tokens, scale=1.0, fit="stretch",
+                 allow_offset=False, pad_frames=False, info=None):
+    """Encode the tile's exact area of the full-resolution plate for frames [f_start, f_start + f_count).
+
+    C2C 2026-12-03 (zero-offset plan S2/S4): the tile maps onto the plate as a FLOAT box (plate_fit: how the canvas
+    was made from the plate), resampled with a float Lanczos (no 8-bit, HDR > 1 survives; an integer box of the
+    piece's own size is a plain copy), at a piece size whose RoPE grid matches the tile (h3_plate.piece_size: the
+    tile's own size at plate_scale 1, no 1 MP cap; a smaller size only when it is within 0.5 px)."""
     frames = plate[f_start:f_start + f_count]
     if frames.shape[0] < f_count:
-        return None
+        if not pad_frames or plate.shape[0] == 0:
+            return None
+        last = plate[-1:] if frames.shape[0] == 0 else frames[-1:]
+        frames = torch.cat([frames, last.expand((f_count - frames.shape[0],) + tuple(last.shape[1:]))], 0)
     H, W = frames.shape[1], frames.shape[2]
-    y0, y1 = round(ys[0] / lat_h * H), round(ys[1] / lat_h * H)
-    x0, x1 = round(xs[0] / lat_w * W), round(xs[1] / lat_w * W)
-    crop = frames[:, y0:max(y1, y0 + 1), x0:max(x1, x0 + 1), :3]
-    # plate_scale: 1.0 = the tile's own size; smaller = fewer reference tokens (faster), still an exact crop
-    tw_px = max(32, round((xs[1] - xs[0]) * 16 * scale / 32) * 32)
-    th_px = max(32, round((ys[1] - ys[0]) * 16 * scale / 32) * 32)
-    cw, ch = ref_size(tw_px, th_px)
-    pix = comfy.utils.common_upscale(crop.movedim(-1, 1), cw, ch, "lanczos", "disabled").movedim(1, -1)
+    box = h3_plate.plate_box(H, W, ys, xs, lat_h, lat_w, fit)
+    tile_w, tile_h = (xs[1] - xs[0]) * 16, (ys[1] - ys[0]) * 16
+    cw, ch, note = h3_plate.piece_size(tile_w, tile_h, scale, allow_offset)
+    if info is not None:
+        info.update({"tile_px": (tile_w, tile_h), "piece_px": (cw, ch), "note": note, "box": box, "fit": fit,
+                     "plate_px": (W, H)})
+    pix = h3_plate.resample_box(frames[..., :3], box, cw, ch)
     z = vae.encode(pix)
     if z.shape[2] != n_tokens:
         return None
@@ -225,27 +250,44 @@ def crop_pixels(images, ys, xs, lat_h, lat_w):
 # ---------------------------------------------------------------- per-piece conditioning
 
 
-def ref_window_span(ref_t, k0, k1):
-    """Latent range of a reference video covering window [k0, k1); a shorter reference gives its tail."""
-    if k1 <= ref_t:
+REF_TAILS = ("keep", "pad_last")
+PLATE_INFO = ("plate", "info")  # text_cache entry: plate key -> what plate_latent chose (for the pre-flight report)
+
+
+def ref_window_span(ref_t, k0, k1, tail="keep"):
+    """Latent range of a reference video covering window [k0, k1); a shorter reference gives its tail.
+    tail = pad_last (C2C 2026-12-03, plan S5): always [k0, k1); the part past the reference is its last token held."""
+    if k1 <= ref_t or tail == "pad_last":
         return k0, k1
     return min(k0, (ref_t - 2) // CLIP_TOKENS * CLIP_TOKENS), ref_t
 
 
-def window_refs(refs, k0, k1):
+def _held_slice(lat, s, e):
+    """lat[:, :, s:e] with the tokens past the end replaced by the last token, held."""
+    n = lat.shape[2]
+    if e <= n:
+        return lat[:, :, s:e]
+    part = lat[:, :, s:n] if s < n else lat[:, :, n:n]
+    hold = lat[:, :, n - 1:n].expand(tuple(lat.shape[:2]) + (e - max(s, n),) + tuple(lat.shape[3:]))
+    return torch.cat([part, hold], 2)
+
+
+def window_refs(refs, k0, k1, tail="keep"):
     out = []
     for blk in refs:
         if blk["kind"] not in ("video", "video_audio"):
             out.append(blk)
             continue
-        s, e = ref_window_span(blk["latent_t"], k0, k1)
+        s, e = ref_window_span(blk["latent_t"], k0, k1, tail)
         new = dict(blk)
-        new["latent"] = blk["latent"][:, :, s:e]
+        new["latent"] = _held_slice(blk["latent"], s, e)
         new["latent_t"] = e - s
         audio = blk.get("audio_latent")
         if audio is not None and blk["ref_audio_t"] > 0:
             a0 = min(audio_ticks(frames_for_tokens(s)), audio.shape[-1])
             a1 = min(a0 + audio_ticks(frames_for_tokens(e) - frames_for_tokens(s)), audio.shape[-1])
+            if a1 <= a0 and tail == "pad_last":
+                a0 = a1 = 0
             if a1 > a0:
                 new["audio_latent"] = audio[..., a0:a1]
                 new["ref_audio_t"] = a1 - a0
@@ -279,6 +321,10 @@ def window_keyframes(keyframes, k0, k1, warned):
         idx = kf["resolved_frame_index"] - f0
         latent = kf.get("latent")
         span = 1 if latent is None or latent.shape[2] <= 1 else frames_for_tokens(latent.shape[2])
+        audio = kf.get("audio_latent")
+        # C2C 2026-12-03 (audit D5): an image+audio or audio-only guide spans its SOUND too; it was dropped from a
+        # window that starts after its frame even while its sound runs on into that window
+        aud_end = idx + audio.shape[-1] / FRAME_RESCALE if audio is not None else idx + span
         if 0 <= idx and idx + span <= frames:
             new = dict(kf)
             new["resolved_frame_index"] = idx
@@ -288,7 +334,7 @@ def window_keyframes(keyframes, k0, k1, warned):
                 new["audio_latent"] = audio[..., :max_rt] if max_rt >= 1 else None
             out.append(new)
             continue
-        if idx >= frames or idx + span <= 0:
+        if idx >= frames or (idx + span <= 0 and aud_end <= 0):
             continue
         # crossing the window edge
         if "guide_clip" not in warned:
@@ -376,17 +422,27 @@ def piece_text(source, f0, frames, ys, xs, lat_h, lat_w, crop_images, cache, gen
     return cond[0][0], cond[0][1].get("minimax_token_tags")
 
 
-def plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, cache):
+def plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, cache, tail="keep"):
     """Swap the first reference video's tile latent for the tile's exact area of the full-resolution plate."""
-    images, vae, scale = plate
+    images, vae, scale = plate[:3]
+    fit, allow = (plate[3], plate[4]) if len(plate) >= 5 else ("stretch", False)
     vi = next((i for i, b in enumerate(orig) if b["kind"] in ("video", "video_audio")), None)
     if vi is None:
         return refs
-    s, e = ref_window_span(orig[vi]["latent_t"], k0, k1)
+    s, e = ref_window_span(orig[vi]["latent_t"], k0, k1, tail)
     key = ("plate", s, e, ys, xs)
     if key not in cache:
         f0 = frames_for_tokens(s)
-        cache[key] = plate_latent(images, vae, f0, frames_for_tokens(e) - f0, ys, xs, lat_h, lat_w, e - s, scale)
+        info = {}
+        cache[key] = plate_latent(images, vae, f0, frames_for_tokens(e) - f0, ys, xs, lat_h, lat_w, e - s, scale,
+                                  fit=fit, allow_offset=allow, pad_frames=tail == "pad_last", info=info)
+        cache.setdefault(PLATE_INFO, {})[key] = info
+        if info.get("note") == "fallback" and "plate_fallback" not in warned:
+            warned.add("plate_fallback")
+            logging.warning("MiniMax H3 windows: plate_scale {} has no piece size within {} px of the tile's RoPE grid "
+                            "(tile {}x{}); the plate piece is encoded at the tile's own size {}x{} instead (exact, "
+                            "slower). Turn on allow_plate_offset to keep the smaller piece and its offset.".format(
+                                scale, h3_plate.MAX_OFFSET_PX, *info["tile_px"], *info["piece_px"]))
         if cache[key] is None and "plate_short" not in warned:
             warned.add("plate_short")
             logging.warning("MiniMax H3 windows: the plate input is shorter than the reference video; "
@@ -403,7 +459,7 @@ def plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, cache):
 
 
 def piece_conds(conds, k0, k1, ys, xs, lat_h, lat_w, crop_images, carry, warned, text_cache, plate=None, gen=None,
-                text=True):
+                text=True, ref_tail="keep"):
     out = {}
     split_space = ys is not None
     f0, frames = frames_for_tokens(k0), frames_for_tokens(k1) - frames_for_tokens(k0)
@@ -414,10 +470,10 @@ def piece_conds(conds, k0, k1, ys, xs, lat_h, lat_w, crop_images, carry, warned,
             refs = c.get("minimax_refs")
             if refs:
                 orig = refs
-                refs = window_refs(refs, k0, k1)
+                refs = window_refs(refs, k0, k1, ref_tail)
                 refs = tile_refs(refs, ys, xs, lat_h, lat_w, crop_images) if split_space else refs
                 if split_space and plate is not None:
-                    refs = plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, text_cache)
+                    refs = plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, text_cache, ref_tail)
                 c["minimax_refs"] = refs
             kfs = window_keyframes(c.get("minimax_keyframes") or [], k0, k1, warned)
             if split_space:
@@ -531,7 +587,8 @@ class WindowsWrapper:
     def __init__(self, window_frames, overlap_frames, carry_overlap, tile_h, tile_w, tile_overlap, crop_images,
                  min_final_frames=0, tile_audio="generate_once", color_match=False, tile_carry="own_tile",
                  plate=None, vae=None, plate_scale=1.0, schedule=None, image_policy="own_window", continuous=True,
-                 tile_counts=None, carry_frames=0, carry_mode="guide", start=None):
+                 tile_counts=None, carry_frames=0, carry_mode="guide", start=None, start_fit="center",
+                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact=False):
         # C2C 2026-11-26: start = (images, vae, audio, audio_vae): frames (and soundtrack) frozen at the very start of
         # the video, like the prefix carry of window 1 -> extend a previous clip, or pin an exact first frame
         self.start = start
@@ -539,7 +596,15 @@ class WindowsWrapper:
         self.image_policy = image_policy
         self.continuous = continuous
         self.window_frames = window_frames
-        self.plate = (plate, vae, plate_scale) if plate is not None and vae is not None else None
+        # C2C 2026-12-03 (zero-offset plan): start_fit = how start_frames of another size reach the canvas (center =
+        # cover + crop, the old behaviour; stretch = like Reference to Video and the plate); plate_fit = how the canvas
+        # was made from the plate; allow_plate_offset = keep a plate_scale < 1 piece even off the tile's RoPE grid;
+        # ref_tail = keep / pad_last for a reference video shorter than the latent; av_exact = window starts on 15 tokens
+        self.start_fit = start_fit
+        self.ref_tail = ref_tail
+        self.av_exact = av_exact
+        self.plate = (plate, vae, plate_scale, plate_fit, allow_plate_offset) if plate is not None and vae is not None else None
+        self.last_report = ""
         self.tile_carry = tile_carry
         self.tile_audio = tile_audio
         self.color_match = color_match
@@ -594,8 +659,11 @@ class WindowsWrapper:
 
     def encode_start(self, lat_h, lat_w, first_window_t, audio_t):
         """start_frames -> (video latent of its first tokens, audio latent or None), encoded at the canvas size.
-        1 to 4 frames = the first frame only (1 token); 5 and more = the largest 17k+5 clip that fits (2+5k tokens),
-        exactly like Add Guide. The frames must leave the first window something new to make."""
+        1 to 4 frames = the LAST frame only (1 token); 5 and more = the LAST largest 17k+5 clip that fits (2+5k
+        tokens), exactly like Add Guide. The frames must leave the first window something new to make.
+        C2C 2026-12-03: the last frames (audit D1: the first ones were used, so a continuation jumped back up to 16
+        frames); float resize with start_fit (S2/S3); the soundtrack of those same frames, padded to whole audio
+        ticks before the encode (D2: core's centre crop put it up to 8.3 ms early)."""
         images, vae, audio, audio_vae = self.start
         n = images.shape[0]
         frames = 1 if n < 5 else frames_for_tokens(tokens_for_frames(n))
@@ -604,14 +672,15 @@ class WindowsWrapper:
             raise ValueError("Minimax H3 windows: start_frames ({} frames used) fill the whole first window ({} frames). "
                              "Use fewer start frames or a longer window.".format(frames, frames_for_tokens(first_window_t)))
         width, height = lat_w * 16, lat_h * 16
-        pix = images[:frames, :, :, :3]
+        first = n - frames
+        pix = images[first:n, :, :, :3]
         if (pix.shape[2], pix.shape[1]) != (width, height):
-            # lanczos goes through 8 bit: frames already at the canvas size are passed on untouched
-            pix = comfy.utils.common_upscale(pix.movedim(-1, 1), width, height, "lanczos", "center").movedim(1, -1)
+            crop = "disabled" if self.start_fit == "stretch" else "center"
+            pix = h3_plate.float_resize(pix, width, height, crop)
             if "start_resize" not in self.warned:
                 self.warned.add("start_resize")
-                logging.info("MiniMax H3 windows: start_frames {}x{} resized (centre crop) to the canvas {}x{}.".format(
-                    images.shape[2], images.shape[1], width, height))
+                logging.info("MiniMax H3 windows: start_frames {}x{} resized ({}) to the canvas {}x{}.".format(
+                    images.shape[2], images.shape[1], "stretch" if crop == "disabled" else "centre crop", width, height))
         lat = vae.encode(pix).float().cpu()
         if tuple(lat.shape[-2:]) != (lat_h, lat_w) or lat.shape[2] != n_tok:
             raise ValueError("Minimax H3 windows: start_frames encoded to {} - expected {} tokens at {}x{} latent. "
@@ -621,11 +690,29 @@ class WindowsWrapper:
             if audio_vae is None:
                 raise ValueError("Minimax H3 windows: start_audio needs the audio_vae input (the MiniMax H3 audio VAE).")
             from comfy_extras.nodes_minimax_h3 import _encode_ref_audio
-            a_lat = _encode_ref_audio(audio_vae, audio)[0].float().cpu()
+            vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+            wave = self.start_audio_wave(audio, vae_sr, first)
+            a_lat = _encode_ref_audio(audio_vae, {"waveform": wave, "sample_rate": vae_sr})[0].float().cpu()
             a_lat = a_lat[..., :min(audio_ticks(frames), audio_t)]
-        logging.info("MiniMax H3 windows: the first {} frame(s){} are frozen from start_frames.".format(
+        logging.info("MiniMax H3 windows: the last {} frame(s) of start_frames{} are frozen at the video start.".format(
             frames, " and their soundtrack" if a_lat is not None else ""))
         return lat, a_lat
+
+    @staticmethod
+    def start_audio_wave(audio, vae_sr, first_frame):
+        """start_audio from start frame first_frame on, at the audio VAE's rate, zero-padded at the END to whole
+        1/40 s ticks (so tick 0 is that frame exactly). The audio is taken to start with start_frames' frame 0."""
+        wave, sr = audio["waveform"], int(audio["sample_rate"])
+        if sr != vae_sr:
+            import comfy.audio
+            wave = comfy.audio.resample(wave, sr, vae_sr)
+        s0 = int(round(first_frame * vae_sr / FPS))
+        if s0 >= wave.shape[-1]:
+            raise ValueError("Minimax H3 windows: start_audio ({:.2f} s) ends before the start frames used (from frame {} "
+                             "= {:.2f} s). Connect the soundtrack of start_frames.".format(
+                                 wave.shape[-1] / vae_sr, first_frame, first_frame / FPS))
+        from mmx_utils.h3_geometry import pad_waveform_to_audio_hop  # noqa: WPS433 - h3_plate puts the Suite on sys.path
+        return pad_waveform_to_audio_hop(wave[..., s0:], vae_sr)[0]
 
     @staticmethod
     def prefix_window(lat_w, lat_a, mask_w, mask_a, c_lat, c_audio, a_off, device):
@@ -650,10 +737,15 @@ class WindowsWrapper:
         so neighbouring tiles agree on what is where (no ghosting where a moving subject crosses a seam).
         Each model call still sees one tile, so VRAM use is the same as tiling one after another."""
         state = {}
+        # C2C 2026-12-03 (plan S8): each tile goes through the guider's OWN predict_noise (DualCFG, PerpNeg, APG...
+        # guiders keep their maths), with guider.conds set to the tile's conds; CFGGuider gives the same numbers as
+        # before (its predict_noise is exactly sampling_function(inner_model, ..., cfg)). Accumulators in float32.
+        own_predict = guider.predict_noise
 
         def predict(x, timestep, model_options={}, seed=None):
             model = guider.inner_model
             full = model.latent_shapes
+            run_conds = guider.conds
             try:
                 if "conds" not in state:
                     state["conds"] = []
@@ -666,26 +758,27 @@ class WindowsWrapper:
                             m = comfy.utils.pack_latents([mv.expand(shapes[0])[..., y0:y1, x0:x1], ma.expand(shapes[1])])[0]
                         state["conds"].append(comfy.samplers.process_conds(
                             model, z, {k: v[:] for k, v in tc.items()}, x.device, None, m, seed, latent_shapes=ts))
-                    state["w"] = [w.to(x.device, x.dtype) for w in weights]
-                    wsum = torch.zeros(shapes[0][-2:], device=x.device, dtype=x.dtype)
+                    state["w"] = [w.to(x.device, torch.float32) for w in weights]
+                    wsum = torch.zeros(shapes[0][-2:], device=x.device, dtype=torch.float32)
                     for w, (y0, y1, x0, x1) in zip(state["w"], boxes):
                         wsum[y0:y1, x0:x1] += w
                     state["wsum"] = wsum
                 xv, xa = comfy.utils.unpack_latents(x, full)[:2]
-                acc = torch.zeros_like(xv)
+                acc = torch.zeros(xv.shape, device=xv.device, dtype=torch.float32)
                 out_a = None
                 for c, ts, w, (y0, y1, x0, x1) in zip(state["conds"], tile_shapes, state["w"], boxes):
                     model.latent_shapes = ts
                     xt = comfy.utils.pack_latents([xv[..., y0:y1, x0:x1].contiguous(), xa])[0]
-                    o = comfy.samplers.sampling_function(model, xt, timestep, c.get("negative", None), c.get("positive", None),
-                                                         guider.cfg, model_options=model_options, seed=seed)
+                    guider.conds = c
+                    o = own_predict(xt, timestep, model_options=model_options, seed=seed)
                     ov, oa = comfy.utils.unpack_latents(o, ts)[:2]
-                    acc[..., y0:y1, x0:x1] += ov * w
+                    acc[..., y0:y1, x0:x1] += ov.float() * w
                     if out_a is None:
                         out_a = oa  # one soundtrack: the first tile's
-                return comfy.utils.pack_latents([acc / state["wsum"], out_a.reshape(xa.shape)])[0]
+                return comfy.utils.pack_latents([(acc / state["wsum"]).to(xv.dtype), out_a.reshape(xa.shape)])[0]
             finally:
                 model.latent_shapes = full
+                guider.conds = run_conds
 
         # load the model for one tile's size, not the whole frame (each model call only sees one tile)
         tile_n = max(math.prod(ts[0][1:]) + math.prod(ts[1][1:]) for ts in tile_shapes)
@@ -704,13 +797,25 @@ class WindowsWrapper:
         rv, ra = comfy.utils.unpack_latents(res, shapes)[:2]
         return rv.float().cpu(), ra.float().cpu()
 
+    def preflight(self, guider, windows, ys, xs, latent_shapes, sigmas, denoise_mask, text_cache, conds=None):
+        """C2C 2026-12-03 (plan S1): the geometry / noise pre-flight report, logged once per run and kept in
+        self.last_report. It only reads; a failure here is logged and never stops the run."""
+        try:
+            from . import h3_preflight
+            self.last_report = h3_preflight.build_report(self, guider, windows, ys, xs, latent_shapes, sigmas,
+                                                         denoise_mask, text_cache, conds)
+            logging.info("MiniMax H3 windows pre-flight:\n%s", self.last_report)
+        except Exception as exc:  # noqa: BLE001 - a report must never break sampling
+            self.last_report = "pre-flight report failed: {}: {}".format(type(exc).__name__, exc)
+            logging.warning("MiniMax H3 windows: %s", self.last_report)
+
     def __call__(self, executor, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
                  disable_pbar=False, seed=None, latent_shapes=None):
         if latent_shapes is None or len(latent_shapes) < 2 or len(latent_shapes[0]) != 5:
             return executor(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
         vshape, ashape = latent_shapes[0], latent_shapes[1]
         latent_t, lat_h, lat_w, audio_t = vshape[2], vshape[3], vshape[4], ashape[-1]
-        windows = plan_windows(latent_t, self.window_frames, self.overlap_frames, self.min_final_frames)
+        windows = plan_windows(latent_t, self.window_frames, self.overlap_frames, self.min_final_frames, self.av_exact)
         if self.tile_counts is not None:
             xs = plan_tiles_count(lat_w, self.tile_counts[0], self.tile_overlap)
             ys = plan_tiles_count(lat_h, self.tile_counts[1], self.tile_overlap)
@@ -727,6 +832,7 @@ class WindowsWrapper:
             xs = plan_tiles(lat_w, self.tile_w, self.tile_overlap)
         start = self.encode_start(lat_h, lat_w, windows[0][1], audio_t) if self.start is not None else None
         if len(windows) == 1 and len(ys) == 1 and len(xs) == 1:
+            self.preflight(executor.class_obj, windows, ys, xs, latent_shapes, sigmas, denoise_mask, None)
             if start is not None:
                 lat_v, lat_a = comfy.utils.unpack_latents(latent_image, latent_shapes)[:2]
                 masks = comfy.utils.unpack_latents(denoise_mask, latent_shapes)[:2] if denoise_mask is not None else None
@@ -771,7 +877,8 @@ class WindowsWrapper:
                         label, i + 1, len(pieces), windows.index((t0, tn)) + 1, len(windows),
                         tiles.index((yi, xi)) + 1, len(tiles)))
                 piece_conds(base_conds, t0, t0 + tn, ys[yi] if split_space else None, xs[xi] if split_space else None,
-                            lat_h, lat_w, self.crop_images, None, self.warned, text_cache, self.plate, gen, text=with_text)
+                            lat_h, lat_w, self.crop_images, None, self.warned, text_cache, self.plate, gen, text=with_text,
+                            ref_tail=self.ref_tail)
                 done_jobs += 1
                 if pbar is not None:
                     pbar.update_absolute(done_jobs, total_jobs)
@@ -779,7 +886,8 @@ class WindowsWrapper:
             for t0, tn in windows:
                 for yi, xi in tiles:
                     piece_conds(base_conds, t0, t0 + tn, ys[yi] if split_space else None, xs[xi] if split_space else None,
-                                lat_h, lat_w, self.crop_images, None, self.warned, text_cache, self.plate, gen)
+                                lat_h, lat_w, self.crop_images, None, self.warned, text_cache, self.plate, gen,
+                                ref_tail=self.ref_tail)
         has_video = any(b.get("kind") in ("video", "video_audio")
                         for lst in base_conds.values() for c in lst for b in (c.get("minimax_refs") or []))
         if any(k[0] != "plate" for k in text_cache):
@@ -792,8 +900,9 @@ class WindowsWrapper:
             len(windows), len(tiles), frames_for_tokens(latent_t), note))
         if self.plate is not None and split_space:
             logging.info("MiniMax H3 windows: {} tile plate crop(s) encoded from the full-resolution plate.".format(
-                sum(1 for k, v in text_cache.items() if k[0] == "plate" and v is not None)))
+                sum(1 for k, v in text_cache.items() if k[0] == "plate" and k != PLATE_INFO and v is not None)))
 
+        self.preflight(guider, windows, ys, xs, latent_shapes, sigmas, denoise_mask, text_cache, base_conds)
         done_t = done_a = 0
         prev_tiles = {}  # (yi, xi) -> (t0, raw tile output of the previous window), for tile_carry="own_tile"
         steps = sigmas.shape[-1] - 1
@@ -849,7 +958,7 @@ class WindowsWrapper:
                         prefix = (start[0][..., y0:y1, x0:x1], start[1], 0)
                     guider.conds = piece_conds(base_conds, t0, t0 + tn, ys[yi] if split_space else None,
                                                xs[xi] if split_space else None, lat_h, lat_w, self.crop_images,
-                                               carry, self.warned, text_cache, self.plate, gen)
+                                               carry, self.warned, text_cache, self.plate, gen, ref_tail=self.ref_tail)
                     shapes = [torch.Size(vshape[:2] + (tn, y1 - y0, x1 - x0)), torch.Size(tuple(ashape[:-1]) + (a1 - a0,))]
                     if sync:
                         sync_conds.append(guider.conds)

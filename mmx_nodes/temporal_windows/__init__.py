@@ -3,6 +3,8 @@
 # ComfyUI-MiniMaxH3-TemporalWindow-SpatialTiles-LICENSE.txt). Distributed as part of a GPL-3.0 work.
 # Modified by Code2Collapse, 2026-11-26: start_frames / start_audio inputs; Suite node ids MiniMaxH3_*, Suite category, the OLD 1.4.0 node and the
 # extension entry point left out (the Suite registers the classes itself).
+# Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6 + audit D4): appended inputs start_fit, plate_fit,
+# allow_plate_offset, ref_tail, av_exact_windows; ref_video_size option "exact"; plate_scale / start tooltips corrected.
 """MiniMax H3 temporal windows / spatial tiles, prefix carry, Multi Guide, Reference to Video HiRes (mo-akkakk)."""
 from comfy_api.latest import io
 
@@ -17,10 +19,19 @@ from .h3_windows import WindowsWrapper, apply, parse_schedule, recording_clip
 
 START_TIP = ("Optional: frames frozen at the very start of the video, kept exactly (not generated again), and the "
              "video continues from them. Feed the last frames of a previous clip to extend it seamlessly, or one "
-             "image to pin an exact first frame. 1-4 images = the first image only; 5 or more = the largest "
-             "17k+5 clip (5, 22, 39...). Resized (centre crop) to the generation size when it differs. Needs vae.")
-START_AUDIO_TIP = ("Optional, with start_frames: the soundtrack of those frames, frozen the same way so the audio "
-                   "also continues. Needs audio_vae.")
+             "image to pin an exact first frame. 1-4 images = the last image only; 5 or more = the last "
+             "17k+5 frames (5, 22, 39...) of them. Resized to the generation size when it differs (see start_fit). "
+             "Needs vae.")
+START_AUDIO_TIP = ("Optional, with start_frames: the soundtrack of start_frames (starting with its first frame); "
+                   "the part under the frames used is frozen the same way so the audio also continues. Needs audio_vae.")
+START_FIT_TIP = ("How start_frames of another size reach the generation size. center (old default): cover and crop the "
+                 "sides, which shifts them against the plate and the reference video (about 7 px at the edges for "
+                 "1920x1080 on 1920x1088). stretch: resized like Reference to Video and the plate, so the frozen frames "
+                 "line up with them (0 px). Ignored when start_frames already have the generation size.")
+AV_EXACT_TIP = ("Off (default): windows start on any 17-frame step; the audio of a window that does not start on a "
+                "multiple of 51 frames sits up to 8.33 ms off its picture (40 audio ticks/s against 24 fps). On: window "
+                "starts snap down to 51 frames (85 audio ticks), so every window's sound starts exactly on its frame; "
+                "overlaps only grow. Use it when the soundtrack is generated.")
 
 
 def _start(start_frames, vae, start_audio, audio_vae, node):
@@ -96,6 +107,8 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
                 io.Audio.Input("start_audio", optional=True, tooltip=START_AUDIO_TIP),
                 io.Vae.Input("vae", optional=True, tooltip="Video VAE, needed with start_frames."),
                 io.Vae.Input("audio_vae", optional=True, tooltip="Audio VAE, needed with start_audio."),
+                io.Combo.Input("start_fit", options=["center", "stretch"], default="center", tooltip=START_FIT_TIP),
+                io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -103,7 +116,8 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
     @classmethod
     def execute(cls, model, prompt_schedule, continuous_shot, window_frames, short_final_window, min_final_window_frames,
                 carry_mode, carry_prefix_frames, overlap_frames, first_last_images="own_window", clip=None,
-                start_frames=None, start_audio=None, vae=None, audio_vae=None) -> io.NodeOutput:
+                start_frames=None, start_audio=None, vae=None, audio_vae=None, start_fit="center",
+                av_exact_windows=False) -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 Long Generation")
         if carry_mode == "prefix":
             if carry_prefix_frames >= window_frames:
@@ -116,7 +130,8 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
         wrapper = WindowsWrapper(window_frames, overlap, True, 0, 0, 0, False,
                                  min_final_window_frames if short_final_window else 0,
                                  schedule=parse_schedule(prompt_schedule), image_policy=first_last_images,
-                                 continuous=continuous_shot, carry_frames=carry, carry_mode=mode, start=start)
+                                 continuous=continuous_shot, carry_frames=carry, carry_mode=mode, start=start,
+                                 start_fit=start_fit, av_exact=av_exact_windows)
         return io.NodeOutput(apply(model, wrapper), recording_clip(clip, record_all=True) if clip is not None else None)
 
 
@@ -284,8 +299,11 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                          "crop of the plate. Without a reference video, a full-denoise pass in tiles repeats the subject."),
                 io.Float.Input("plate_scale", default=1.0, min=0.25, max=1.0, step=0.05,
                                tooltip="Only with the plate input connected. Size of each tile's plate piece relative to the tile. "
-                                       "1.0 = full detail (slowest). 0.5 = a quarter of the reference tokens, much faster, "
-                                       "still exactly aligned."),
+                                       "1.0 = the tile's own size: exact (0 px RoPE offset), full detail, slowest. Below 1.0 "
+                                       "the piece is used only at a size whose patch grid still lines up with the tile "
+                                       "(within 0.5 px); H3 places a smaller piece half a coarse patch off (measured 30.8 px "
+                                       "at 0.5 on a 960x544 tile), so otherwise the tile's own size is used, unless "
+                                       "allow_plate_offset is on."),
                 io.Combo.Input("tile_carry", options=["sync", "own_tile", "blended"], default="sync",
                                tooltip="How tiles are sampled and continued. sync (recommended) = all tiles take every sampling step "
                                        "together and their overlaps are averaged after each step, so neighbouring tiles agree "
@@ -317,6 +335,25 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                 io.Image.Input("start_frames", optional=True, tooltip=START_TIP),
                 io.Audio.Input("start_audio", optional=True, tooltip=START_AUDIO_TIP),
                 io.Vae.Input("audio_vae", optional=True, tooltip="Audio VAE, needed with start_audio."),
+                io.Combo.Input("start_fit", options=["center", "stretch"], default="center", tooltip=START_FIT_TIP),
+                io.Combo.Input("plate_fit", options=["stretch", "crop", "pad"], default="stretch",
+                               tooltip="How the generation canvas relates to the plate, so each tile's piece is cut from "
+                                       "the right place (float box, sub-pixel). stretch (default): the canvas is the plate "
+                                       "resized (Reference to Video). crop: the canvas is the plate centre-cropped to the "
+                                       "canvas aspect (also core's VAE crop of a 1080 plate to 1072). pad: the canvas is "
+                                       "the plate centre-padded. The pre-flight log says when the aspects differ."),
+                io.Boolean.Input("allow_plate_offset", default=False,
+                                 tooltip="Only with plate and plate_scale below 1.0. Off (default): a smaller plate piece "
+                                         "is used only when its RoPE grid lines up with the tile (within 0.5 px), "
+                                         "otherwise the tile's own size. On: keep the smaller piece (faster) and accept "
+                                         "its offset; the pre-flight log prints it in pixels."),
+                io.Combo.Input("ref_tail", options=["keep", "pad_last"], default="keep",
+                               tooltip="When the reference video is shorter than the generation (core trims it down to "
+                                       "17k+5 frames). keep (default): the last window gets the reference's tail, shorter "
+                                       "or starting earlier than the window. pad_last: every window gets the reference "
+                                       "from its own first frame; past the end the last reference frame is held. "
+                                       "Best fix: pad the plate with H3 Frame Handles."),
+                io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -325,7 +362,8 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
     def execute(cls, model, temporal_windows, window_frames, short_final_window, min_final_window_frames, carry_mode,
                 carry_prefix_frames, overlap_frames, spatial_tiles, plate_scale, tile_carry, tile_audio, tile_mode,
                 tile_width, tile_height, tiles_across, tiles_down, tile_overlap, crop_ref_images_per_tile, color_match,
-                clip=None, plate=None, vae=None, start_frames=None, start_audio=None, audio_vae=None) -> io.NodeOutput:
+                clip=None, plate=None, vae=None, start_frames=None, start_audio=None, audio_vae=None, start_fit="center",
+                plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact_windows=False) -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 V2V")
         if carry_mode == "prefix":
             if temporal_windows and carry_prefix_frames >= window_frames:
@@ -341,7 +379,9 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                  min_final_window_frames if short_final_window else 0,
                                  tile_audio, color_match, tile_carry, plate if spatial_tiles else None, vae, plate_scale,
                                  tile_counts=(tiles_across, tiles_down) if spatial_tiles and tile_mode == "tile_count" else None,
-                                 carry_frames=carry, carry_mode=mode, start=start)
+                                 carry_frames=carry, carry_mode=mode, start=start, start_fit=start_fit,
+                                 plate_fit=plate_fit, allow_plate_offset=allow_plate_offset, ref_tail=ref_tail,
+                                 av_exact=av_exact_windows)
         return io.NodeOutput(apply(model, wrapper), recording_clip(clip) if clip is not None else None)
 
 
@@ -362,26 +402,32 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
                               "in the native node either way.")
         at = next(k for k, i in enumerate(schema.inputs) if i.id == "ref_image_size") + 1
         schema.inputs.insert(at, io.Combo.Input(
-            "ref_video_size", options=["native", "match"], default="native",
+            "ref_video_size", options=["native", "match", "exact"], default="native",
             tooltip="native: reference videos at the native ~1 MP canvas (768 short edge), as in MiniMax H3 Reference to "
                     "Video. match: when the generation is larger, each reference video is given to the model at the "
                     "generation's pixel area instead (keeping its aspect, never upscaled beyond the source). More detail "
                     "to follow at 2 MP and up, but more reference tokens (slower, more memory) and larger than the size "
-                    "H3's reference pipeline uses. Needs vae."))
+                    "H3's reference pipeline uses. exact: each reference video is given to the model at the generation's "
+                    "own canvas (when its aspect is within 2.5 %), so its patches sit exactly where the target's do "
+                    "(0 px RoPE offset; native is ~10.7 px off for 1920x1080 on 1920x1088, 37 px at 4K); otherwise the "
+                    "32-px size with the smallest offset, logged. Float resize (HDR safe). Needs vae."))
         return schema
 
     @classmethod
     def execute(cls, ref_video_size="native", **kwargs) -> io.NodeOutput:
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
         videos = [v for v in (kwargs.get("ref_videos") or {}).values() if v is not None]
-        if ref_video_size != "match" or kwargs.get("vae") is None or not videos:
+        if ref_video_size not in ("match", "exact") or kwargs.get("vae") is None or not videos:
             return io.NodeOutput(*MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2])
         # one encode per video, straight at the larger size: the native node encodes through a stand-in VAE
-        stand_in = BigVideoVAE(kwargs["vae"], videos, kwargs["width"], kwargs["height"])
+        stand_in = BigVideoVAE(kwargs["vae"], videos, kwargs["width"], kwargs["height"], mode=ref_video_size)
         cond, latent = MiniMaxH3ReferenceToVideo.execute(**dict(kwargs, vae=stand_in)).args[:2]
         cond = set_video_block_sizes(cond, stand_in.sizes)
         for k, (w, h) in enumerate(stand_in.sizes):
-            logging.info("Minimax H3 Reference to Video HiRes: reference video {} given to the model at {}x{}".format(k + 1, w, h))
+            off = stand_in.offsets[k] if k < len(stand_in.offsets) else None
+            logging.info("Minimax H3 Reference to Video HiRes: reference video {} given to the model at {}x{}{}".format(
+                k + 1, w, h, "" if off is None else " (RoPE offset {:.2f} px against {}x{})".format(
+                    off, kwargs["width"], kwargs["height"])))
         return io.NodeOutput(cond, latent)
 
 

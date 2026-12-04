@@ -14,7 +14,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.turbo_lora import TURBO_STEP_CONTRACT, apply_turbo_lora
+from mmx_utils.turbo_lora import TURBO_STEP_CONTRACT, apply_turbo_lora, time_row_status
 
 try:
     import folder_paths
@@ -70,22 +70,35 @@ class MiniMaxH3_TurboLoRA(io.ComfyNode):
                         "ON: merge into weights — lowest VRAM, softer on int8/fp8 bases."
                     ), extra_dict={"c2c_section": "Performance"},
                 ),
+                io.Boolean.Input(
+                    "fix_time_rows",
+                    default=False,
+                    tooltip=(
+                        "Pruned H3 base only. OFF (default): the upstream time-row list - with references, masks "
+                        "or prefix windows it has fewer rows than the model, and the LoRA's adaLN (time-modulation) "
+                        "update is then skipped on those steps (a log warning says so). ON: the model's own row set "
+                        "(refs, video+audio refs, mask levels); if it still differs, the rows are recovered from the "
+                        "model's adaln_t_table. Identical output when the counts already match. Experimental: the "
+                        "image-quality effect is not measured on a GPU yet."
+                    ), extra_dict={"c2c_section": "Advanced"},
+                ),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Clone of the model with the Turbo LoRA applied and the step "
                                                  "contract (target 4, warn above 8, refuse above 16 steps) stored in "
                                                  "transformer_options. Wire through H3 Legal Scheduler's model input."),
-                io.String.Output("report", tooltip="Text: LoRA file, strength, merge/bypass mode and the stored step "
-                                                   "contract."),
+                io.String.Output("report", tooltip="Text: LoRA file, strength, merge/bypass mode, the stored step "
+                                                   "contract and the time-row path (a WARNING line when the adaLN "
+                                                   "update would be skipped on reference / mask / prefix runs)."),
             ],
         )
 
     @classmethod
-    def fingerprint_inputs(cls, model, lora_name, strength=1.0, low_vram=False):
-        return f"{lora_name}|{strength}|{low_vram}"
+    def fingerprint_inputs(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False):
+        return f"{lora_name}|{strength}|{low_vram}|{fix_time_rows}"
 
     @classmethod
-    def execute(cls, model, lora_name, strength=1.0, low_vram=False) -> io.NodeOutput:
+    def execute(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False) -> io.NodeOutput:
         if folder_paths is None:
             raise RuntimeError(
                 "MiniMaxH3_TurboLoRA needs ComfyUI folder_paths to resolve LoRA files."
@@ -94,11 +107,13 @@ class MiniMaxH3_TurboLoRA(io.ComfyNode):
         if not path:      # L9.258: the "<no loras folder>" placeholder or a file that is gone
             raise RuntimeError(f"H3 Turbo LoRA: the LoRA {lora_name!r} was not found in models/loras. Put the LoRA file "
                                "there (or pick one from the list) and run again.")
-        patched = apply_turbo_lora(model, path, float(strength), low_vram=bool(low_vram))
+        patched = apply_turbo_lora(model, path, float(strength), low_vram=bool(low_vram),
+                                   fix_time_rows=bool(fix_time_rows))
         mode = "merge" if low_vram else "bypass"
         report = (
             f"Turbo LoRA applied: {lora_name!r} strength={strength} mode={mode}\n"
             f"step contract {TURBO_STEP_CONTRACT} stashed on transformer_options — "
-            "connect this MODEL to LegalScheduler's optional model input."
+            "connect this MODEL to LegalScheduler's optional model input.\n"
+            + time_row_status(model.model.diffusion_model, bool(fix_time_rows))
         )
         return io.NodeOutput(patched, report)

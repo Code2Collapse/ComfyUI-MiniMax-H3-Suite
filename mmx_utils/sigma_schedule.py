@@ -224,6 +224,46 @@ def validate_turbo_step_contract(
     return ok, notes
 
 
+DENOISE_LADDERS = ("stock", "trained", "trained_snap")
+MICRO_STEP = 1e-3   # a start this close above a trained sigma is snapped onto it (no near-zero first step)
+
+
+def trained_denoise_ladder(sigmas: torch.Tensor, trained: torch.Tensor, mode: str) -> tuple[torch.Tensor, str]:
+    """C2C S7 (N2): rebuild a PARTIAL-denoise schedule from a distilled model's own full ladder.
+
+    `trained` = the full-denoise ladder the LoRA was tuned on (e.g. simple, 8 steps, ending at 0). BasicScheduler at
+    denoise < 1 instead keeps the tail of a longer ladder, so most of its sigmas (and its step density) were never
+    trained (h3tw_checks.json M5). mode 'trained' keeps the start sigma, then every trained sigma below it;
+    'trained_snap' starts on the largest trained sigma <= the start (a little less denoise, every step trained).
+    Full-denoise schedules (start at the ladder top) and mode 'stock' come back unchanged. Returns (sigmas, note)."""
+    if mode not in DENOISE_LADDERS:
+        raise ValueError(f"denoise_ladder must be one of {DENOISE_LADDERS}, got {mode!r}")
+    if mode == "stock":
+        return sigmas, ""
+    tr = trained.detach().float().cpu()
+    src = sigmas.detach().float().cpu()
+    start = float(src[0])
+    if start >= float(tr[0]) - 1e-4:
+        return sigmas, (f"denoise_ladder={mode}: full denoise (start {start:.4f} = trained top) - sigmas unchanged")
+    below = [float(v) for v in tr if float(v) < start - 1e-6]
+    if not below or below[0] <= 0.0:
+        # nothing trained between the start and 0: one step from the start
+        out = [start, 0.0]
+        note = (f"denoise_ladder={mode}: start {start:.4f} is below every trained sigma > 0 - one step to 0")
+    elif mode == "trained_snap" or start - below[0] < MICRO_STEP:
+        out = below
+        note = (f"denoise_ladder={mode}: start {start:.4f} snapped to trained sigma {below[0]:.4f}"
+                + (" (micro first step avoided)" if mode == "trained" else ""))
+    else:
+        out = [start] + below
+        note = f"denoise_ladder=trained: start {start:.4f} kept, then the trained sigmas below it"
+    res = torch.tensor(out, dtype=sigmas.dtype if sigmas.is_floating_point() else torch.float32,
+                       device=sigmas.device)
+    note += (f"; {len(src) - 1} stock steps -> {len(out) - 1} trained steps "
+             f"[{', '.join(f'{v:.3f}' for v in out)}]")
+    return res, note
+
+
 def format_sigma_inspector_table(
     sigmas: torch.Tensor,
     *,

@@ -14,7 +14,13 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.sigma_schedule import infer_schedule, validate_h3_sigmas, validate_turbo_step_contract
+from mmx_utils.sigma_schedule import (
+    DENOISE_LADDERS,
+    infer_schedule,
+    trained_denoise_ladder,
+    validate_h3_sigmas,
+    validate_turbo_step_contract,
+)
 from mmx_utils.turbo_lora import read_turbo_step_contract
 
 
@@ -29,7 +35,8 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
                 "Validate a sigma schedule for H3 sampling. Rejects SplitSigmas / bong_tangent. "
                 "Warns on non-simple schedulers and partial denoise. When optional model is wired "
                 "from MiniMaxH3_TurboLoRA, enforces the turbo step contract (4/8/16). "
-                "Passes sigmas through unchanged when legal. "
+                "Passes sigmas through unchanged when legal (unless denoise_ladder rebuilds a partial-denoise "
+                "tail from the distilled model's trained ladder). "
                 "Wire BasicScheduler sigmas → this → SamplerCustomAdvanced."
             ),
             inputs=[
@@ -55,10 +62,37 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
                                tooltip="Denoise that made the sigmas, for the report only: below 1 adds a partial "
                                        "denoise note. When model is connected, the denoise measured from the sigmas "
                                        "is used instead."),
+                io.Combo.Input(
+                    "denoise_ladder",
+                    optional=True,
+                    options=list(DENOISE_LADDERS),
+                    default="stock",
+                    tooltip="Partial denoise with a distilled (turbo) model. stock (default): the input sigmas, "
+                            "unchanged. trained: keep the start sigma, then only the sigmas of the trained ladder "
+                            "(simple, trained_steps) below it - BasicScheduler at denoise < 1 otherwise samples "
+                            "sigmas the LoRA never saw (over-sharp grain). trained_snap: start on the largest trained "
+                            "sigma at or below the start (slightly less denoise, every step trained). Needs model. "
+                            "Full-denoise sigmas are never changed. Experimental: not measured on a GPU yet.",
+                    extra_dict={"c2c_section": "Turbo"},
+                ),
+                io.Int.Input(
+                    "trained_steps",
+                    optional=True,
+                    default=8,
+                    min=2,
+                    max=16,
+                    step=1,
+                    tooltip="Steps of the full-denoise ladder the distilled model was tuned on (H3 Turbo: 4-8; 8 "
+                            "gives the denser ladder). The partial-denoise tail is cut from this ladder.",
+                    extra_dict={"c2c_section": "Turbo",
+                                "c2c_show_if": {"denoise_ladder": ["trained", "trained_snap"]}},
+                ),
             ],
             outputs=[
                 io.Sigmas.Output("sigmas", tooltip="The input sigmas, unchanged, when they are legal (the node "
-                                                   "raises an error otherwise). Wire to SamplerCustomAdvanced."),
+                                                   "raises an error otherwise); with denoise_ladder trained / "
+                                                   "trained_snap a partial-denoise tail is rebuilt from the trained "
+                                                   "ladder. Wire to SamplerCustomAdvanced."),
                 io.String.Output("report", tooltip="Text: how scheduler/denoise were determined, 'H3 sigma schedule OK' "
                                                    "plus any warnings, and turbo step-contract notes when a Turbo "
                                                    "LoRA model is connected."),
@@ -66,15 +100,17 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, sigmas, model=None, scheduler="simple", denoise=1.0):
+    def fingerprint_inputs(cls, sigmas, model=None, scheduler="simple", denoise=1.0, denoise_ladder="stock",
+                           trained_steps=8):
         if isinstance(sigmas, torch.Tensor):
             raw = sigmas.detach().cpu().numpy().tobytes()
         else:
             raw = str(sigmas).encode()
-        return hashlib.md5(raw).hexdigest() + f"|{scheduler}|{denoise}"
+        return hashlib.md5(raw).hexdigest() + f"|{scheduler}|{denoise}|{denoise_ladder}|{trained_steps}"
 
     @classmethod
-    def execute(cls, sigmas, model=None, scheduler="simple", denoise=1.0) -> io.NodeOutput:
+    def execute(cls, sigmas, model=None, scheduler="simple", denoise=1.0, denoise_ladder="stock",
+                trained_steps=8) -> io.NodeOutput:
         t = sigmas if isinstance(sigmas, torch.Tensor) else torch.tensor(sigmas, dtype=torch.float32)
         # C2C L9.39: measure what made these sigmas when the model is wired, instead of trusting the widgets
         measured = None
@@ -94,8 +130,21 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
             note = "measured: these sigmas match no core scheduler on this model (a custom curve) - widgets used"
         else:
             note = "scheduler / denoise taken from the widgets (connect the model to measure them from the sigmas)"
+        ladder_note = ""
+        if denoise_ladder != "stock":
+            if model is None:
+                raise ValueError(
+                    f"H3 Legal Scheduler: denoise_ladder={denoise_ladder!r} needs the model input (the trained ladder "
+                    "is computed from its model_sampling). Connect the MODEL from H3 Turbo LoRA, or set "
+                    "denoise_ladder to stock.")
+            import comfy.samplers
+            trained = comfy.samplers.calculate_sigmas(model.get_model_object("model_sampling"), "simple",
+                                                      int(trained_steps))
+            t, ladder_note = trained_denoise_ladder(t, trained, denoise_ladder)
         ok, report = validate_h3_sigmas(t, scheduler=scheduler, denoise=denoise)
         report = note + "\n" + report
+        if ladder_note:
+            report += "\n" + ladder_note
         extra: list[str] = []
         contract = read_turbo_step_contract(model)
         if contract is not None:
