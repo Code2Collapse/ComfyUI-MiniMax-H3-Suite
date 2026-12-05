@@ -16,6 +16,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.dcc_bridge import (
     INTERACTION_MODES,
+    NAN_POLICIES,
     SIM_TYPES,
     DCCSequenceError,
     build_retention_payload,
@@ -57,8 +58,9 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
             display_name="H3 DCC Bridge",
             category="MiniMax H3/Bridge",
             description=(
-                "Ingest externally-rendered EXR sim frames via OpenImageIO (subimage 0 only). "
-                "Flat RGB or single-channel EXR; >3 channels raises — no silent truncation. "
+                "Ingest externally-rendered EXR sim frames via OpenImageIO. "
+                "Default: flat RGB or single-channel EXR; >3 channels raises — no silent truncation. Set aov_layer / "
+                "subimage to pick a named AOV (Blender, Houdini, Maya/Arnold, Nuke naming) or a multipart part. "
                 "HDR values above 1.0 are preserved (16f/32f). No solver — missing EXR raises."
             ),
             inputs=[
@@ -75,6 +77,18 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
                 io.Float.Input("fps", default=24.0, min=1.0, max=120.0, step=0.01,
                                tooltip="Rate of the external sim, only recorded in retention_json ('timing' line and "
                                        "fps field); frames are not retimed."),
+                # L8.05: appended, optional; defaults keep the original flat-RGB subimage-0 behaviour.
+                io.String.Input("aov_layer", default="", multiline=False, optional=True,
+                                tooltip="AOV to load from multilayer / multipart EXRs. Empty = the original flat RGB "
+                                        "read. Accepts the full layer ('ViewLayer.DiffCol') or its last part "
+                                        "('diffcol', 'diffuse', 'depth', 'N', 'motion'), case-insensitive; Blender, "
+                                        "Houdini, Maya/Arnold and Nuke channel names, or a multipart part name. "
+                                        "Not found or ambiguous lists the available layers."),
+                io.Int.Input("subimage", default=0, min=0, max=255, optional=True,
+                             tooltip="Multipart EXR part (subimage) to search for aov_layer. 0 = first part."),
+                io.Combo.Input("nan_policy", options=list(NAN_POLICIES), default="keep", optional=True,
+                               tooltip="NaN/Inf pixels: keep (original behaviour), zero them, or stop with an error "
+                                       "naming the first bad frame."),
             ],
             outputs=[
                 io.Image.Output("reference_video", tooltip="The EXR frames as an IMAGE batch, one per file in sorted "
@@ -88,8 +102,12 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, exr_sequence="", sim_type="fluid", interaction_mode="fully_preserved", fps=24.0):
-        h = hashlib.md5(f"{exr_sequence}|{sim_type}|{interaction_mode}|{fps}".encode())
+    def fingerprint_inputs(cls, exr_sequence="", sim_type="fluid", interaction_mode="fully_preserved", fps=24.0,
+                           aov_layer="", subimage=0, nan_policy="keep", **_kwargs):
+        key = f"{exr_sequence}|{sim_type}|{interaction_mode}|{fps}"
+        if aov_layer or subimage or nan_policy not in ("", "keep", None):  # defaults keep the pre-L8.05 key
+            key += f"|{aov_layer}|{subimage}|{nan_policy}"
+        h = hashlib.md5(key.encode())
         # agy plan s2 #7: frames re-rendered in place (same path) must invalidate the cache. Listing + stat only,
         # never a pixel read; an unresolvable path hashes as such and execute() raises the real error.
         h.update(_sequence_stamp(exr_sequence).encode())
@@ -102,6 +120,10 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
         sim_type="fluid",
         interaction_mode="fully_preserved",
         fps=24.0,
+        aov_layer="",
+        subimage=0,
+        nan_policy="keep",
+        **_kwargs,
     ) -> io.NodeOutput:
         dev = torch.device("cpu")
         if mm is not None:
@@ -112,7 +134,9 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
 
         def _work(device: torch.device) -> tuple[torch.Tensor, str, str]:
             try:
-                video = load_exr_sequence(exr_sequence)
+                video, info = load_exr_sequence(exr_sequence, aov_layer=aov_layer or "",
+                                                 subimage=int(subimage or 0), nan_policy=nan_policy or "keep",
+                                                 return_info=True)
             except DCCSequenceError as exc:
                 raise ValueError(str(exc)) from exc
             peak = float(video.max()) if video.numel() else 0.0
@@ -129,6 +153,15 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
                 f"subimage=0 flat-RGB only (>3ch unsupported); "
                 f"{payload['video_label']} retention lines emitted; no clamp on HDR path."
             )
+            f0 = info["frames"][0] if info["frames"] else {}
+            if f0.get("channels"):
+                report += (f" AOV layer={f0.get('layer') or '<rgba>'} subimage={f0.get('subimage')} "
+                           f"channels={','.join(f0['channels'])} format={f0.get('format')}")
+                if f0.get("colorspace"):
+                    report += f" colorspace={f0['colorspace']}"
+                report += "."
+            if info["non_finite"]:
+                report += f" {info['non_finite']} NaN/Inf values (nan_policy={nan_policy})."
             return video.to(device), ret, report
 
         video, ret, report = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_DCCBridge")
