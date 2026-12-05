@@ -82,6 +82,17 @@ class MiniMaxH3_TurboLoRA(io.ComfyNode):
                         "image-quality effect is not measured on a GPU yet."
                     ), extra_dict={"c2c_section": "Advanced"},
                 ),
+                io.String.Input(
+                    "block_strengths",
+                    default="",
+                    optional=True,
+                    tooltip=(
+                        "Per-block LoRA strength (H3 DiT blocks 0-49), multiplied with strength. Empty (default) = "
+                        "same for every block, identical to before. A preset: all, early, mid, late, no_early, "
+                        "no_late, ramp_up, ramp_down. Or entries like '*:0.8, 0-9:0, 40-49:1.2' (later wins). "
+                        "Experimental: the image-quality effect is not measured on a GPU yet."
+                    ), extra_dict={"c2c_section": "Advanced"},
+                ),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Clone of the model with the Turbo LoRA applied and the step "
@@ -94,11 +105,15 @@ class MiniMaxH3_TurboLoRA(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False):
-        return f"{lora_name}|{strength}|{low_vram}|{fix_time_rows}"
+    def fingerprint_inputs(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False,
+                           block_strengths="", **_kw):
+        base = f"{lora_name}|{strength}|{low_vram}|{fix_time_rows}"
+        bs = (block_strengths or "").strip()
+        return base if not bs else f"{base}|{bs}"
 
     @classmethod
-    def execute(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False) -> io.NodeOutput:
+    def execute(cls, model, lora_name, strength=1.0, low_vram=False, fix_time_rows=False,
+                block_strengths="") -> io.NodeOutput:
         if folder_paths is None:
             raise RuntimeError(
                 "MiniMaxH3_TurboLoRA needs ComfyUI folder_paths to resolve LoRA files."
@@ -108,12 +123,13 @@ class MiniMaxH3_TurboLoRA(io.ComfyNode):
             raise RuntimeError(f"H3 Turbo LoRA: the LoRA {lora_name!r} was not found in models/loras. Put the LoRA file "
                                "there (or pick one from the list) and run again.")
         patched = apply_turbo_lora(model, path, float(strength), low_vram=bool(low_vram),
-                                   fix_time_rows=bool(fix_time_rows))
+                                   fix_time_rows=bool(fix_time_rows), block_strengths=block_strengths or "")
         mode = "merge" if low_vram else "bypass"
         report = (
             f"Turbo LoRA applied: {lora_name!r} strength={strength} mode={mode}\n"
             f"step contract {TURBO_STEP_CONTRACT} stashed on transformer_options — "
             "connect this MODEL to LegalScheduler's optional model input.\n"
+            + (f"block_strengths: {block_strengths.strip()}\n" if (block_strengths or "").strip() else "")
             + time_row_status(model.model.diffusion_model, bool(fix_time_rows))
         )
         return io.NodeOutput(patched, report)

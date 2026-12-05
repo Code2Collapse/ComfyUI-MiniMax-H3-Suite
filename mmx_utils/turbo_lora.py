@@ -460,6 +460,7 @@ def apply_turbo_lora(
     *,
     low_vram: bool = False,
     fix_time_rows: bool = False,
+    block_strengths: str = "",
 ) -> Any:
     """Apply turbo LoRA to a ComfyUI MODEL patcher. Raises on pruned path without grid."""
     try:
@@ -477,6 +478,10 @@ def apply_turbo_lora(
     if any(k.startswith(pref) for k in lora):
         lora = {(k[len(pref):] if k.startswith(pref) else k): v for k, v in lora.items()}
     dm = model.model.diffusion_model
+    if (block_strengths or "").strip():  # L8.65: "" keeps the LoRA dict untouched (identical output)
+        from mmx_utils.lora_block_weights import num_blocks_of, parse_block_strengths, scale_lora_by_block
+
+        lora = scale_lora_by_block(lora, parse_block_strengths(block_strengths, num_blocks_of(dm)))
     pruned = bool(getattr(dm, "use_adaln_curves", False))
     modules = sorted({k.rsplit(".lora_", 1)[0] for k in lora if ".lora_" in k})
 
