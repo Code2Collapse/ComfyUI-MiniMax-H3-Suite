@@ -32,11 +32,16 @@ def check_accelerator_conflicts(
     model_options: dict,
     *,
     total_blocks: int | None = None,
+    wrappers: dict | None = None,
 ) -> None:
-    """P11 — fail loud on incompatible accelerator combinations."""
+    """P11 — fail loud on incompatible accelerator combinations.
+
+    ``wrappers`` is ModelPatcher.wrappers: ModelPatcher.add_wrapper_with_key stores there, not in model_options.
+    """
     to = model_options.get("transformer_options") or {}
     if not isinstance(to, dict):
         to = {}
+    all_wrappers = _merged_wrappers(to, wrappers)
 
     if model_options.get(SPECTRUM_BINDING_KEY) is not None and CACHE_KEY in to:
         raise ValueError(
@@ -74,7 +79,8 @@ def check_accelerator_conflicts(
             )
 
     _check_community_fbc(model_options, to)
-    _check_slg_same_index(model_options, to, total_blocks)
+    _check_duckyshell_fbc(model_options, to, all_wrappers)
+    _check_slg_same_index(model_options, to, total_blocks, all_wrappers)
 
     dit = _dit_replacements(to)
     if not dit:
@@ -88,7 +94,7 @@ def check_accelerator_conflicts(
     # every block: block 0 decides, the last one restores the tail, and the
     # ones between are what it skips. Without this it looks like a pack of
     # colliding nodes to the loop below.
-    if FIRST_BLOCK_CACHE_KEY in to and total_blocks is not None:
+    if (FIRST_BLOCK_CACHE_KEY in to or duckyshell_fbc_active(to, all_wrappers)) and total_blocks is not None:
         allowed_cache |= {("double_block", i) for i in range(total_blocks)}
 
     occupied: set[tuple] = set()
@@ -125,6 +131,69 @@ ATTENTION_OVERRIDE_KEY = "optimized_attention_override"
 # SkipLayerGuidanceDiTSimple -> calc_cond_batch function; both close over
 # `double_layers` and patch ("dit", "double_block", layer) with a skip.
 SLG_QUALNAME = "SkipLayerGuidanceDiT"
+
+
+# duckyshell/ComfyUI-MiniMaxH3-FirstBlockCache (MIT; nodes.py, ApplyMiniMaxH3FirstBlockCache.apply, read 2026-12-05)
+# - the "community First-Block Cache" of docs/research/minimax_parity.md (G19). It sets NO transformer_options key.
+# It does: set_model_patch_replace(make_block_patch(...), "dit", "double_block", i) for EVERY block, and
+# add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL / OUTER_SAMPLE, f"minimax_h3_first_block_cache_{id(cache)}", ...).
+# Its own apply() refuses easycache / cache_dit_turbo / minimax_h3_block_cache_t8 / any existing dit replace, but
+# only for nodes BEFORE it; a cache added after it is not seen there.
+DUCKYSHELL_FBC_WRAPPER_PREFIX = "minimax_h3_first_block_cache_"
+DUCKYSHELL_FBC_PATCH_QUALNAME = "make_block_patch.<locals>.patch"
+# T8mars/comfyui-minimax-h3-audio-T8 (GPL-3.0-or-later; sol_attn_minimax_v2.py _apply_patch, read 2026-12-05) - the
+# "T8 sol attention" (G4). Node SolAttnMiniMax sets transformer_options["sol_compose"] (dict) and
+# ["optimized_attention_override"] = make_override(..., previous=<existing override>) - it CHAINS a previous override;
+# with morton on also ["sol_morton"] / ["sol_morton_curve"]. No dit replace, no wrapper.
+SOL_COMPOSE_KEY = "sol_compose"
+SOL_OVERRIDE_QUALNAME = "make_override.<locals>.override"
+CACHE_DIT_TURBO_KEY = "cache_dit_turbo"
+
+
+def _merged_wrappers(to: dict, patcher_wrappers: dict | None) -> dict:
+    """{wrapper_type: {key: [...]}} from transformer_options['wrappers'] and ModelPatcher.wrappers."""
+    out: dict = {}
+    for src in (to.get("wrappers"), patcher_wrappers):
+        if not isinstance(src, dict):
+            continue
+        for wtype, by_key in src.items():
+            if isinstance(by_key, dict):
+                out.setdefault(wtype, {}).update(by_key)
+    return out
+
+
+def duckyshell_fbc_active(to: dict, wrappers: dict) -> bool:
+    for wtype in ("diffusion_model", "outer_sample"):
+        if any(str(k).startswith(DUCKYSHELL_FBC_WRAPPER_PREFIX) for k in (wrappers.get(wtype) or {})):
+            return True
+    # fallback when only the transformer_options were copied: its block patches
+    return any(DUCKYSHELL_FBC_PATCH_QUALNAME == str(getattr(fn, "__qualname__", ""))
+               and "firstblockcache" in str(getattr(fn, "__module__", "")).lower().replace("-", "").replace("_", "")
+               for fn in _dit_replacements(to).values())
+
+
+def _check_duckyshell_fbc(model_options: dict, to: dict, wrappers: dict) -> None:
+    if not duckyshell_fbc_active(to, wrappers):
+        return
+    others = []
+    if CACHE_KEY in to:
+        others.append("Block Cache T8")
+    if FIRST_BLOCK_CACHE_KEY in to:
+        others.append("H3 First-Block Cache")
+    if model_options.get(SPECTRUM_BINDING_KEY) is not None:
+        others.append("Spectrum")
+    if "easycache" in to or "lazycache" in to:
+        others.append("EasyCache/LazyCache")
+    if CACHE_DIT_TURBO_KEY in to:
+        others.append("CacheDiT")
+    if _is_community_fbc(model_options.get("model_function_wrapper")):
+        others.append("WaveSpeed First-Block Cache")
+    if others:
+        raise ValueError(
+            "MiniMax H3: community First-Block Cache (duckyshell ApplyMiniMaxH3FirstBlockCache) cannot run "
+            f"together with {', '.join(others)} — it replaces every DiT block and each cache assumes it owns "
+            "them. Use one."
+        )
 
 
 def _is_community_fbc(fn: Any) -> bool:
@@ -179,7 +248,8 @@ def slg_double_layers(model_options: dict) -> set[int]:
     return layers
 
 
-def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | None) -> None:
+def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | None,
+                          wrappers: dict | None = None) -> None:
     layers = slg_double_layers(model_options)
     if not layers:
         return
@@ -188,6 +258,9 @@ def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | Non
     if FIRST_BLOCK_CACHE_KEY in to:
         owned = set(range(total_blocks)) if total_blocks is not None else set(layers)
         owner = "H3 First-Block Cache"
+    elif duckyshell_fbc_active(to, wrappers or {}):
+        owned = set(range(total_blocks)) if total_blocks is not None else set(layers)
+        owner = "community First-Block Cache"
     elif CACHE_KEY in to and total_blocks is not None and total_blocks >= 2:
         owned = {0, total_blocks - 1}
         owner = "Block Cache T8"
@@ -200,18 +273,27 @@ def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | Non
         )
 
 
-def accelerator_notes(model_options: dict) -> list[str]:
+def accelerator_notes(model_options: dict, *, wrappers: dict | None = None) -> list[str]:
     """Non-fatal observations for the report (no wrong-output conflict known)."""
     to = model_options.get("transformer_options") or {}
     if not isinstance(to, dict):
         to = {}
     notes = []
-    wrappers = to.get("wrappers") or {}
-    compiled = isinstance(wrappers, dict) and TORCH_COMPILE_KEY in (wrappers.get("apply_model") or {})
-    caching = CACHE_KEY in to or FIRST_BLOCK_CACHE_KEY in to or model_options.get(SPECTRUM_BINDING_KEY) is not None
+    all_wrappers = _merged_wrappers(to, wrappers)
+    # core set_torch_compile_wrapper -> ModelPatcher.add_wrapper_with_key: lands in ModelPatcher.wrappers
+    compiled = TORCH_COMPILE_KEY in (all_wrappers.get("apply_model") or {})
+    caching = (CACHE_KEY in to or FIRST_BLOCK_CACHE_KEY in to or model_options.get(SPECTRUM_BINDING_KEY) is not None
+               or duckyshell_fbc_active(to, all_wrappers))
     if compiled and caching:
         notes.append("torch.compile + a step cache: cache branches can cause graph breaks/recompiles (speed, not output).")
-    if ATTENTION_OVERRIDE_KEY in to:
+    if SOL_COMPOSE_KEY in to:
+        ov = to.get(ATTENTION_OVERRIDE_KEY)
+        if ov is not None and str(getattr(ov, "__qualname__", "")) != SOL_OVERRIDE_QUALNAME:
+            notes.append("T8 Sol-Attn was installed, but a later node replaced the attention override - Sol-Attn "
+                         "is not active (put Sol-Attn after the other attention node; it chains a previous one).")
+        else:
+            notes.append("T8 Sol-Attn active (sparse attention: approximate; chains any earlier override).")
+    elif ATTENTION_OVERRIDE_KEY in to:
         notes.append("attention override active (e.g. SageAttention): one slot, the last node wins.")
     return notes
 

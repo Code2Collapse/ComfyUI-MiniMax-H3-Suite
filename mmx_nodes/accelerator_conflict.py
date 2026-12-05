@@ -43,9 +43,10 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
     def execute(cls, model) -> io.NodeOutput:
         total = infer_total_blocks(model)
         opts = model.model_options if hasattr(model, "model_options") else {}
-        check_accelerator_conflicts(opts, total_blocks=total)
+        wrappers = getattr(model, "wrappers", None)          # ModelPatcher.add_wrapper_with_key stores here
+        check_accelerator_conflicts(opts, total_blocks=total, wrappers=wrappers)
         report = "H3 accelerator graph OK — no conflicting cache or dit-patch stacks detected."
-        notes = accelerator_notes(opts)
+        notes = accelerator_notes(opts, wrappers=wrappers)
         if notes:
             report += " Notes: " + " ".join(notes)
         return io.NodeOutput(model, report)
