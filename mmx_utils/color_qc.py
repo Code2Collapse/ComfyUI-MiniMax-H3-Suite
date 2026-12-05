@@ -169,6 +169,62 @@ def banding_edges(frame: torch.Tensor, plateau: int = BAND_PLATEAU) -> tuple[int
     return edges, int(codes.numel())
 
 
+# L8.12: CIELAB (D65, sRGB/IEC 61966-2-1 matrix) and CIEDE2000 per Sharma, Wu & Dalal (2005), "The CIEDE2000
+# colour-difference formula: implementation notes, supplementary test data, and mathematical observations",
+# Color Res. Appl. 30(1) - equations (1)-(22); checked against that paper's test pairs in tests/test_color_qc.py.
+_SRGB_TO_XYZ = torch.tensor([[0.4124564, 0.3575761, 0.1804375],
+                             [0.2126729, 0.7151522, 0.0721750],
+                             [0.0193339, 0.1191920, 0.9503041]], dtype=torch.float64)
+_D65_WHITE = (0.95047, 1.0, 1.08883)
+
+
+def srgb_to_cielab(rgb: torch.Tensor) -> torch.Tensor:
+    """Display sRGB [..., 3] in 0-1 -> CIE L*a*b* (D65), float64."""
+    lin = srgb_to_linear(rgb[..., :3].double().clamp(0.0, 1.0)).double()
+    xyz = lin @ _SRGB_TO_XYZ.to(lin.device).T
+    xyz = xyz / torch.tensor(_D65_WHITE, dtype=torch.float64, device=lin.device)
+    d = 6.0 / 29.0
+    f = torch.where(xyz > d ** 3, xyz.clamp_min(0).pow(1.0 / 3.0), xyz / (3 * d * d) + 4.0 / 29.0)
+    return torch.stack([116.0 * f[..., 1] - 16.0, 500.0 * (f[..., 0] - f[..., 1]),
+                        200.0 * (f[..., 1] - f[..., 2])], dim=-1)
+
+
+def ciede2000(lab1: torch.Tensor, lab2: torch.Tensor, kl: float = 1.0, kc: float = 1.0, kh: float = 1.0) -> torch.Tensor:
+    """CIEDE2000 colour difference of two Lab tensors [..., 3] (Sharma et al. 2005)."""
+    lab1, lab2 = lab1.double(), lab2.double()
+    l1, a1, b1 = lab1.unbind(-1)
+    l2, a2, b2 = lab2.unbind(-1)
+    c_bar = (torch.hypot(a1, b1) + torch.hypot(a2, b2)) / 2.0
+    g = 0.5 * (1.0 - torch.sqrt(c_bar ** 7 / (c_bar ** 7 + 25.0 ** 7)))
+    a1p, a2p = (1.0 + g) * a1, (1.0 + g) * a2
+    c1p, c2p = torch.hypot(a1p, b1), torch.hypot(a2p, b2)
+    h1p = torch.rad2deg(torch.atan2(b1, a1p)) % 360.0
+    h2p = torch.rad2deg(torch.atan2(b2, a2p)) % 360.0
+    h1p = torch.where((b1 == 0) & (a1p == 0), torch.zeros_like(h1p), h1p)
+    h2p = torch.where((b2 == 0) & (a2p == 0), torch.zeros_like(h2p), h2p)
+    dlp, dcp = l2 - l1, c2p - c1p
+    prod0 = (c1p * c2p) == 0
+    dh = h2p - h1p
+    dh = torch.where(dh > 180.0, dh - 360.0, torch.where(dh < -180.0, dh + 360.0, dh))
+    dh = torch.where(prod0, torch.zeros_like(dh), dh)
+    dhp = 2.0 * torch.sqrt(c1p * c2p) * torch.sin(torch.deg2rad(dh / 2.0))
+    lbp, cbp = (l1 + l2) / 2.0, (c1p + c2p) / 2.0
+    hs = h1p + h2p
+    hbp = torch.where((h1p - h2p).abs() <= 180.0, hs / 2.0,
+                      torch.where(hs < 360.0, (hs + 360.0) / 2.0, (hs - 360.0) / 2.0))
+    hbp = torch.where(prod0, hs, hbp)
+    t = (1.0 - 0.17 * torch.cos(torch.deg2rad(hbp - 30.0)) + 0.24 * torch.cos(torch.deg2rad(2.0 * hbp))
+         + 0.32 * torch.cos(torch.deg2rad(3.0 * hbp + 6.0)) - 0.20 * torch.cos(torch.deg2rad(4.0 * hbp - 63.0)))
+    d_theta = 30.0 * torch.exp(-(((hbp - 275.0) / 25.0) ** 2))
+    rc = 2.0 * torch.sqrt(cbp ** 7 / (cbp ** 7 + 25.0 ** 7))
+    sl = 1.0 + 0.015 * (lbp - 50.0) ** 2 / torch.sqrt(20.0 + (lbp - 50.0) ** 2)
+    sc = 1.0 + 0.045 * cbp
+    sh = 1.0 + 0.015 * cbp * t
+    rt = -torch.sin(torch.deg2rad(2.0 * d_theta)) * rc
+    tl, tc, th = dlp / (kl * sl), dcp / (kc * sc), dhp / (kh * sh)
+    return torch.sqrt(tl * tl + tc * tc + th * th + rt * tc * th)
+
+
 def _slope(values: list[float]) -> float:
     n = len(values)
     if n < 2:
@@ -212,6 +268,7 @@ def measure_color_qc(
     sat_hist = torch.zeros(HIST_BINS, dtype=torch.float64)
     luma_hist = torch.zeros(HIST_BINS, dtype=torch.float64)
     band_edges, band_px = 0, 0
+    de00_frames: list[tuple[float, float]] = []
     de_frames: list[float] = []
     chroma_q: list[list[float]] = []
     rms_contrasts: list[float] = []
@@ -279,6 +336,8 @@ def measure_color_qc(
             ref = _reference_for(reference.to(frame.device), i, frame.shape[0], frame.shape[1])
             ok_ref = linear_srgb_to_oklab(srgb_to_linear(ref))
             de_frames.append(float((ok - ok_ref).pow(2).sum(-1).sqrt().mean().item()) * 100.0)
+            de00 = ciede2000(srgb_to_cielab(frame), srgb_to_cielab(ref.to(frame.dtype))).reshape(-1)
+            de00_frames.append((float(de00.mean().item()), _percentile(de00, 0.95)))
 
     # same definitions as before, accumulated per frame (equal up to float rounding; no whole-clip float copies)
     cf_mean = _hasler_from_sums(hs_total)
@@ -352,6 +411,19 @@ def measure_color_qc(
                             "luma < 0.01; banding_flatness_ratio heuristic; dL/dC = |frame-to-frame change| of mean "
                             "Oklab L / mean Oklab chroma",
     })
+    if de00_frames:
+        # L8.12 appended keys: true CIEDE2000 (CIELAB D65) next to the existing Oklab deltaE
+        means = [m for m, _ in de00_frames]
+        w00 = max(range(len(means)), key=lambda k: means[k])
+        extra.update({
+            "delta_e_2000_per_frame": [_r(v, 3) for v in means],
+            "delta_e_2000_mean": _r(sum(means) / len(means), 3),
+            "delta_e_2000_p95": _r(sum(p for _, p in de00_frames) / len(de00_frames), 3),
+            "delta_e_2000_max": _r(means[w00], 3),
+            "delta_e_2000_max_at_frame": w00,
+            "delta_e_2000_note": "CIEDE2000 (Sharma, Wu & Dalal 2005; kL=kC=kH=1) per pixel on CIELAB D65 from display "
+                                 "sRGB; per-frame mean, p95 = per-frame pixel p95 averaged over frames",
+        })
 
     metrics = ColorQCMetrics(
         colourfulness=cf_mean,
