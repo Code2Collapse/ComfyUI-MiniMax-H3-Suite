@@ -11,7 +11,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.sampling_guard import check_accelerator_conflicts, infer_total_blocks
+from mmx_utils.sampling_guard import accelerator_notes, check_accelerator_conflicts, infer_total_blocks
 
 
 class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
@@ -45,4 +45,7 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
         opts = model.model_options if hasattr(model, "model_options") else {}
         check_accelerator_conflicts(opts, total_blocks=total)
         report = "H3 accelerator graph OK — no conflicting cache or dit-patch stacks detected."
+        notes = accelerator_notes(opts)
+        if notes:
+            report += " Notes: " + " ".join(notes)
         return io.NodeOutput(model, report)

@@ -73,6 +73,9 @@ def check_accelerator_conflicts(
                 "together — use only one acceleration path."
             )
 
+    _check_community_fbc(model_options, to)
+    _check_slg_same_index(model_options, to, total_blocks)
+
     dit = _dit_replacements(to)
     if not dit:
         return
@@ -105,6 +108,112 @@ def check_accelerator_conflicts(
             if key in dit and key not in allowed_cache:
                 # Installing block cache is pre-checked in block_cache node; other replaces warn here
                 pass
+
+
+# --- L8.63 / L8.67: third-party accelerators, keys verified in their code ---
+#
+# Comfy-WaveSpeed ApplyFBCacheOnModel (fbcache_nodes.py) installs itself with
+# set_model_unet_function_wrapper -> model_options["model_function_wrapper"],
+# a closure named "ApplyFBCacheOnModel.patch.<locals>.model_unet_function_wrapper".
+COMMUNITY_FBC_QUALNAME = "ApplyFBCacheOnModel."
+# Core comfy_api/torch_helpers/torch_compile.py and KJNodes both use
+# WrappersMP.APPLY_MODEL ("apply_model") with key "torch.compile".
+TORCH_COMPILE_KEY = "torch.compile"
+# KJNodes PathchSageAttentionKJ / core attention.py: one override slot.
+ATTENTION_OVERRIDE_KEY = "optimized_attention_override"
+# Core comfy_extras/nodes_slg.py: SkipLayerGuidanceDiT -> post_cfg function,
+# SkipLayerGuidanceDiTSimple -> calc_cond_batch function; both close over
+# `double_layers` and patch ("dit", "double_block", layer) with a skip.
+SLG_QUALNAME = "SkipLayerGuidanceDiT"
+
+
+def _is_community_fbc(fn: Any) -> bool:
+    return COMMUNITY_FBC_QUALNAME in str(getattr(fn, "__qualname__", ""))
+
+
+def _check_community_fbc(model_options: dict, to: dict) -> None:
+    if not _is_community_fbc(model_options.get("model_function_wrapper")):
+        return
+    others = []
+    if CACHE_KEY in to:
+        others.append("Block Cache T8")
+    if FIRST_BLOCK_CACHE_KEY in to:
+        others.append("H3 First-Block Cache")
+    if model_options.get(SPECTRUM_BINDING_KEY) is not None:
+        others.append("Spectrum")
+    if "easycache" in to or "lazycache" in to:
+        others.append("EasyCache/LazyCache")
+    if others:
+        raise ValueError(
+            "MiniMax H3: community First-Block Cache (WaveSpeed ApplyFBCacheOnModel) "
+            f"cannot run together with {', '.join(others)} — two caches skip the same "
+            "blocks by different rules. Use one."
+        )
+
+
+def _closure_value(fn: Any, name: str) -> Any:
+    code = getattr(fn, "__code__", None)
+    cells = getattr(fn, "__closure__", None) or ()
+    if code is None:
+        return None
+    for var, cell in zip(code.co_freevars, cells):
+        if var == name:
+            try:
+                return cell.cell_contents
+            except ValueError:
+                return None
+    return None
+
+
+def slg_double_layers(model_options: dict) -> set[int]:
+    """Block indices that core Skip Layer Guidance will replace with a skip."""
+    fns = list(model_options.get("sampler_post_cfg_function") or [])
+    fns.append(model_options.get("sampler_calc_cond_batch_function"))
+    layers: set[int] = set()
+    for fn in fns:
+        if fn is None or SLG_QUALNAME not in str(getattr(fn, "__qualname__", "")):
+            continue
+        val = _closure_value(fn, "double_layers")
+        if isinstance(val, (list, tuple, set)):
+            layers |= {int(i) for i in val if isinstance(i, int)}
+    return layers
+
+
+def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | None) -> None:
+    layers = slg_double_layers(model_options)
+    if not layers:
+        return
+    owned: set[int] = set()
+    owner = ""
+    if FIRST_BLOCK_CACHE_KEY in to:
+        owned = set(range(total_blocks)) if total_blocks is not None else set(layers)
+        owner = "H3 First-Block Cache"
+    elif CACHE_KEY in to and total_blocks is not None and total_blocks >= 2:
+        owned = {0, total_blocks - 1}
+        owner = "Block Cache T8"
+    hit = sorted(layers & owned)
+    if hit:
+        raise ValueError(
+            f"MiniMax H3: Skip Layer Guidance skips double_block {hit} which {owner} "
+            "owns — the SLG pass replaces the cache hook on that block and the cache "
+            "state goes wrong. Move SLG to other block indices or drop one."
+        )
+
+
+def accelerator_notes(model_options: dict) -> list[str]:
+    """Non-fatal observations for the report (no wrong-output conflict known)."""
+    to = model_options.get("transformer_options") or {}
+    if not isinstance(to, dict):
+        to = {}
+    notes = []
+    wrappers = to.get("wrappers") or {}
+    compiled = isinstance(wrappers, dict) and TORCH_COMPILE_KEY in (wrappers.get("apply_model") or {})
+    caching = CACHE_KEY in to or FIRST_BLOCK_CACHE_KEY in to or model_options.get(SPECTRUM_BINDING_KEY) is not None
+    if compiled and caching:
+        notes.append("torch.compile + a step cache: cache branches can cause graph breaks/recompiles (speed, not output).")
+    if ATTENTION_OVERRIDE_KEY in to:
+        notes.append("attention override active (e.g. SageAttention): one slot, the last node wins.")
+    return notes
 
 
 def check_dit_replace_conflicts_before_install(
