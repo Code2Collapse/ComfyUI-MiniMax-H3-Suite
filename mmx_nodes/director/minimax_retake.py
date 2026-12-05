@@ -172,6 +172,12 @@ class MiniMaxH3RetakeStitch(io.ComfyNode):
                 audio_parts.append(_audio_slice(base, 0.0, head.shape[0] / MODEL_FPS))
 
         gen = images.to(torch.float32)
+        # the Director rounds the rendered length UP to 17k+5; frames past the marked range would push the tail late
+        # and repeat its anchor frame, so keep only the marked range (L9.447)
+        marked = int(round(length_f / tl_fps * MODEL_FPS)) if length_f > 0 else 0
+        if marked and gen.shape[0] > marked:
+            log.info("[MiniMaxRetake] keeping the %d marked frame(s) of the %d generated", marked, int(gen.shape[0]))
+            gen = gen[:marked]
         parts.append(gen)
         gen_sec = gen.shape[0] / MODEL_FPS
         gen_audio = None if keep_base_audio else _as_stereo_44k(audio)

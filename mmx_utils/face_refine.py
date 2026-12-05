@@ -782,8 +782,13 @@ def run_sam_face_masks(
                 det = sam_obj.predict(img, pts, [1], bbox, threshold)
             except Exception:
                 det = None
-            if det:
-                m = det[0] if not isinstance(det, torch.Tensor) else det
+            # a tensor / ndarray result has no single truth value (L9.447): test it by size, not bool()
+            if isinstance(det, (torch.Tensor, np.ndarray)):
+                has = det.size > 0 if isinstance(det, np.ndarray) else det.numel() > 0
+            else:
+                has = bool(det)
+            if has:
+                m = det[0] if not isinstance(det, (torch.Tensor, np.ndarray)) else det
                 m = torch.as_tensor(np.asarray(m), dtype=torch.float32).squeeze()
                 if m.shape[-2:] == (ch, cw):
                     masks[i] = (m > 0.5).float()
