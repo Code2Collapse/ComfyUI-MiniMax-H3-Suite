@@ -83,7 +83,10 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
                                         "read. Accepts the full layer ('ViewLayer.DiffCol') or its last part "
                                         "('diffcol', 'diffuse', 'depth', 'N', 'motion'), case-insensitive; Blender, "
                                         "Houdini, Maya/Arnold and Nuke channel names, or a multipart part name. "
-                                        "Not found or ambiguous lists the available layers."),
+                                        "Type <root> for the unprefixed R/G/B/A channels when a 'Combined' or "
+                                        "'beauty' layer also exists. Layers with more than three colour channels "
+                                        "(e.g. Vector X,Y,Z,W) use the first R/G/B or X/Y/Z slots; the report lists "
+                                        "dropped channels. Not found or ambiguous lists the available layers."),
                 io.Int.Input("subimage", default=0, min=0, max=255, optional=True,
                              tooltip="Multipart EXR part (subimage) to search for aov_layer. 0 = first part."),
                 io.Combo.Input("nan_policy", options=list(NAN_POLICIES), default="keep", optional=True,
@@ -139,6 +142,16 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
                                                  return_info=True)
             except DCCSequenceError as exc:
                 raise ValueError(str(exc)) from exc
+            except MemoryError as exc:
+                raise ValueError(
+                    "DCC Bridge ran out of RAM loading the EXR sequence. Load fewer frames (narrow the glob), "
+                    "lower the render resolution, or pick one AOV with aov_layer."
+                ) from exc
+            except ValueError as exc:
+                raise ValueError(
+                    f"DCC Bridge could not decode the EXR sequence {exr_sequence!r}: {exc}. Check that every frame "
+                    "is a complete, uncorrupted EXR with the same channels."
+                ) from exc
             peak = float(video.max()) if video.numel() else 0.0
             payload = build_retention_payload(
                 sim_type=sim_type,
@@ -147,16 +160,21 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
                 fps=float(fps),
             )
             ret = retention_json_text(payload)
+            f0 = info["frames"][0] if info["frames"] else {}
+            # Default (legacy) path keeps its original text; the AOV path describes what it really read.
+            path_note = ("subimage=0 flat-RGB only (>3ch unsupported)" if not f0.get("channels")
+                         else "named AOV read")
             report = (
                 f"Loaded {int(video.shape[0])} EXR frames {video.shape[2]}x{video.shape[1]} "
                 f"peak={peak:.4g} sim={sim_type} mode={interaction_mode} — "
-                f"subimage=0 flat-RGB only (>3ch unsupported); "
+                f"{path_note}; "
                 f"{payload['video_label']} retention lines emitted; no clamp on HDR path."
             )
-            f0 = info["frames"][0] if info["frames"] else {}
             if f0.get("channels"):
-                report += (f" AOV layer={f0.get('layer') or '<rgba>'} subimage={f0.get('subimage')} "
+                report += (f" AOV layer={f0.get('layer') or '<root>'} subimage={f0.get('subimage')} "
                            f"channels={','.join(f0['channels'])} format={f0.get('format')}")
+                if f0.get("dropped"):
+                    report += f" dropped={','.join(f0['dropped'])}"
                 if f0.get("colorspace"):
                     report += f" colorspace={f0['colorspace']}"
                 report += "."
