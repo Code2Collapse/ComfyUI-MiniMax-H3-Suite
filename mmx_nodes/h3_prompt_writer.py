@@ -21,6 +21,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.h3_writer import assembly, catalog, guides, media, pipeline, template
 from mmx_utils.h3_writer import downloads as dl  # noqa: E402
+from mmx_utils.h3_writer import judge as J  # noqa: E402
 from mmx_utils.h3_writer.hf_local import DEVICES, DTYPES, QUANTIZATIONS  # noqa: E402
 from mmx_utils.h3_writer.modes import ASPECT_RATIOS, MODES, WriterError, mode_for  # noqa: E402
 from mmx_utils.h3_writer.providers import (  # noqa: E402
@@ -177,6 +178,20 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                tooltip="<Audio 1>. Mixed to mono, the first 30 s sent as 16 kHz WAV when "
                                        "media_to_model sends media and the model takes audio; otherwise only the "
                                        "label (its role comes from the brief)."),
+                # L9.468 judge mode: appended last so saved workflows keep their widget values by position.
+                io.Combo.Input("task", options=list(J.TASKS), default=J.WRITE,
+                               tooltip="write prompt = the Writer as before. judge adherence = a vision model rates "
+                                       "each clause of judge_prompt against judge_frames (present / partial / absent) "
+                                       "and suggests a repaired prompt. Re-queue with the repair yourself (at most 2 "
+                                       "rounds is a good limit); the node never loops."),
+                io.Image.Input("judge_frames", optional=True,
+                               tooltip="Judge adherence: the rendered clip as an IMAGE sequence."),
+                io.String.Input("judge_prompt", default="", multiline=True, optional=True,
+                                tooltip="Judge adherence: the prompt that made the clip (blank = brief).",
+                                extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
+                io.Int.Input("judge_samples", default=8, min=1, max=24, optional=True,
+                             tooltip="Judge adherence: frames sampled evenly from judge_frames.",
+                             extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
             ],
             outputs=[
                 io.String.Output("prompt", display_name="PROMPT",
@@ -188,6 +203,12 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 io.String.Output("report", display_name="REPORT",
                                  tooltip="Text report: mode and provider, each reference and whether it was sent, "
                                          "guide source, format audit, repair, tokens and timing (API keys removed)."),
+                io.String.Output("judge_json", display_name="JUDGE_JSON",
+                                 tooltip="Judge adherence: per-clause verdicts and reasons as JSON (blank when "
+                                         "writing)."),
+                io.Float.Output("adherence_score", display_name="ADHERENCE",
+                                tooltip="Judge adherence: 0..1 over the scored clauses (camera clauses are not "
+                                        "scored). -1 = NOT RUN (no frames, unparseable reply, or writing)."),
             ],
         )
 
@@ -198,7 +219,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 unload_after=True, downloads=dl.DOWNLOAD_CHOICES[0], media_to_model=pipeline.MEDIA_CHOICES[0],
                 video_samples=6, temperature=1.0, max_tokens=2048, seed=0, repair=True, timeout_s=180, retries=1,
                 system_prompt_override="", negative="", keep_plate_audio=True, images=None, images_2=None,
-                images_3=None, video=None, video_frames=None, video_frames_fps=24.0, audio=None) -> io.NodeOutput:
+                images_3=None, video=None, video_frames=None, video_frames_fps=24.0, audio=None, task=J.WRITE,
+                judge_frames=None, judge_prompt="", judge_samples=8) -> io.NodeOutput:
         t0 = time.perf_counter()
         report: list[str] = []
         notes: list[str] = []
@@ -206,6 +228,11 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
         prov = None
         try:
             m = mode_for(mode)
+            if task == J.JUDGE:
+                return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
+                                  model_id, base_url, api_key_env, timeout_s, retries, device, dtype, quantization,
+                                  trust_remote_code, gguf_gpu_layers, context_tokens, downloads, seed, max_tokens,
+                                  unload_after, t0)
             refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
                                             int(video_samples), notes)
             if m.key in ("V2VEdit", "Replacement", "Continuation") and keep_plate_audio:
@@ -229,21 +256,14 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 report.extend(notes)
                 report.append(_audit_line(audit))
                 report.append(f"time: {time.perf_counter() - t0:.2f} s")
-                return io.NodeOutput(prompt, negative_out, "\n".join(report))
+                return io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE)
 
             if provider in HTTP_PROVIDERS and offline():
                 raise WriterError(f"{OFFLINE_ENV} is set (no network): {provider} is not used. Pick template (no LLM) "
                                   f"or a local provider, or unset {OFFLINE_ENV}.")
             progress = dl.Progress(_node_id(), report)
-            preset = catalog.lookup(model_preset) if provider in (HF_LOCAL, GGUF_LOCAL) else None
-            if preset is not None and preset.get("provider") != ("hf" if provider == HF_LOCAL else "gguf"):
-                raise WriterError(f"The preset {model_preset} is a {preset.get('provider').upper()} model; pick the "
-                                  f"matching provider or clear model_preset.")
-            settings = Settings(provider=provider, model_id=model_id, preset=preset, base_url=base_url,
-                                api_key_env=api_key_env, timeout_s=float(timeout_s), retries=int(retries),
-                                device=device, dtype=dtype, quantization=quantization,
-                                trust_remote_code=bool(trust_remote_code), gguf_gpu_layers=int(gguf_gpu_layers),
-                                context_tokens=int(context_tokens), downloads=downloads)
+            settings = _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device,
+                                 dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads)
             report.append(f"H3 Prompt Writer - {m.label} - {provider}")
             prov = open_provider(settings, progress)
             secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
@@ -285,7 +305,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             report.extend("http: " + line for line in getattr(prov, "log", []))
             report.append("a model reply is not deterministic: change seed for another (same inputs = cached)")
             text = "\n".join(scrub(line, secret) for line in report)
-            return io.NodeOutput(result["prompt"], negative_out, text)
+            return io.NodeOutput(result["prompt"], negative_out, text, "", J.NOT_RUN_SCORE)
         except WriterError as e:
             raise RuntimeError("H3 Prompt Writer: " + scrub(e.message, secret)) from None
         finally:
@@ -294,6 +314,90 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                     prov.close(bool(unload_after))
                 except Exception:  # noqa: BLE001 - freeing must not mask the real result
                     pass
+
+    @classmethod
+    def _judge(cls, provider, brief, judge_prompt, judge_frames, samples, negative, model_preset, model_id, base_url,
+               api_key_env, timeout_s, retries, device, dtype, quantization, trust_remote_code, gguf_gpu_layers,
+               context_tokens, downloads, seed, max_tokens, unload_after, t0) -> io.NodeOutput:
+        """Judge adherence (L9.468). Local or explicitly chosen providers only; the node never re-queues itself."""
+        negative_out = negative.strip() or DEFAULT_NEGATIVE
+        prompt = (judge_prompt or "").strip() or (brief or "").strip()
+        head = f"H3 Prompt Writer - judge adherence - {provider}"
+        if provider == TEMPLATE:
+            raise WriterError("judge adherence needs a vision model: template (no LLM) cannot look at frames. Pick a "
+                              "local vision model (for example Qwen3-VL or Gemma 4 with huggingface transformers) "
+                              "or set task to 'write prompt'.")
+        if not prompt:
+            raise WriterError("judge adherence: judge_prompt and brief are both empty; connect the prompt that made "
+                              "the clip.")
+        clauses = J.split_clauses(prompt)
+        total = int(judge_frames.shape[0]) if judge_frames is not None and hasattr(judge_frames, "shape") else 0
+
+        def done(rep: dict, out_prompt: str, lines: list[str], secret: str = "") -> io.NodeOutput:
+            sc = rep.get("score")
+            lines = [head] + lines + [f"adherence: {rep['status'] if sc is None else f'{sc:.3f}'}"
+                                      + (f" - {rep['reason']}" if rep.get("reason") else ""),
+                                      f"time: {time.perf_counter() - t0:.2f} s"]
+            return io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),
+                                 scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc))
+
+        if total < 1:
+            return done(J.not_run("judge_frames is not connected or empty (zero frames)", clauses), prompt, [])
+        if not clauses:
+            return done(J.not_run("the prompt has no clause to check"), prompt, [])
+        if provider in HTTP_PROVIDERS and offline():
+            raise WriterError(f"{OFFLINE_ENV} is set (no network): {provider} is not used. Pick a local provider, or "
+                              f"unset {OFFLINE_ENV}.")
+        report: list[str] = []
+        settings = _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device,
+                             dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads)
+        prov = open_provider(settings, dl.Progress(_node_id(), report))
+        secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
+        try:
+            name = getattr(prov, "model", "") or getattr(prov, "name", provider)
+            if not prov.capabilities().get("images"):
+                why = prov.why_no_images() + ". " if hasattr(prov, "why_no_images") else ""
+                raise WriterError(f"judge adherence needs a vision model; {name} is text-only (it cannot take "
+                                  f"images). {why}Pick a vision model such as Qwen3-VL or Gemma 4.")
+            idx = J.sample_indices(total, samples)
+            jpegs = [media.image_to_jpeg(judge_frames[i])[0] for i in idx]
+            r = prov.complete(J.judge_messages(clauses, prompt, jpegs), temperature=0.0, top_p=1.0,
+                              max_tokens=int(max_tokens), seed=int(seed), check_interrupt=_interrupt_check())
+            parsed = J.parse_reply(r.get("text", ""), clauses)
+            if r.get("finish_reason") == "length" and parsed["status"] == J.NOT_RUN:
+                parsed["reason"] = "the judge reply was cut off at max_tokens: raise it; " + parsed["reason"]
+            sc = J.score(clauses, parsed["verdicts"]) if parsed["status"] == "ok" else None
+            out_prompt, source = (J.repaired_prompt(prompt, clauses, parsed["verdicts"], parsed["suggestion"])
+                                  if sc is not None else (prompt, "not repaired (NOT RUN)"))
+            rep = J.report(clauses, parsed, sc, judge_model=str(name), frames=len(jpegs), total_frames=total,
+                           source=source)
+            lines = report + [f"frames: {len(jpegs)} of {total} (evenly sampled: {idx})",
+                              f"clauses: {len(clauses)} ({sum(1 for c in clauses if c['low_confidence'])} "
+                              f"low-confidence, not scored)",
+                              f"repaired prompt: {source}"] + rep["notes"]
+            lines += ["http: " + x for x in getattr(prov, "log", [])]
+            return done(rep, out_prompt, lines, secret)
+        finally:
+            try:
+                prov.close(bool(unload_after))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device, dtype,
+              quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads) -> Settings:
+    preset = catalog.lookup(model_preset) if provider in (HF_LOCAL, GGUF_LOCAL) else None
+    if preset is not None and preset.get("provider") != ("hf" if provider == HF_LOCAL else "gguf"):
+        raise WriterError(f"The preset {model_preset} is a {preset.get('provider').upper()} model; pick the "
+                          f"matching provider or clear model_preset.")
+    reason = catalog.unavailable_reason(preset)
+    if reason:
+        raise WriterError(f"The preset {model_preset} cannot run here: {reason}")
+    return Settings(provider=provider, model_id=model_id, preset=preset, base_url=base_url,
+                    api_key_env=api_key_env, timeout_s=float(timeout_s), retries=int(retries),
+                    device=device, dtype=dtype, quantization=quantization,
+                    trust_remote_code=bool(trust_remote_code), gguf_gpu_layers=int(gguf_gpu_layers),
+                    context_tokens=int(context_tokens), downloads=downloads)
 
 
 def _audit_line(audit: dict) -> str:

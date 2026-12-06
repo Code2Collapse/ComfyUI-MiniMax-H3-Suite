@@ -265,6 +265,21 @@
         "audio": false
       },
       "notes": "community Qwen 3.8 fine-tune (Apache-2.0), repo verified 2026-11-23; vision needs a newer llama.cpp than llama-cpp-python 0.3.23: run llama-server and use 'openai-compatible server'"
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "display_name": "Qwen4 35B-A3B (HF, needs transformers qwen4_moe)",
+      "provider": "hf",
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "revision": "849378c8db0d4537b7c6731738147378729d8920",
+      "requires_module": "transformers.models.qwen4_moe",
+      "unavailable_hint": "Serve Qwen/Qwen4-35B-A3B with llama-server or Ollama and pick provider 'openai-compatible server' or 'ollama' with that model name in model_id. Upgrading transformers in the ComfyUI environment needs the owner's approval.",
+      "capabilities": {
+        "images": true,
+        "video_frames": true,
+        "audio": false
+      },
+      "notes": "repo id, revision, Apache-2.0 and pipeline image-text-to-text verified on the Hugging Face API 2026-12-06 (L9.468); about 20 GB at 4-bit: GPU only; transformers 5.9.0 here has no qwen4_moe"
     }
   ]
 }
