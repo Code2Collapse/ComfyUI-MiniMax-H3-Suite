@@ -213,7 +213,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                       "identity there."),
                 io.Boolean.Input("enabled", default=True,
                                  tooltip="Off: the model passes through unchanged (no attention override, nothing "
-                                         "checked). On: installs the identity-attention weighting on a model clone."),
+                                         "checked). On: installs the identity-attention weighting on a model clone. "
+                                         "reference_guidance works either way."),
                 io.Float.Input("identity_inside", default=1.0, min=0.0, max=4.0, step=0.05, optional=True,
                                tooltip="Multiplier on the attention to the identity pictures inside the region.",
                                extra_dict={"c2c_show_if": {"enabled": [True]}}),
@@ -264,6 +265,22 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "untested on H3).",
                                          optional=True,
                                          extra_dict={"c2c_section": "Blocks", "c2c_show_if": {"enabled": [True]}}),
+                io.Float.Input("reference_guidance", default=0.0, min=0.0, max=3.0, step=0.05, optional=True,
+                               tooltip="Decoupled reference guidance (experimental, opt-in): v + w * (v(with "
+                                       "references) - v(without references)); keyframes / the I2V first frame stay "
+                                       "in both passes. 0 = off, nothing installed. Above 0 costs one extra model "
+                                       "pass per step inside the window; works at cfg 1 (turbo) and independently "
+                                       "of 'enabled'. Not A/B-tested on H3 weights; high values may copy the "
+                                       "reference's pose/background.",
+                               extra_dict={"c2c_section": "Reference guidance"}),
+                io.Float.Input("guidance_start_percent", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Fraction of the schedule (0 = first, noisiest step) where reference guidance "
+                                       "starts (guidance interval).",
+                               extra_dict={"c2c_section": "Reference guidance"}),
+                io.Float.Input("guidance_end_percent", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Fraction of the schedule where reference guidance stops (1 = through the "
+                                       "last step). Outside the window no extra pass runs.",
+                               extra_dict={"c2c_section": "Reference guidance"}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -278,9 +295,35 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
     def execute(cls, model, positive, replacement_mask, expression_mask=None, occluder_mask=None, enabled=True,
                 identity_inside=1.0, identity_outside=0.0, identity_on_expression=0.6, plate_on_expression=1.4,
                 identity_on_occluder=0.0, expression_from=0.4, start_percent=0.0, end_percent=1.0, block_start=0,
-                block_end=-1, asymmetric_flow=False) -> io.NodeOutput:
+                block_end=-1, asymmetric_flow=False, reference_guidance=0.0, guidance_start_percent=0.0,
+                guidance_end_percent=1.0) -> io.NodeOutput:
+        model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
+                                    identity_inside, identity_outside, identity_on_expression, plate_on_expression,
+                                    identity_on_occluder, expression_from, start_percent, end_percent, block_start,
+                                    block_end, asymmetric_flow)
+        w_ref = float(reference_guidance or 0.0)
+        if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
+            from mmx_utils.ref_guidance import install
+
+            ms = model.get_model_object("model_sampling")
+            s0 = float(ms.percent_to_sigma(guidance_start_percent))
+            s1 = float(ms.percent_to_sigma(guidance_end_percent))
+            if not enabled:
+                model = model.clone()                          # the fusion path already cloned when enabled
+            install(model, w_ref, s0, s1)
+            refs = len(_visual_ref_kinds(positive))
+            report += (f"\nReference guidance: w_ref={w_ref:g}, window {guidance_start_percent:g}-"
+                       f"{guidance_end_percent:g} of the steps (+1 model pass per step inside it); "
+                       f"{refs} reference(s) in the positive" + ("" if refs else " - NONE, so it does nothing") +
+                       ". Experimental, not A/B-tested on H3 weights.")
+        return io.NodeOutput(model, report)
+
+    @classmethod
+    def _fusion(cls, model, positive, replacement_mask, expression_mask, occluder_mask, enabled, identity_inside,
+                identity_outside, identity_on_expression, plate_on_expression, identity_on_occluder, expression_from,
+                start_percent, end_percent, block_start, block_end, asymmetric_flow):
         if not enabled:
-            return io.NodeOutput(model, "H3 Identity Fusion: disabled - the model passes through unchanged.")
+            return model, "H3 Identity Fusion: disabled - the model passes through unchanged."
         kinds = _visual_ref_kinds(positive)
         if not any(k == "image" for k in kinds):
             raise ValueError("H3 Identity Fusion needs the positive from Reference to Video with at least one "
@@ -313,4 +356,4 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         if existing is not None:
             report += "\nAnother attention override (e.g. NegPiP) was installed first; it still runs inside this one."
         report += "\n(row counts are latent pixels of the masks; token rows are counted at run time)"
-        return io.NodeOutput(model, report)
+        return model, report
