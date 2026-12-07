@@ -1447,3 +1447,13 @@ H3 Subject Crop (Advanced) is now part of H3 Subject Crop. Pick the mode `tracke
 the controls and defaults are the same as on the old node. A new last input, `mask_threshold` (default 0.1, the value
 Subject Crop always used), is also available. Saved workflows (subgraphs too) and API prompts that use the old node
 are converted automatically when they load, with the same values and the same outputs (bit-identical in tests).
+
+## H3 image: JSON prompting and empty-image conditioning (2026-12-07)
+
+- **H3 Prompt Writer `output_format`** (optional, default `text`): `json (H3 image)` makes the writer return a
+  structured JSON prompt (schema `c2c.h3_prompt.v1`), validated and repaired (code fences, trailing commas,
+  surrounding text). Old saved workflows keep every value; `text` returns exactly the old prompt.
+- **H3 Text to Image Prepare, experimental:** `empty_image_conditioning` (off by default) with
+  `empty_image_start_percent` / `empty_image_end_percent` (0.0 / 0.25) adds black-image tokens to the conditioning
+  for that part of sampling, then text only. Ported from kijai's KJNodes (GPL-3.0, credited in CREDITS.md).
+  Off = identical conditioning to before. No quality claim yet: a GPU A/B has not been run.
