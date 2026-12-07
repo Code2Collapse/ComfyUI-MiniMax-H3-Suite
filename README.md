@@ -696,7 +696,7 @@ be no bigger than the room the crop and the mask leave. Measured with MVEx / H3 
 C2C workspace): a head 1.3x the original has 86 % of its area in the regenerated region, 1.5x only 67 % - the model
 has to draw it smaller.
 
-**Head Size Mode** on **H3 Subject Crop** / **H3 Subject Crop (Advanced)** (owner decision 2026-10-13) makes the
+**Head Size Mode** on **H3 Subject Crop** (every mode, including tracked / zoomed (advanced)) (owner decision 2026-10-13) makes the
 room explicit:
 - `head_size_mode`: **match character proportions** (default) - room for the new character's own head-to-body ratio,
   anchored at the chin; or **keep original composition** - the original performer's head size and position.

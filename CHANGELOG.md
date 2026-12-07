@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed (D0.48 consolidation slice 2, 2026-12-07)
+- **H3 Subject Crop (Advanced) merged into H3 Subject Crop.** Its dials are the new modes `tracked (advanced)` and
+  `zoomed (advanced)`, and its `mask_threshold` is a new optional input at the end (default 0.1, what Subject Crop
+  always used). Outputs are the same five. Saved workflows update on load (web/mmx_legacy_ids.js, every value kept);
+  API prompts that still name `MiniMaxH3_SubjectCropAdvanced` run on Subject Crop (mmx_utils/legacy_ids.py).
+  Tested bit-identical against the old nodes on CPU. Node count 244 -> 243.
+
 ### Fixed (masked replacement audit L8.28, 2026-11-26)
 - **H3 Mask Prep / mask-to-token / Identity Fusion put mask frames in the wrong latent step.** The frame grouping
   restarted H3's 1,4,4,4,4 cycle at frame 5. Core counts it from frame 0: 0 | 1-4 | 5-8 | 9-12 | 13-16 | 17 | ...

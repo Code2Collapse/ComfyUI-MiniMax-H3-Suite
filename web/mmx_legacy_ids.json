@@ -1,0 +1,66 @@
+[
+ {
+  "old_node_id": "MiniMaxH3_SubjectCropAdvanced",
+  "new_node_id": "MiniMaxH3_SubjectCrop",
+  "note": "D0.48 slice 2: H3 Subject Crop (Advanced) is now H3 Subject Crop, mode tracked (advanced) / zoomed (advanced); same settings, same result.",
+  "values": {
+   "mode": {
+    "tracked": "tracked (advanced)",
+    "zoomed": "zoomed (advanced)"
+   }
+  },
+  "old_widget_ids_by": {
+   "widget": "mode",
+   "cases": {
+    "tracked": [
+     "mode",
+     "mode.crop_scale",
+     "mode.min_padding_allowed",
+     "mode.min_padding_allowed_window",
+     "mode.pad_deficit_tol",
+     "mode.pad_surplus_tol",
+     "mode.movement_cost",
+     "mode.center_pull",
+     "mode.end_tightening",
+     "mode.end_tightening_window",
+     "mode.aspect_ratio",
+     "mode.seamless_loop",
+     "mask_threshold",
+     "divisible_by",
+     "upscale_megapixels",
+     "head_size_mode",
+     "head_scale"
+    ],
+    "zoomed": [
+     "mode",
+     "mode.crop_scale",
+     "mode.min_padding_allowed",
+     "mode.min_padding_allowed_window",
+     "mode.pad_deficit_tol",
+     "mode.pad_surplus_tol",
+     "mode.resize_cost",
+     "mode.movement_cost",
+     "mode.center_pull",
+     "mode.end_tightening",
+     "mode.end_tightening_window",
+     "mode.zoom_step",
+     "mode.max_zoom_rate",
+     "mode.aspect_ratio",
+     "mode.seamless_loop",
+     "mask_threshold",
+     "divisible_by",
+     "upscale_megapixels",
+     "head_size_mode",
+     "head_scale"
+    ]
+   }
+  },
+  "move_last": [
+   "bboxes_first_frame",
+   "mask_threshold"
+  ],
+  "defaults": {
+   "bboxes_first_frame": 0
+  }
+ }
+]

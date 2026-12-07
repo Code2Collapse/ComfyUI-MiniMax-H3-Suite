@@ -345,9 +345,66 @@ def _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_
     return union, room.to(masks.device), line
 
 
+# D0.48 slice 2: the former H3 Subject Crop (Advanced) dials, now the "tracked (advanced)" / "zoomed (advanced)"
+# modes of H3 Subject Crop (same sub-input names, so old saves and API prompts map one to one).
+ADVANCED_SUFFIX = " (advanced)"
+LEGACY_ADVANCED_ID = "MiniMaxH3_SubjectCropAdvanced"
+
+
+def _advanced_dials():
+    def dial(name, **over):
+        build = {
+            "crop_scale": lambda: io.Float.Input("crop_scale", default=1.5, min=0.0, max=4.0, step=0.05,
+                                                 tooltip="How much padding the crop promises around the subject, as a multiple of its size. At 1.0 the crop is tight with no padding; at 4.0 the subject sits in three times its own size of padding. At 0 cropping is skipped and the whole frame passes through, resized to the divisible_by grid when needed."),
+            "min_padding_allowed": lambda: io.Float.Input("min_padding_allowed", default=0.7, min=0.0, max=1.0, step=0.05,
+                                                    tooltip="The padding you always get, as a fraction of the promise. At 0 padding may be sacrificed entirely (flexible); at 1 the full promise can only be broken by the image edge (guaranteed); 0.7 is firm."),
+            "min_padding_allowed_window": lambda: io.Int.Input("min_padding_allowed_window", default=16, min=1, max=256,
+                                                 tooltip="How long motion must last (about half this many frames) before the minimum protects it. At 1 every raw frame is protected, mask noise included; at 256 brief excursions may dip below the minimum."),
+            "pad_deficit_tol": lambda: io.Int.Input("pad_deficit_tol", default=16, min=1, max=999,
+                                                      tooltip="Padding dips shorter than this many frames are ignored instead of chased, keeping the crop calm. At 1 every dip is corrected immediately; at 999 lost padding is never restored."),
+            "pad_surplus_tol": lambda default=16: io.Int.Input("pad_surplus_tol", default=default, min=1, max=999,
+                                                                   tooltip="Extra padding (a crop bigger than needed) lasting shorter than this many frames is kept rather than trimmed, riding out occlusions and dips at a steady size. At 1 the crop follows every size change tightly; at 999 it holds one constant size for the whole clip."),
+            "resize_cost": lambda: io.Float.Input("resize_cost", default=2.0, min=0.05, max=16.0, step=0.05,
+                                                  tooltip="How much the crop resists changing size, relative to moving (movement_cost). Near 0 it rescales freely instead of moving; at 16 it almost never rescales, moving and running large instead."),
+            "movement_cost": lambda: io.Float.Input("movement_cost", default=1.0, min=0.05, max=16.0, step=0.05,
+                                                tooltip="How much the crop resists moving: the yardstick the other costs trade against. Near 0 it glues itself to the subject; at 16 it approaches one static box around the subject's whole travel."),
+            "center_pull": lambda: io.Float.Input("center_pull", default=0.0001, min=0.0, max=0.5, step=0.0001,
+                                                  tooltip="How strongly the subject is kept centered when the plan has a choice. At 0 the crop parks wherever is cheapest, which can look arbitrary; at 0.5 it recenters constantly at the price of extra movement."),
+            "end_tightening": lambda: io.Float.Input("end_tightening", default=0.0, min=0.0, max=1.0, step=0.05,
+                                                        tooltip="Fraction of the normal shrink pressure that still applies inside the end window (end_tightening_window). At 0 the crop holds its size through the ends; at 1 the ends tighten to the subject like mid-clip and the window only steadies position."),
+            "end_tightening_window": lambda: io.Int.Input("end_tightening_window", default=80, min=0, max=256,
+                                                    tooltip="How many frames at each end the crop is held settled, so the clip starts and ends on a steady crop. At 0 the crop may drift and rescale right through the first and last frame; at 256 a long stretch at each end is held, shrinking only as much as end_tightening allows."),
+            "zoom_step": lambda: io.Float.Input("zoom_step", default=1.0, min=1.0, max=4.0, step=0.05,
+                                                tooltip="Whether crop size changes smoothly or snaps to discrete zoom levels this ratio apart. At 1.0 size changes continuously; at 2.0 every zoom level doubles the previous one."),
+            "max_zoom_rate": lambda: io.Float.Input("max_zoom_rate", default=0.0, min=0.0, max=2.0, step=0.01,
+                                                    tooltip="Caps how fast the crop may rescale between adjacent frames. At 0 or 1 the speed is uncapped; at 1.02 the crop zooms at most about 2% per frame, lagging smoothly behind fast growth."),
+            "aspect_ratio": lambda: io.Float.Input("aspect_ratio", default=0.0, min=0.0, max=10.0, step=0.01,
+                                                   tooltip="Fixes the crop shape as width divided by height (1.78 is 16:9). At 0 the planner chooses the shape that best balances padding, stillness, and size for this clip."),
+            "seamless_loop": lambda: io.Boolean.Input("seamless_loop", default=False,
+                                                      tooltip="Plans the crop path so the last frame wraps seamlessly into the first, for clips that genuinely repeat. Disables the end holds."),
+        }[name]
+        return build(**over)
+
+    tracked_dials = [dial("crop_scale"), dial("min_padding_allowed"),
+                     dial("min_padding_allowed_window"), dial("pad_deficit_tol"),
+                     dial("pad_surplus_tol", default=32),
+                     dial("movement_cost"), dial("center_pull"),
+                     dial("end_tightening"), dial("end_tightening_window"),
+                     dial("aspect_ratio"), dial("seamless_loop")]
+    zoomed_dials = [dial("crop_scale"), dial("min_padding_allowed"),
+                    dial("min_padding_allowed_window"), dial("pad_deficit_tol"),
+                    dial("pad_surplus_tol"), dial("resize_cost"),
+                    dial("movement_cost"), dial("center_pull"),
+                    dial("end_tightening"), dial("end_tightening_window"),
+                    dial("zoom_step"), dial("max_zoom_rate"),
+                    dial("aspect_ratio"), dial("seamless_loop")]
+    return tracked_dials, zoomed_dials
+
+
 class MiniMaxH3_SubjectCrop(io.ComfyNode):
     @classmethod
     def define_schema(cls):
+        adv_tracked, adv_zoomed = _advanced_dials()
         return io.Schema(
             node_id="MiniMaxH3_SubjectCrop",
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
@@ -395,6 +452,9 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                             io.Boolean.Input("seamless_loop", default=False,
                                              tooltip="Plan crop position and size so the last frame wraps seamlessly into the first. Only for clips that genuinely repeat."),
                         ]),
+                        # D0.48 slice 2, appended: every planner cost exposed (was H3 Subject Crop (Advanced))
+                        io.DynamicCombo.Option("tracked" + ADVANCED_SUFFIX, adv_tracked),
+                        io.DynamicCombo.Option("zoomed" + ADVANCED_SUFFIX, adv_zoomed),
                     ],
                 ),
                 io.Int.Input("divisible_by", default=16, min=1,
@@ -411,6 +471,10 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                              tooltip="Which of the given per-frame boxes is this batch's first frame (the window's "
                                      "start in the whole clip). Ignored for a single box.",
                              extra_dict={"c2c_section": "Given boxes"}),
+                # D0.48 slice 2, appended last: was H3 Subject Crop (Advanced)'s; 0.1 is what this node always used
+                io.Float.Input("mask_threshold", default=0.1, min=0.0, max=1.0, step=0.01, optional=True,
+                               tooltip="Mask values above this count as subject when measuring extents. Near 0 even "
+                                       "faint feathered edges steer the crop; near 1 only solid mask cores do."),
             ],
             outputs=_OUTPUTS,
         )
@@ -418,110 +482,29 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
     @classmethod
     def execute(cls, original_images, masks, mode, divisible_by, upscale_megapixels=0.0,
                 head_size_mode=HEAD_SIZE_MODES[0], head_scale=0.0, original_pose=None,
-                reference_pose=None, bboxes=None, bboxes_first_frame=0) -> io.NodeOutput:
+                reference_pose=None, bboxes=None, bboxes_first_frame=0, mask_threshold=0.1) -> io.NodeOutput:
         sel = mode["mode"]
-        if sel == "combined":
+        threshold = 0.1 if mask_threshold is None else float(mask_threshold)
+        if sel.endswith(ADVANCED_SUFFIX):
+            # exactly what H3 Subject Crop (Advanced) did: the dials ARE the planner parameters
+            sel = sel[:-len(ADVANCED_SUFFIX)]
+            p = dict(mode)
+            p["mode"] = sel
+            for key, val in (("resize_cost", 2.0), ("zoom_step", 1.0), ("max_zoom_rate", 0.0)):
+                p.setdefault(key, val)
+        elif sel == "combined":
             p = {"crop_scale": mode["crop_scale"],
                  "aspect_ratio": mode["aspect_ratio"]}
         else:
             p = _cell_params(mode)
-        plan_masks, room, line = _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose)
+        plan_masks, room, line = _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose,
+                                                 threshold)
         fixed = None
         if bboxes is not None:
             fixed = given_boxes(bboxes, int(bboxes_first_frame or 0), int(original_images.shape[0]),
                                 int(original_images.shape[2]), int(original_images.shape[1]))
         return _plan_and_crop(original_images, masks, sel, p,
-                              divisible_by, 0.1, upscale_megapixels, plan_masks, room, line, fixed=fixed)
-
-
-class MiniMaxH3_SubjectCropAdvanced(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        def dial(name, **over):
-            build = {
-                "crop_scale": lambda: io.Float.Input("crop_scale", default=1.5, min=0.0, max=4.0, step=0.05,
-                                                     tooltip="How much padding the crop promises around the subject, as a multiple of its size. At 1.0 the crop is tight with no padding; at 4.0 the subject sits in three times its own size of padding. At 0 cropping is skipped and the whole frame passes through, resized to the divisible_by grid when needed."),
-                "min_padding_allowed": lambda: io.Float.Input("min_padding_allowed", default=0.7, min=0.0, max=1.0, step=0.05,
-                                                        tooltip="The padding you always get, as a fraction of the promise. At 0 padding may be sacrificed entirely (flexible); at 1 the full promise can only be broken by the image edge (guaranteed); 0.7 is firm."),
-                "min_padding_allowed_window": lambda: io.Int.Input("min_padding_allowed_window", default=16, min=1, max=256,
-                                                     tooltip="How long motion must last (about half this many frames) before the minimum protects it. At 1 every raw frame is protected, mask noise included; at 256 brief excursions may dip below the minimum."),
-                "pad_deficit_tol": lambda: io.Int.Input("pad_deficit_tol", default=16, min=1, max=999,
-                                                          tooltip="Padding dips shorter than this many frames are ignored instead of chased, keeping the crop calm. At 1 every dip is corrected immediately; at 999 lost padding is never restored."),
-                "pad_surplus_tol": lambda default=16: io.Int.Input("pad_surplus_tol", default=default, min=1, max=999,
-                                                                       tooltip="Extra padding (a crop bigger than needed) lasting shorter than this many frames is kept rather than trimmed, riding out occlusions and dips at a steady size. At 1 the crop follows every size change tightly; at 999 it holds one constant size for the whole clip."),
-                "resize_cost": lambda: io.Float.Input("resize_cost", default=2.0, min=0.05, max=16.0, step=0.05,
-                                                      tooltip="How much the crop resists changing size, relative to moving (movement_cost). Near 0 it rescales freely instead of moving; at 16 it almost never rescales, moving and running large instead."),
-                "movement_cost": lambda: io.Float.Input("movement_cost", default=1.0, min=0.05, max=16.0, step=0.05,
-                                                    tooltip="How much the crop resists moving: the yardstick the other costs trade against. Near 0 it glues itself to the subject; at 16 it approaches one static box around the subject's whole travel."),
-                "center_pull": lambda: io.Float.Input("center_pull", default=0.0001, min=0.0, max=0.5, step=0.0001,
-                                                      tooltip="How strongly the subject is kept centered when the plan has a choice. At 0 the crop parks wherever is cheapest, which can look arbitrary; at 0.5 it recenters constantly at the price of extra movement."),
-                "end_tightening": lambda: io.Float.Input("end_tightening", default=0.0, min=0.0, max=1.0, step=0.05,
-                                                            tooltip="Fraction of the normal shrink pressure that still applies inside the end window (end_tightening_window). At 0 the crop holds its size through the ends; at 1 the ends tighten to the subject like mid-clip and the window only steadies position."),
-                "end_tightening_window": lambda: io.Int.Input("end_tightening_window", default=80, min=0, max=256,
-                                                        tooltip="How many frames at each end the crop is held settled, so the clip starts and ends on a steady crop. At 0 the crop may drift and rescale right through the first and last frame; at 256 a long stretch at each end is held, shrinking only as much as end_tightening allows."),
-                "zoom_step": lambda: io.Float.Input("zoom_step", default=1.0, min=1.0, max=4.0, step=0.05,
-                                                    tooltip="Whether crop size changes smoothly or snaps to discrete zoom levels this ratio apart. At 1.0 size changes continuously; at 2.0 every zoom level doubles the previous one."),
-                "max_zoom_rate": lambda: io.Float.Input("max_zoom_rate", default=0.0, min=0.0, max=2.0, step=0.01,
-                                                        tooltip="Caps how fast the crop may rescale between adjacent frames. At 0 or 1 the speed is uncapped; at 1.02 the crop zooms at most about 2% per frame, lagging smoothly behind fast growth."),
-                "aspect_ratio": lambda: io.Float.Input("aspect_ratio", default=0.0, min=0.0, max=10.0, step=0.01,
-                                                       tooltip="Fixes the crop shape as width divided by height (1.78 is 16:9). At 0 the planner chooses the shape that best balances padding, stillness, and size for this clip."),
-                "seamless_loop": lambda: io.Boolean.Input("seamless_loop", default=False,
-                                                          tooltip="Plans the crop path so the last frame wraps seamlessly into the first, for clips that genuinely repeat. Disables the end holds."),
-            }[name]
-            return build(**over)
-
-        tracked_dials = [dial("crop_scale"), dial("min_padding_allowed"),
-                         dial("min_padding_allowed_window"), dial("pad_deficit_tol"),
-                         dial("pad_surplus_tol", default=32),
-                         dial("movement_cost"), dial("center_pull"),
-                         dial("end_tightening"), dial("end_tightening_window"),
-                         dial("aspect_ratio"), dial("seamless_loop")]
-        zoomed_dials = [dial("crop_scale"), dial("min_padding_allowed"),
-                        dial("min_padding_allowed_window"), dial("pad_deficit_tol"),
-                        dial("pad_surplus_tol"), dial("resize_cost"),
-                        dial("movement_cost"), dial("center_pull"),
-                        dial("end_tightening"), dial("end_tightening_window"),
-                        dial("zoom_step"), dial("max_zoom_rate"),
-                        dial("aspect_ratio"), dial("seamless_loop")]
-        return io.Schema(
-            node_id="MiniMaxH3_SubjectCropAdvanced",
-            has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
-            display_name="H3 Subject Crop (Advanced)",
-            category=CATEGORY,
-            description="Subject Crop with every planner cost exposed. The standard node's padding and prefer settings are presets over these dials; the defaults here reproduce its firm/stillness cell.",
-            inputs=[
-                io.Image.Input("original_images", tooltip="Video frames as a batch."),
-                io.Mask.Input("masks", tooltip="Subject masks, one per frame."),
-                io.DynamicCombo.Input(
-                    "mode",
-                    tooltip="tracked: one constant-size crop, pixel-exact slices, its shape part of the plan. zoomed: position and size planned jointly, the shape swept as a candidate set, crops resampled to one resolution.",
-                    options=[
-                        io.DynamicCombo.Option("tracked", tracked_dials),
-                        io.DynamicCombo.Option("zoomed", zoomed_dials),
-                    ],
-                ),
-                io.Float.Input("mask_threshold", default=0.1, min=0.0, max=1.0, step=0.01,
-                               tooltip="Mask values above this count as subject when measuring extents. Near 0 even faint feathered edges steer the crop; near 1 only solid mask cores do."),
-                io.Int.Input("divisible_by", default=16, min=1,
-                             tooltip="Crop width and height are rounded up to a multiple of this."),
-                _UPSCALE_MEGAPIXELS,
-                *_HEAD_INPUTS,
-            ],
-            outputs=_OUTPUTS,
-        )
-
-    @classmethod
-    def execute(cls, original_images, masks, mode, mask_threshold, divisible_by, upscale_megapixels=0.0,
-                head_size_mode=HEAD_SIZE_MODES[0], head_scale=0.0, original_pose=None,
-                reference_pose=None) -> io.NodeOutput:
-        p = dict(mode)
-        for key, val in (("resize_cost", 2.0), ("zoom_step", 1.0),
-                         ("max_zoom_rate", 0.0)):
-            p.setdefault(key, val)
-        plan_masks, room, line = _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose,
-                                                 mask_threshold)
-        return _plan_and_crop(original_images, masks, mode["mode"], p,
-                              divisible_by, mask_threshold, upscale_megapixels, plan_masks, room, line)
+                              divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed)
 
 
 class MiniMaxH3_SubjectUncrop(io.ComfyNode):

@@ -100,7 +100,6 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.hdr_roundtrip", "MiniMaxH3_HDRRoundtrip"),
     (".mmx_nodes.mask_cleanup", "MiniMaxH3_MaskCleanup"),
     (".mmx_nodes.subject_crop", "MiniMaxH3_SubjectCrop"),
-    (".mmx_nodes.subject_crop", "MiniMaxH3_SubjectCropAdvanced"),
     (".mmx_nodes.subject_crop", "MiniMaxH3_SubjectUncrop"),
     (".mmx_nodes.plate_restore", "MiniMaxH3_PlateRestore"),
     (".mmx_nodes.latent_color_anchor", "MiniMaxH3_LatentColorAnchor"),
@@ -513,10 +512,6 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                 from .mmx_nodes.subject_crop import MiniMaxH3_SubjectCrop
 
                 nodes.append(MiniMaxH3_SubjectCrop)
-            elif mod_path.endswith("subject_crop") and cls_name == "MiniMaxH3_SubjectCropAdvanced":
-                from .mmx_nodes.subject_crop import MiniMaxH3_SubjectCropAdvanced
-
-                nodes.append(MiniMaxH3_SubjectCropAdvanced)
             elif mod_path.endswith("subject_crop") and cls_name == "MiniMaxH3_SubjectUncrop":
                 from .mmx_nodes.subject_crop import MiniMaxH3_SubjectUncrop
 
@@ -736,6 +731,16 @@ class MiniMaxH3Extension(ComfyExtension):
             register_routes(getattr(PromptServer, "instance", None))
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("node status route not registered: %s", exc)
+        # D0.48: API prompts that still name a merged-away node id run on its successor (web/mmx_legacy_ids.js does
+        # the same to saved workflows on load). Guarded like the route above.
+        try:
+            from server import PromptServer
+
+            from .mmx_utils.legacy_ids import register_on_prompt
+
+            register_on_prompt(getattr(PromptServer, "instance", None))
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("legacy node id migration not registered: %s", exc)
 
     @override
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
