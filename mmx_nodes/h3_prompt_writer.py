@@ -178,8 +178,9 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                tooltip="<Audio 1>. Mixed to mono, the first 30 s sent as 16 kHz WAV when "
                                        "media_to_model sends media and the model takes audio; otherwise only the "
                                        "label (its role comes from the brief)."),
-                # L9.468 judge mode: appended last so saved workflows keep their widget values by position.
-                io.Combo.Input("task", options=list(J.TASKS), default=J.WRITE,
+                # L9.468 judge mode: appended last AND optional - the frontend lays out required widgets before optional ones, so a
+                # required combo here would sit before video_frames_fps and take its saved value (live r3 bug).
+                io.Combo.Input("task", options=list(J.TASKS), default=J.WRITE, optional=True,
                                tooltip="write prompt = the Writer as before. judge adherence = a vision model rates "
                                        "each clause of judge_prompt against judge_frames (present / partial / absent) "
                                        "and suggests a repaired prompt. Re-queue with the repair yourself (at most 2 "
