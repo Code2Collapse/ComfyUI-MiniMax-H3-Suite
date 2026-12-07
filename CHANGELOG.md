@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed (D0.48 consolidation slice 11, 2026-12-07)
+- **H3 Block Cache (T8) merged into H3 First-Block Cache** as the new mode `t8` (added last; existing presets,
+  inputs and defaults unchanged). T8's `residual_diff_threshold`, `cache_device` and `verbose` are new optional
+  inputs at the end with T8's defaults; `start_percent`, `end_percent`, `max_consecutive_hits` and `metric_stride`
+  are shared (`metric_stride` max raised 16 -> 32 to hold T8 values). Mode `t8` runs the T8 cache unchanged. The
+  `model` output keeps slot 0 (a `report` output follows). Saved workflows update on load (web/mmx_legacy_ids.js);
+  API prompts naming `MiniMaxH3_BlockCacheT8` run on First-Block Cache mode `t8` (mmx_utils/legacy_ids.py).
+  CPU golden: identical hit/miss pattern and bit-identical latents vs the old node on a 45-point settings sweep.
+
+### Fixed (L7.142, 2026-12-07)
+- **H3 Block Cache (T8) crashed on every cache hit** with ComfyUI core since 2026-11-10 (FinalLayer gained
+  sigma / sample_sigmas / grids). The hit path now calls it the way core does; older cores keep the old call.
+
 ### Changed (D0.48 consolidation slice 2, 2026-12-07)
 - **H3 Subject Crop (Advanced) merged into H3 Subject Crop.** Its dials are the new modes `tracked (advanced)` and
   `zoomed (advanced)`, and its `mask_threshold` is a new optional input at the end (default 0.1, what Subject Crop

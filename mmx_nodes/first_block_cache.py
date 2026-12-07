@@ -41,7 +41,10 @@ except Exception as _e:  # noqa: BLE001 - see the module docstring
 
 log = logging.getLogger(__name__)
 
-MODES = [*PRESETS, CUSTOM_MODE]
+# D0.48 slice 11: the former H3 Block Cache (T8) node runs here as mode "t8" (block 0 + last block patched, dual
+# audio/video metric; mmx_nodes/block_cache.py, unchanged). Appended last so every saved mode index keeps its value.
+T8_MODE = "t8"
+MODES = [*PRESETS, CUSTOM_MODE, T8_MODE]
 DEFAULT_MODE = "Balanced — 0.08, warmup 3, max 2"
 
 # Other accelerators that patch the same blocks. Stacking two of them does not
@@ -166,19 +169,19 @@ class MiniMaxH3_FirstBlockCache(io.ComfyNode):
                     tooltip="Skip nothing before this point in the denoise. "
                             "Early steps decide composition, so caching there "
                             "changes what the shot is of. Custom mode only.",
-                            extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE]}}),
+                            extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE, T8_MODE]}}),
                 io.Float.Input(
                     "end_percent", default=0.95, min=0.0, max=1.0, step=0.01,
                     optional=True,
                     tooltip="Skip nothing after this point. The last steps are "
                             "fine detail and cheap to get wrong. Custom mode "
-                            "only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE]}}),
+                            "only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE, T8_MODE]}}),
                 io.Int.Input(
                     "max_consecutive_hits", default=2, min=1, max=20,
                     optional=True,
                     tooltip="How many steps may be skipped back to back. Error "
                             "compounds: two is recoverable, ten is a still "
-                            "frame. Custom mode only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE]}}),
+                            "frame. Custom mode only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE, T8_MODE]}}),
                 io.Int.Input(
                     "warmup_steps", default=3, min=0, max=50, optional=True,
                     tooltip="Run this many steps in full before caching is "
@@ -193,11 +196,26 @@ class MiniMaxH3_FirstBlockCache(io.ComfyNode):
                             "of the shot moves. Leave it on for video. Custom "
                             "mode only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE]}}),
                 io.Int.Input(
-                    "metric_stride", default=1, min=1, max=16, optional=True,
+                    "metric_stride", default=1, min=1, max=32, optional=True,
                     tooltip="Compare every Nth row instead of all of them. The "
                             "comparison allocates too; on a long clip a stride "
-                            "of 4 decides the same and costs less. Custom mode "
-                            "only.", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE]}}),
+                            "of 4 decides the same and costs less. Custom and "
+                            "t8 modes (t8: up to 32, strides tokens and channels).", extra_dict={"c2c_show_if": {"mode": [CUSTOM_MODE, T8_MODE]}}),
+                # D0.48 slice 11 - mode "t8" only, appended last (old H3 Block Cache (T8) inputs, same names/defaults).
+                io.Float.Input(
+                    "residual_diff_threshold", default=0.12, min=0.0, max=1.0, step=0.01, optional=True,
+                    tooltip="t8 mode: relative change of block 0's residual (audio and video scored separately, the "
+                            "larger counts) below which the cached tail is reused. 0 = never reuse.",
+                    extra_dict={"c2c_show_if": {"mode": [T8_MODE]}}),
+                io.Combo.Input(
+                    "cache_device", options=["cpu", "gpu"], default="cpu", optional=True,
+                    tooltip="t8 mode: where the cached residual tails are stored. cpu = system RAM (saves VRAM); "
+                            "gpu = the model's device.",
+                    extra_dict={"c2c_show_if": {"mode": [T8_MODE]}}),
+                io.Boolean.Input(
+                    "verbose", default=False, optional=True,
+                    tooltip="t8 mode: log hit/refresh with the audio and video diff and sigma for every model call.",
+                    extra_dict={"c2c_show_if": {"mode": [T8_MODE]}}),
             ],
             outputs=[
                 io.Model.Output(
@@ -217,7 +235,22 @@ class MiniMaxH3_FirstBlockCache(io.ComfyNode):
     @classmethod
     def execute(cls, model, mode=DEFAULT_MODE, threshold=0.08,
                 start_percent=0.10, end_percent=0.95, max_consecutive_hits=2,
-                warmup_steps=3, temporal_guard=True, metric_stride=1):
+                warmup_steps=3, temporal_guard=True, metric_stride=1,
+                residual_diff_threshold=0.12, cache_device="cpu", verbose=False):
+        if mode == T8_MODE:
+            try:
+                from .block_cache import install_block_cache_t8
+            except ImportError:  # loaded outside its package (tests)
+                from mmx_nodes.block_cache import install_block_cache_t8
+
+            patched = install_block_cache_t8(
+                model, residual_diff_threshold, start_percent, end_percent, max_consecutive_hits,
+                cache_device, metric_stride, verbose)
+            return io.NodeOutput(patched, (
+                "H3 First-Block Cache mode t8 (former H3 Block Cache (T8)): block 0 and the last block patched, "
+                f"threshold {float(residual_diff_threshold):.3f}, window {float(start_percent):.2f}-"
+                f"{float(end_percent):.2f}, max {int(max_consecutive_hits)}, cache on {cache_device}, metric stride "
+                f"{int(metric_stride)}. Run statistics are logged when sampling finishes."))
         if _IMPORT_ERROR is not None:
             raise RuntimeError(
                 "H3 First-Block Cache cannot run: ComfyUI's patcher extension "

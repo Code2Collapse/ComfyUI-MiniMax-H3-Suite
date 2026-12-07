@@ -19,6 +19,11 @@ export function migrateNode(node, row, links) {
     const wi = 0; // the case widget is the first saved value (mode) in every row so far
     names = by.cases?.[String(vals[wi])] ?? null;
     if (!names || vals.length < names.length) return "problem";
+  } else if (vals && Array.isArray(row.old_widget_ids)) {
+    // A fixed old layout (no case widget). Re-ordered into new_widget_order; missing values come from set_inputs,
+    // then defaults. Inputs are re-ordered by name to the same order and links follow (slice 11).
+    names = row.old_widget_ids;
+    if (vals.length < names.length) return "problem";
   }
   const move = row.move_last || [];
   if (names) {
@@ -28,8 +33,24 @@ export function migrateNode(node, row, links) {
         saved.set(w, table[String(saved.get(w))]);
       }
     }
-    const order = names.filter((n) => !move.includes(n)).concat(move);
+    for (const [w, v] of Object.entries(row.set_inputs || {})) saved.set(w, v);
+    const order = Array.isArray(row.new_widget_order)
+      ? row.new_widget_order
+      : names.filter((n) => !move.includes(n)).concat(move);
     node.widgets_values = order.map((n) => (saved.has(n) ? saved.get(n) : (row.defaults || {})[n]));
+  }
+  if (Array.isArray(node.inputs) && Array.isArray(row.new_widget_order)) {
+    const rank = (inp) => {
+      const i = row.new_widget_order.indexOf(inp?.name);
+      return i < 0 ? -1 : i;
+    };
+    const next = node.inputs.map((inp, i) => [inp, i])
+      .sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((p) => p[0]);
+    const remap = new Map(node.inputs.map((inp, i) => [i, next.indexOf(inp)]));
+    for (const l of Array.isArray(links) ? links : []) {
+      if (l && target(l) === node.id && remap.has(tslot(l))) setTslot(l, remap.get(tslot(l)));
+    }
+    node.inputs = next;
   }
   if (Array.isArray(node.inputs) && move.length) {
     const keep = node.inputs.filter((i) => !move.includes(i?.name));

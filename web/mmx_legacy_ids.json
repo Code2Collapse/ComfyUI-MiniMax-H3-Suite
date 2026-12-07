@@ -62,5 +62,40 @@
   "defaults": {
    "bboxes_first_frame": 0
   }
+ },
+ {
+  "old_node_id": "MiniMaxH3_BlockCacheT8",
+  "new_node_id": "MiniMaxH3_FirstBlockCache",
+  "note": "D0.48 slice 11: H3 Block Cache (T8) is now H3 First-Block Cache, mode t8; same settings, same result (a report output is added after model).",
+  "set_inputs": {
+   "mode": "t8"
+  },
+  "old_widget_ids": [
+   "residual_diff_threshold",
+   "start_percent",
+   "end_percent",
+   "max_consecutive_hits",
+   "cache_device",
+   "metric_stride",
+   "verbose"
+  ],
+  "new_widget_order": [
+   "mode",
+   "threshold",
+   "start_percent",
+   "end_percent",
+   "max_consecutive_hits",
+   "warmup_steps",
+   "temporal_guard",
+   "metric_stride",
+   "residual_diff_threshold",
+   "cache_device",
+   "verbose"
+  ],
+  "defaults": {
+   "threshold": 0.08,
+   "warmup_steps": 3,
+   "temporal_guard": true
+  }
  }
 ]

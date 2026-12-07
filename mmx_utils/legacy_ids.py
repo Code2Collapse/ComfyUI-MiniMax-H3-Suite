@@ -12,7 +12,12 @@ Rows (web/mmx_legacy_ids.json):
   old_widget_ids_by  {widget, cases: {saved value: [old widget names in saved order]}} - front end only
   move_last / defaults  widget names that sit last in the successor's order, and values for ones the old node lacked
              (front end only; an API prompt names its inputs, and a missing one takes the successor's default)
-Outputs are identical in every row so far (same order and types), so links keep their slots.
+  set_inputs  {input name: value} set on every migrated node (both sides), e.g. the successor mode that IS the
+             old node (slice 11: mode "t8")
+  old_widget_ids / new_widget_order  front end: a fixed old saved layout (no case widget) and the successor's
+             saved order (missing ones from set_inputs, then defaults); inputs are re-ordered by name to match, links
+             follow
+Successor outputs start with the old node's outputs in the same order and types (slice 11 appends a report output), so links keep their slots.
 """
 from __future__ import annotations
 
@@ -53,6 +58,8 @@ def migrate_api_prompt(prompt: Any, registered: Any = None) -> int:
             v = inputs.get(name)
             if not _is_link(v) and isinstance(v, (str, int, float, bool)) and str(v) in table:
                 inputs[name] = table[str(v)]
+        for name, value in row.get("set_inputs", {}).items():
+            inputs[name] = value
         node["class_type"] = row["new_node_id"]
         node["inputs"] = inputs
         n += 1

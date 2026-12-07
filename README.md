@@ -24,7 +24,7 @@ Every node shows its stage, its run status and H3 errors in plain English. That 
 | **H3 Legal Scheduler** (P3) | Validate sigma schedule; rejects SplitSigmas |
 | **H3 Sigma Shift (Ratio Locked)** (P1) | ModelSamplingAV with video/audio ratio lock (default 4 = 12/3) |
 | **H3 Per-Frame Denoise** (P6) | Face-size-driven per-frame noise_mask strength |
-| **H3 Block Cache (T8)** (P9) | Dual-metric F1B0 block cache; `cache_device` default `cpu` |
+| **H3 First-Block Cache**, mode `t8` (P9) | Former H3 Block Cache (T8): dual-metric F1B0 block cache; `cache_device` default `cpu`. Old T8 nodes and API prompts migrate automatically (D0.48 slice 11) |
 | **H3 Sigma Inspector** (P2) | Read-only σ table report (no JS plot in this slice) |
 | **H3 OCIO Bridge** (I1) | Scene-linear ↔ display via OCIO (HDR-safe, no clamp) |
 | **H3 Color Round-Trip QC** (W4) | Display round-trip error probe with HDR gate |

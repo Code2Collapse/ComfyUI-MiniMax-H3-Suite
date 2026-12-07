@@ -53,7 +53,6 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.sigma_shift_locked", "MiniMaxH3_SigmaShiftLocked"),
     (".mmx_nodes.dual_clock_shim", "MiniMaxH3_DualClockShim"),
     (".mmx_nodes.per_frame_denoise", "MiniMaxH3_PerFrameDenoise"),
-    (".mmx_nodes.block_cache", "MiniMaxH3_BlockCacheT8"),
     (".mmx_nodes.first_block_cache", "MiniMaxH3_FirstBlockCache"),
     (".mmx_nodes.image_and_reference", "MiniMaxH3_ImageAndReferenceToVideo"),
     (".mmx_nodes.geometry_report", "MiniMaxH3_GeometryReport"),
@@ -396,10 +395,6 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                 from .mmx_nodes.first_block_cache import MiniMaxH3_FirstBlockCache
 
                 nodes.append(MiniMaxH3_FirstBlockCache)
-            elif mod_path.endswith("block_cache"):
-                from .mmx_nodes.block_cache import MiniMaxH3_BlockCacheT8
-
-                nodes.append(MiniMaxH3_BlockCacheT8)
             elif mod_path.endswith("sigma_inspector"):
                 from .mmx_nodes.sigma_inspector import MiniMaxH3_SigmaInspector
 
