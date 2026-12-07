@@ -206,7 +206,7 @@ A long H3 job is planned once and then runs by itself. You no longer queue every
 
 ### Job status over HTTP (read only, 2026-12-08)
 
-Two routes show the jobs under `output/h3_jobs`: `GET /mmx/h3/jobs` lists them newest first, and `GET /mmx/h3/jobs/{name}` shows one job: state, segments, last accepted segment, lock, retries, QC summary and outputs (id, sha256, size). Opening a job never writes to it. Paths are shown relative to the job folder and secret-looking values are replaced with `<redacted>`. Add `?since=<token>` to get `{"unchanged": true}` when nothing changed. Only requests from this machine are answered; set `MMX_H3_DASHBOARD_REMOTE=1` to allow others. The dashboard panel that uses these routes is not built yet.
+Two routes show the jobs under `output/h3_jobs`: `GET /mmx/h3/jobs` lists them newest first, and `GET /mmx/h3/jobs/{name}` shows one job: state, segments, last accepted segment, lock, retries, QC summary and outputs (id, sha256, size). Opening a job never writes to it. Paths are shown relative to the job folder and secret-looking values are replaced with `<redacted>`. Add `?since=<token>` to get `{"unchanged": true}` when nothing changed. Only requests from this machine are answered; set `MMX_H3_DASHBOARD_REMOTE=1` to allow others. The **H3 Jobs** sidebar tab shows them: job list, status, stage and segment timelines. It asks the server only while the tab is open and visible (every 2 s for a running job, every 8 s otherwise) and never reads your graph. Actions (accept, reject, retry) are not built yet.
 
 ## Long generative video: shots, references, subject memory (2026-11-01)
 
