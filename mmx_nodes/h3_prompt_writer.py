@@ -22,6 +22,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils.h3_writer import assembly, catalog, guides, media, pipeline, template
 from mmx_utils.h3_writer import downloads as dl  # noqa: E402
 from mmx_utils.h3_writer import judge as J  # noqa: E402
+from mmx_utils.h3_writer import json_prompt as JP  # noqa: E402
 from mmx_utils.h3_writer.hf_local import DEVICES, DTYPES, QUANTIZATIONS  # noqa: E402
 from mmx_utils.h3_writer.modes import ASPECT_RATIOS, MODES, WriterError, mode_for  # noqa: E402
 from mmx_utils.h3_writer.providers import (  # noqa: E402
@@ -193,6 +194,12 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 io.Int.Input("judge_samples", default=8, min=1, max=24, optional=True,
                              tooltip="Judge adherence: frames sampled evenly from judge_frames.",
                              extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
+                # L9.470: appended last; default "text" keeps the old output byte for byte.
+                io.Combo.Input("output_format", options=list(JP.FORMATS), default=JP.TEXT,
+                               tooltip="text = the official text prompt (as before). json (H3 image) = the same "
+                                       "prompt as validated JSON (C2C schema c2c.h3_prompt.v1: its own section "
+                                       "names, mode, references, negative). No community JSON schema exists; "
+                                       "a model reply that is already JSON is repaired (fences, trailing commas)."),
             ],
             outputs=[
                 io.String.Output("prompt", display_name="PROMPT",
@@ -221,7 +228,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 video_samples=6, temperature=1.0, max_tokens=2048, seed=0, repair=True, timeout_s=180, retries=1,
                 system_prompt_override="", negative="", keep_plate_audio=True, images=None, images_2=None,
                 images_3=None, video=None, video_frames=None, video_frames_fps=24.0, audio=None, task=J.WRITE,
-                judge_frames=None, judge_prompt="", judge_samples=8) -> io.NodeOutput:
+                judge_frames=None, judge_prompt="", judge_samples=8,
+                output_format=JP.TEXT) -> io.NodeOutput:
         t0 = time.perf_counter()
         report: list[str] = []
         notes: list[str] = []
@@ -256,6 +264,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 report.extend("reference: " + r.manifest_line() for r in refs)
                 report.extend(notes)
                 report.append(_audit_line(audit))
+                prompt = _format(prompt, output_format, m, duration_seconds, aspect_ratio, refs, negative_out, report)
                 report.append(f"time: {time.perf_counter() - t0:.2f} s")
                 return io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE)
 
@@ -305,8 +314,10 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                           f"generation {result['seconds']:.1f} s; total {time.perf_counter() - t0:.1f} s")
             report.extend("http: " + line for line in getattr(prov, "log", []))
             report.append("a model reply is not deterministic: change seed for another (same inputs = cached)")
+            out_prompt = _format(result["prompt"], output_format, m, duration_seconds, aspect_ratio, refs,
+                                 negative_out, report)
             text = "\n".join(scrub(line, secret) for line in report)
-            return io.NodeOutput(result["prompt"], negative_out, text, "", J.NOT_RUN_SCORE)
+            return io.NodeOutput(out_prompt, negative_out, text, "", J.NOT_RUN_SCORE)
         except WriterError as e:
             raise RuntimeError("H3 Prompt Writer: " + scrub(e.message, secret)) from None
         finally:
@@ -399,6 +410,17 @@ def _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s
                     device=device, dtype=dtype, quantization=quantization,
                     trust_remote_code=bool(trust_remote_code), gguf_gpu_layers=int(gguf_gpu_layers),
                     context_tokens=int(context_tokens), downloads=downloads)
+
+
+def _format(prompt, output_format, m, duration, aspect_ratio, refs, negative_out, report) -> str:
+    if output_format != JP.JSON_IMAGE:
+        return prompt
+    try:
+        out, notes = JP.build(prompt, m.label, float(duration), aspect_ratio, refs, negative_out)
+    except ValueError as e:
+        raise WriterError(str(e)) from None
+    report.extend(notes)
+    return out
 
 
 def _audit_line(audit: dict) -> str:
