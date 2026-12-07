@@ -204,6 +204,10 @@ A long H3 job is planned once and then runs by itself. You no longer queue every
   - An assembly that dies is finished on the next click.
   - A rejected segment is never used as continuation context.
 
+### Job status over HTTP (read only, 2026-12-08)
+
+Two routes show the jobs under `output/h3_jobs`: `GET /mmx/h3/jobs` lists them newest first, and `GET /mmx/h3/jobs/{name}` shows one job: state, segments, last accepted segment, lock, retries, QC summary and outputs (id, sha256, size). Opening a job never writes to it. Paths are shown relative to the job folder and secret-looking values are replaced with `<redacted>`. Add `?since=<token>` to get `{"unchanged": true}` when nothing changed. Only requests from this machine are answered; set `MMX_H3_DASHBOARD_REMOTE=1` to allow others. The dashboard panel that uses these routes is not built yet.
+
 ## Long generative video: shots, references, subject memory (2026-11-01)
 
 The same job, generated from prompts with no source plate, in shots. It still runs from one click.
