@@ -3,16 +3,21 @@
  * l999_task_dashboard_design_2026-12-08.md, sections 2-4). READ ONLY: job list, status header, stage timeline
  * (history) and segment timeline. Routes: GET /mmx/h3/jobs and /mmx/h3/jobs/{name} (mmx_utils/h3_dashboard.py).
  *
- * Polling: only while the tab is mounted, laid out and the browser tab is visible; every request carries the last
- * token as ?since= and an unchanged answer is {unchanged: true}. 2 s while the shown job runs, 8 s otherwise. Never
- * reads app.graph. Actions (pause / resume / approve ...) are a later slice.
+ * Transport (design section 4): Job.save pushes a small "mmx.h3.job" event {name, state, token, seg?, status?};
+ * the tab answers it with ONE GET of the shown job (and the list only when that job's row changed). Events while the
+ * tab is hidden / collapsed / the browser tab is hidden only mark it dirty; it refetches once on show. Fallback poll:
+ * a running job with no push for 10 s is polled every 3 s (job driven by another server); otherwise 8 s. Every request
+ * carries ?since= and an unchanged answer is {unchanged: true}. Never reads app.graph.
+ * Slice 5: click a segment for its detail (attempts, QC, retry history, takes, plan configuration, checkpoint) plus
+ * the job's reference bank and configuration. READ ONLY - no action endpoints.
  *
  * License: GPL-3.0 (ComfyUI-MiniMaxSuite)
  */
 import { app, api } from "./shared.js";
 import { ensureStyles, statusPill, section, emptyState } from "./c2c_ui/index.js";
 import {
-    statePill, timelineBars, stageRows, pickJob, pollDelay, mayPoll, ago, progressText, routeOf,
+    statePill, timelineBars, stageRows, pickJob, mayPoll, ago, progressText, routeOf,
+    PUSH_EVENT, nextDelay, pushPlan, segmentDetail, configLines,
 } from "./h3_jobs_core.js";
 
 const TAB_ID = "mmx-h3-jobs";
@@ -52,6 +57,22 @@ const CSS = `
 .h3j-stage__reason { color:var(--cu-ink-soft); grid-column:2; overflow-wrap:anywhere; }
 .h3j-note { color:var(--cu-ink-dim); font-size:11px; }
 .h3j-err { color:var(--cu-danger); font-size:11px; overflow-wrap:anywhere; }
+button.h3j-seg { padding:0; cursor:pointer; font-family:inherit; }
+.h3j-seg[aria-pressed="true"] { outline:2px solid var(--cu-ink); outline-offset:-2px; z-index:1; }
+.h3j-seg:focus-visible { outline:2px solid var(--cu-accent); outline-offset:1px; }
+.h3j-hint { color:var(--cu-ink-dim); font-size:10px; margin-top:4px; }
+.h3j-flags { display:flex; flex-wrap:wrap; gap:4px; }
+.h3j-att { display:flex; flex-direction:column; gap:6px; }
+.h3j-att__row { border:1px solid var(--cu-edge); border-radius:6px; padding:6px 8px; background:var(--cu-sunken);
+  display:grid; grid-template-columns:auto 1fr; gap:2px 8px; }
+.h3j-att__head { grid-column:1 / -1; display:flex; align-items:center; gap:8px; font-weight:600; }
+.h3j-att__head small { margin-left:auto; font-weight:400; color:var(--cu-ink-dim); }
+.h3j-att__row dt { color:var(--cu-ink-dim); } .h3j-att__row dd { margin:0; overflow-wrap:anywhere; }
+.h3j-tbl { width:100%; border-collapse:collapse; font-size:11px; }
+.h3j-tbl th { text-align:left; color:var(--cu-ink-dim); font-weight:400; padding:2px 6px 2px 0; }
+.h3j-tbl td { padding:2px 6px 2px 0; border-top:1px solid var(--cu-edge); overflow-wrap:anywhere; vertical-align:top; }
+.h3j-more > summary { cursor:pointer; color:var(--cu-ink-soft); font-size:11px; padding:2px 0; }
+.h3j-more[open] > summary { margin-bottom:4px; }
 `;
 
 const LEGEND = [["planned", "planned"], ["active", "generating / QC"], ["review", "waiting review"],
@@ -98,6 +119,10 @@ class H3JobsTab {
         this.busy = false;
         this.dead = false;
         this.requests = 0;            // counted for the live check (window.__mmxH3JobsStats)
+        this.pushes = 0;
+        this.lastPush = -Infinity;    // performance.now() of the last mmx.h3.job event
+        this.dirty = false;           // a push arrived while hidden: refetch once on show
+        this.segSel = null;           // segment shown in the detail (slice 5)
 
         const title = el("div", "h3j-title", "H3 Jobs");
         this.stamp = el("small");
@@ -111,8 +136,10 @@ class H3JobsTab {
         host.replaceChildren(this.root);
         this.onVis = () => { if (!document.hidden) this.kick(); };
         document.addEventListener("visibilitychange", this.onVis);
-        window.__mmxH3JobsStats = () => ({ requests: this.requests, selected: this.selected,
-            listToken: this.listToken, jobToken: this.jobToken });
+        this.onPush = (e) => this.push(e?.detail);
+        api.addEventListener(PUSH_EVENT, this.onPush);
+        window.__mmxH3JobsStats = () => ({ requests: this.requests, pushes: this.pushes, selected: this.selected,
+            listToken: this.listToken, jobToken: this.jobToken, segSel: this.segSel, dirty: this.dirty });
         this.kick();
     }
 
@@ -120,6 +147,28 @@ class H3JobsTab {
         this.dead = true;
         clearTimeout(this.timer);
         document.removeEventListener("visibilitychange", this.onVis);
+        api.removeEventListener(PUSH_EVENT, this.onPush);
+    }
+
+    /** mmx.h3.job event: fetch only what changed; hidden -> remember and refetch on show. */
+    async push(detail) {
+        if (this.dead || !detail) return;
+        this.pushes++;
+        this.lastPush = performance.now();
+        if (!this.canPoll() || this.busy) { this.dirty = true; return; }
+        const plan = pushPlan(detail, { selected: this.selected, jobToken: this.jobToken, jobs: this.jobs });
+        if (!plan.job && !plan.list) return;
+        this.busy = true;
+        try {
+            if (plan.list) await this.refreshList();
+            if (plan.job && this.selected === detail.name) await this.refreshJob();
+            this.stamp.textContent = `updated ${new Date().toLocaleTimeString()} (push)`;
+        } catch (e) {
+            this.errBox.replaceChildren(el("div", "h3j-err", `H3 job routes unavailable: ${e.message}`));
+        } finally {
+            this.busy = false;
+            this.schedule();
+        }
     }
 
     canPoll() {
@@ -136,7 +185,8 @@ class H3JobsTab {
         clearTimeout(this.timer);
         if (this.dead) return;
         // A detached / hidden tab keeps only a cheap timer that does not fetch; visibilitychange kicks it at once.
-        this.timer = setTimeout(() => this.tick(), pollDelay(this.view?.state ?? null));
+        this.timer = setTimeout(() => this.tick(),
+            this.dirty ? 0 : nextDelay(this.view?.state ?? null, performance.now() - this.lastPush));
     }
 
     async tick() {
@@ -148,6 +198,7 @@ class H3JobsTab {
             return;
         }
         this.busy = true;
+        this.dirty = false;
         try {
             await this.refreshList();
             if (this.selected) await this.refreshJob();
@@ -200,8 +251,124 @@ class H3JobsTab {
         writeKept(name);
         this.jobToken = null;
         this.view = null;
+        this.segSel = null;
         this.renderList();
         this.kick();
+    }
+
+    selectSeg(id) {
+        this.segSel = String(id);
+        if (this.view) this.renderJob(this.view);
+        this.detail.querySelector(`[data-seg="${window.CSS?.escape ? window.CSS.escape(this.segSel) : this.segSel}"]`)?.focus();
+    }
+
+    /** Default segment: the kept one, else the current, else the next to make, else the first. */
+    pickSeg(v, bars) {
+        const ids = bars.map((b) => String(b.id));
+        if (this.segSel != null && ids.includes(this.segSel)) return this.segSel;
+        for (const c of [v.current, v.summary?.next]) if (c != null && ids.includes(String(c))) return String(c);
+        return ids[0] ?? null;
+    }
+
+    renderSegment(v, id) {
+        const d = segmentDetail(v, id);
+        if (!d) return section("Segment detail", el("div", "h3j-note", "Pick a segment on the timeline."));
+        const kv = el("dl", "h3j-kv");
+        const add = (k, val) => kv.append(el("dt", null, k), el("dd", null, val));
+        add("status", "");
+        kv.lastChild.appendChild(statusPill(d.cls === "accepted" ? "ready" : d.cls === "dead" ? "error"
+            : d.cls === "review" ? "warn" : d.cls === "active" ? "info" : "idle", d.status));
+        if (d.range) add("frames", `${d.range[0]}-${d.range[1] - 1} (${d.range[1] - d.range[0]})`);
+        add("attempts", d.attempts.length);
+        add("take", d.take ?? "-");
+        const flags = [];
+        if (d.current) flags.push("current");
+        if (d.committed) flags.push("last committed");
+        if (flags.length) add("checkpoint", flags.join(" · "));
+        const parts = [kv];
+
+        if (d.attempts.length) {
+            const box = el("div", "h3j-att");
+            for (const a of d.attempts) {
+                const row = el("dl", "h3j-att__row");
+                const head = el("div", "h3j-att__head", `attempt ${a.n}${a.alternate ? " (alternate)" : ""}`);
+                head.appendChild(statusPill(a.verdict === "accepted" || a.verdict === "pass" ? "ready"
+                    : a.verdict === "-" ? "idle" : /reject|fail/.test(a.verdict) ? "error" : "info", a.verdict));
+                head.appendChild(el("small", null, a.started ? ago(a.started) : ""));
+                row.appendChild(head);
+                const r = (k, val) => { if (val !== "" && val != null) row.append(el("dt", null, k), el("dd", null, val)); };
+                r("seed", a.seed);
+                r("QC", a.qc);
+                r("reason", a.reason);
+                r("changes", a.changes);
+                r("outputs", a.outputs.join(", "));
+                box.appendChild(row);
+            }
+            parts.push(el("div", "h3j-note", "Attempts (newest first)"), box);
+        } else {
+            parts.push(el("div", "h3j-note", "No attempts yet."));
+        }
+
+        if (d.takes.length) {
+            const t = el("table", "h3j-tbl");
+            t.innerHTML = "<thead><tr><th>take</th><th>attempt</th><th></th></tr></thead>";
+            const tb = el("tbody");
+            for (const x of d.takes) {
+                const tr = el("tr");
+                tr.append(el("td", null, x.name), el("td", null, x.attempt), el("td", null, x.chosen ? "chosen" : ""));
+                tb.appendChild(tr);
+            }
+            t.appendChild(tb);
+            parts.push(el("div", "h3j-note", "Takes"), t);
+        }
+
+        if (d.retries.length) {
+            const t = el("table", "h3j-tbl");
+            t.innerHTML = "<thead><tr><th>when</th><th>retry reason</th></tr></thead>";
+            const tb = el("tbody");
+            for (const x of d.retries) {
+                const tr = el("tr");
+                tr.append(el("td", null, x.time ? ago(x.time) : ""), el("td", null, x.reason || "-"));
+                tb.appendChild(tr);
+            }
+            t.appendChild(tb);
+            parts.push(el("div", "h3j-note", "Retry history"), t);
+        }
+
+        const cfg = configLines(d.config);
+        if (cfg.length) parts.push(this.kvDetails("Plan configuration", cfg));
+        return section(`Segment ${d.id}`, ...parts);
+    }
+
+    kvDetails(title, lines, open = false) {
+        const det = el("details", "h3j-more");
+        det.open = open;
+        det.appendChild(el("summary", null, title));
+        const kv = el("dl", "h3j-kv");
+        for (const [k, t] of lines) kv.append(el("dt", null, k), el("dd", null, t));
+        det.appendChild(kv);
+        return det;
+    }
+
+    renderJobExtras(v) {
+        const parts = [];
+        const bank = v.bank;
+        if (bank != null && !(Array.isArray(bank) && !bank.length)) {
+            const lines = Array.isArray(bank) ? bank.map((b, i) => [String(i + 1), typeof b === "object"
+                ? JSON.stringify(b) : String(b)]) : configLines(typeof bank === "object" ? bank : { bank });
+            parts.push(this.kvDetails(`Reference bank (${Array.isArray(bank) ? bank.length : lines.length})`, lines));
+        } else {
+            parts.push(el("div", "h3j-note", "Reference bank: none recorded."));
+        }
+        const spec = configLines(v.spec);
+        if (spec.length) parts.push(this.kvDetails("Job configuration", spec));
+        const rec = v.checkpoint?.recovered || [];
+        if (rec.length) {
+            parts.push(this.kvDetails(`Crash recoveries (${rec.length})`, rec.slice().reverse().map((h) =>
+                [h.time ? ago(h.time) : "?", String(h.reason ?? "")])));
+        }
+        if (v.retry_total) parts.push(el("div", "h3j-note", `${v.retry_total} retries in this job.`));
+        return section("Job details", ...parts);
     }
 
     renderList() {
@@ -241,9 +408,15 @@ class H3JobsTab {
 
         const tl = timelineBars(v.plan, v.segments);
         const track = el("div", "h3j-track");
-        track.setAttribute("role", "img");
+        track.setAttribute("role", "group");
+        const segSel = this.pickSeg(v, tl.bars);
+        this.segSel = segSel;
         for (const b of tl.bars) {
-            const seg = el("div", `h3j-seg h3j-seg--${b.cls}`, b.width > 6 ? b.id : "");
+            const seg = el("button", `h3j-seg h3j-seg--${b.cls}`, b.width > 6 ? b.id : "");
+            seg.type = "button";
+            seg.dataset.seg = String(b.id);
+            seg.setAttribute("aria-pressed", String(b.id) === segSel ? "true" : "false");
+            seg.addEventListener("click", () => this.selectSeg(b.id));
             seg.style.left = `${b.left}%`;
             seg.style.width = `${b.width}%`;
             seg.title = `segment ${b.id}: ${b.status} · frames ${b.range[0]}-${b.range[1] - 1}` +
@@ -260,7 +433,8 @@ class H3JobsTab {
             it.prepend(sw);
             legend.appendChild(it);
         }
-        const segSec = tl.bars.length ? section("Segment timeline", track, axis, legend)
+        const segSec = tl.bars.length ? section("Segment timeline", track, axis, legend,
+            el("div", "h3j-hint", "Click a segment for its attempts, QC and retries."))
             : section("Segment timeline", el("div", "h3j-note", "No plan yet - the Segment Planner has not run."));
 
         const stage = el("div", "h3j-stage");
@@ -271,7 +445,9 @@ class H3JobsTab {
         const more = (v.history_total || 0) > 12 ? el("div", "h3j-note", `${v.history_total} entries; newest 12 shown.`) : null;
         const stageSec = section("Stage timeline", stage, more);
 
-        this.detail.replaceChildren(header, segSec, stageSec,
+        const segDetail = tl.bars.length && segSel != null ? this.renderSegment(v, segSel) : null;
+        this.detail.replaceChildren(header, segSec, ...(segDetail ? [segDetail] : []), this.renderJobExtras(v),
+            stageSec,
             el("div", "h3j-note", "Read only. Pause / resume / approve stay on the Job Controller for now."));
     }
 }
@@ -282,6 +458,9 @@ app.registerExtension({
     name: "MiniMaxH3.H3JobsDashboard",
     async setup() {
         const em = app.extensionManager;
+        // Register the event type once so the frontend dispatches it (and never warns "unknown message type")
+        // while the tab is closed; the no-op costs nothing.
+        api.addEventListener(PUSH_EVENT, () => {});
         if (!em?.registerSidebarTab) return;   // older frontend: no sidebar API, nothing to show
         em.registerSidebarTab({
             id: TAB_ID,

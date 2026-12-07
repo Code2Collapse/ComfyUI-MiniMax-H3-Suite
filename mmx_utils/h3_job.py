@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import sys
+import threading
 import time
 from typing import Any
 
@@ -295,6 +298,80 @@ def check_tiling(segments: list[dict], first: int, count: int) -> list[str]:
     return problems
 
 
+# ── push hook (L9.99 slice 3): Job.save -> "mmx.h3.job" websocket event ─────────────────────────────────────────
+
+PUSH_EVENT = "mmx.h3.job"
+PUSH_MIN_S = 0.25          # 4 Hz per job; a save inside the window is sent once when the window ends (trailing)
+_push_lock = threading.Lock()
+_push_last: dict[str, float] = {}
+_push_pending: dict[str, "threading.Timer"] = {}
+
+
+def _push_sender():
+    """PromptServer.instance.send_sync, or None without a server (tests, CLI). Never imports server when absent."""
+    srv_mod = sys.modules.get("server")
+    inst = getattr(getattr(srv_mod, "PromptServer", None), "instance", None)
+    fn = getattr(inst, "send_sync", None)
+    return fn if callable(fn) else None
+
+
+def _push_payload(job: "Job") -> dict:
+    m = job.m
+    p = {"name": m.get("name"), "state": m.get("state"), "token": job.state_token()}
+    cur = m.get("current")
+    if isinstance(cur, int) and not isinstance(cur, bool):
+        p["seg"] = cur
+        st = ((m.get("segments") or {}).get(str(cur)) or {}).get("status")
+        if st:
+            p["status"] = st
+    return p
+
+
+def _push_send(payload: dict) -> None:
+    fn = _push_sender()
+    if fn is None:
+        return
+    try:
+        fn(PUSH_EVENT, payload, None)
+    except Exception as exc:  # noqa: BLE001 - a notification must never fail a save
+        logging.getLogger("MiniMaxH3.Job").debug("H3 job push failed: %s", exc)
+
+
+def _notify_saved(job: "Job") -> None:
+    if _push_sender() is None:
+        return
+    try:
+        payload = _push_payload(job)
+    except Exception:  # noqa: BLE001
+        return
+    key = str(payload.get("name"))
+    now = time.monotonic()
+    with _push_lock:
+        last = _push_last.get(key, -1e9)
+        if now - last >= PUSH_MIN_S and key not in _push_pending:
+            _push_last[key] = now
+            send_now = True
+        else:
+            send_now = False
+            t = _push_pending.get(key)
+            if t is not None:
+                t.payload = payload        # keep only the newest state for the trailing send
+            else:
+                def _fire(k=key):
+                    with _push_lock:
+                        tm = _push_pending.pop(k, None)
+                        _push_last[k] = time.monotonic()
+                    if tm is not None:
+                        _push_send(tm.payload)
+                t = threading.Timer(max(0.0, PUSH_MIN_S - (now - last)), _fire)
+                t.daemon = True
+                t.payload = payload
+                _push_pending[key] = t
+                t.start()
+    if send_now:
+        _push_send(payload)
+
+
 # ── the job ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Job:
@@ -340,6 +417,7 @@ class Job:
     def save(self) -> None:
         self.m["updated"] = time.time()
         _atomic_json(self.path, self.m)
+        _notify_saved(self)
 
     # -- state machine ------------------------------------------------------------------------------------------------
     @property

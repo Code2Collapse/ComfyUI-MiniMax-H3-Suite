@@ -114,3 +114,101 @@ export function routeOf(name, since) {
     const base = name == null ? "/mmx/h3/jobs" : `/mmx/h3/jobs/${encodeURIComponent(name)}`;
     return since ? `${base}?since=${encodeURIComponent(since)}` : base;
 }
+
+/* ── slice 3 push (mmx.h3.job) + fallback poll ─────────────────────────────────────────────────────────────────── */
+
+/** Websocket event Job.save sends (mmx_utils/h3_job.py PUSH_EVENT). */
+export const PUSH_EVENT = "mmx.h3.job";
+/** Without a push for this long, a running job falls back to polling (design section 4). */
+export const PUSH_QUIET_MS = 10000;
+export const POLL_FALLBACK_MS = 3000;
+
+/**
+ * Next poll delay when pushes may arrive. sincePushMs = ms since the last push (Infinity = none yet).
+ * Running job: wait until 10 s after the last push, then 3 s fallback polls. Otherwise the old idle rate.
+ */
+export function nextDelay(state, sincePushMs = Infinity) {
+    if (state == null || !isRunning(state)) return POLL_IDLE_MS;
+    const quiet = PUSH_QUIET_MS - (+sincePushMs || 0);
+    return quiet > 0 ? Math.max(500, quiet) : POLL_FALLBACK_MS;
+}
+
+/**
+ * What a push needs: {job: true} when it is the shown job with a new token; {list: true} when the list row is
+ * missing or its state/token differs. Both false = nothing to fetch.
+ */
+export function pushPlan(detail, { selected, jobToken, jobs }) {
+    const d = detail || {};
+    if (!d.name) return { job: false, list: false };
+    const job = d.name === selected && d.token !== jobToken;
+    const row = (Array.isArray(jobs) ? jobs : []).find((j) => j.name === d.name);
+    const list = !row || row.state !== d.state || (d.token != null && row.token !== d.token);
+    return { job, list };
+}
+
+/* ── slice 5: segment detail ──────────────────────────────────────────────────────────────────────────────────── */
+
+/** Short text of a QC summary ({verdict, score, reason(s), metric(s) ...}) or "" . */
+export function qcText(qc) {
+    if (qc == null) return "";
+    if (typeof qc !== "object") return String(qc);
+    const parts = [];
+    if (qc.verdict != null) parts.push(String(qc.verdict));
+    if (Number.isFinite(+qc.score) && qc.score !== null && qc.score !== "") parts.push(`score ${(+qc.score).toFixed(3)}`);
+    if (qc.threshold != null) parts.push(`thr ${qc.threshold}`);
+    const r = qc.reason ?? (Array.isArray(qc.reasons) ? qc.reasons.join("; ") : qc.reasons);
+    if (r) parts.push(String(r));
+    const m = qc.metrics ?? qc.metric;
+    if (m && typeof m === "object") {
+        for (const [k, v] of Object.entries(m).slice(0, 6)) {
+            parts.push(`${k} ${Number.isFinite(+v) && typeof v !== "boolean" ? (+v).toFixed(3) : String(v)}`);
+        }
+    } else if (m != null) parts.push(String(m));
+    return parts.join(" · ");
+}
+
+/**
+ * Everything the segment detail shows, from a job view (GET /mmx/h3/jobs/{name}) and a segment id.
+ * Returns null when the segment is not in plan nor segments.
+ */
+export function segmentDetail(view, id) {
+    const v = view || {};
+    const key = String(id);
+    const s = (v.segments || {})[key];
+    const p = (Array.isArray(v.plan) ? v.plan : []).find((x) => String(x?.id) === key);
+    if (!s && !p) return null;
+    const seg = s || {};
+    const attempts = (Array.isArray(seg.attempts) ? seg.attempts : []).map((a) => ({
+        n: a?.n ?? "?", seed: a?.seed ?? "", verdict: String(a?.verdict ?? "-"), reason: String(a?.reason ?? ""),
+        qc: qcText(a?.qc), started: +a?.started || 0, alternate: !!a?.alternate,
+        changes: a?.changes && typeof a.changes === "object" ? Object.entries(a.changes).map(([k, x]) => `${k}=${x}`)
+            .join(", ") : (a?.changes ? String(a.changes) : ""),
+        outputs: a?.outputs && typeof a.outputs === "object" ? Object.keys(a.outputs) : [],
+    })).reverse();
+    const retries = (Array.isArray(v.retry_history) ? v.retry_history : [])
+        .filter((r) => String(r?.segment) === key)
+        .map((r) => ({ time: +r?.time || 0, reason: String(r?.reason ?? "") })).reverse();
+    const takes = seg.takes && typeof seg.takes === "object"
+        ? Object.entries(seg.takes).map(([name, n]) => ({ name, attempt: n, chosen: seg.take === name })) : [];
+    const range = Array.isArray(p?.accepted) ? p.accepted : (Array.isArray(seg.range) ? seg.range : null);
+    const config = {};
+    for (const [k, x] of Object.entries(p || {})) if (k !== "id" && k !== "accepted") config[k] = x;
+    const committed = v.checkpoint?.last_committed;
+    return {
+        id: p?.id ?? id, status: seg.status || "planned", cls: segClass(seg.status || "planned"),
+        range, take: seg.take ?? null, attempts, retries, takes, config,
+        current: v.current != null && String(v.current) === key,
+        committed: committed != null && String(committed) === key,
+        bank: v.bank ?? null,
+    };
+}
+
+/** Plain "k: v" lines for a small config object (nested values as compact JSON, long ones cut). */
+export function configLines(obj, max = 40) {
+    if (!obj || typeof obj !== "object") return [];
+    return Object.entries(obj).slice(0, max).map(([k, x]) => {
+        let t = typeof x === "object" ? JSON.stringify(x) : String(x);
+        if (t && t.length > 160) t = `${t.slice(0, 157)}...`;
+        return [k, t];
+    });
+}
