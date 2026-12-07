@@ -472,3 +472,11 @@ owner's packs. That code needs no third-party credit. Shared CNP code is carried
   V3 nodes, errors in words instead of asserts, a `report` output added.
 - **Original (GPL-3.0):** H3 Remake Replace, the anchor -> plate window adapter (docs/PLAN_h3_replacement_quality.md).
 - The Remake LoRA weights are not shipped and fall under the MiniMax H3 Community License (Viggle's derivative).
+
+## ComfyUI-KJNodes ("text with empty image" H3 conditioning)
+
+- **Source:** [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) by kijai, `nodes/minimax_nodes.py`
+  (`MiniMaxH3PromptWeight`, mode "text with empty image"), commit a3e7a0e
+- **Licence:** GPL-3.0 (same as this pack)
+- **Ported into this pack (L9.470, experimental):** `mmx_utils/empty_image_cond.py`, used by the opt-in
+  `empty_image_conditioning` input of H3 Text to Image Prepare (default off). The per-token prompt weights were not ported.
