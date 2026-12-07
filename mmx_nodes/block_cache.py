@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import sys
 from pathlib import Path
@@ -136,6 +137,27 @@ def _cleanup_short_circuited_prefetch(model: MiniMaxH3Model):
         return
 
 
+def _final_layer_takes_pdd_args(final_layer) -> bool:
+    """Core 2026-11-10 (ede4e5fe8, MiniMax-H3-image / PDD heads) made FinalLayer.forward
+    (x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids); older cores take the first four only."""
+    try:
+        return "grids" in inspect.signature(final_layer.forward).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _call_final_layer(model, hit, sigma_video, shift_video, shift_audio, transformer_options):
+    """The cache-hit final layer, called exactly as core's MiniMaxH3Model.forward calls it."""
+    final_layer = model.final_layer
+    if not _final_layer_takes_pdd_args(final_layer):
+        return final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment)
+    from comfy.ldm.minimax.model import pdd_grid
+
+    grids = (pdd_grid(final_layer.pdd_steps, shift_video), pdd_grid(final_layer.pdd_steps, shift_audio))
+    return final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment, sigma_video,
+                       transformer_options.get("sample_sigmas"), grids)
+
+
 def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
     try:
         return executor(*args, **kwargs)
@@ -150,7 +172,11 @@ def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
         padded_video = comfy.ldm.common_dit.pad_to_patch_size(video_x, model.patch_size)
         latent_t, latent_h, latent_w = padded_video.shape[2:]
 
-        video_rows, audio_rows = model.final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment)
+        sigma_video = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
+        shift_video = float(transformer_options.get("minimax_h3_sigma_shift_video", model.sigma_shift_video))
+        shift_audio = float(transformer_options.get("minimax_h3_sigma_shift_audio", model.sigma_shift_audio))
+        video_rows, audio_rows = _call_final_layer(model, hit, sigma_video, shift_video, shift_audio,
+                                                   transformer_options)
         video_out = unpatchify_video(
             video_rows,
             latent_t,
@@ -162,9 +188,6 @@ def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
         video_out = video_out[:, :, :orig_t, :orig_h, :orig_w]
         audio_out = unpack_audio(audio_rows)
 
-        sigma_video = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
-        shift_video = float(transformer_options.get("minimax_h3_sigma_shift_video", model.sigma_shift_video))
-        shift_audio = float(transformer_options.get("minimax_h3_sigma_shift_audio", model.sigma_shift_audio))
         audio_velocity = _finalize_audio_velocity(
             audio_out,
             sigma_video,
