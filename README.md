@@ -1440,3 +1440,10 @@ shown. Saved workflows are unchanged.
 When you queue again with unchanged inputs (after a reload or switching tabs), ComfyUI serves the nodes from its cache
 and used to leave their panels empty. Now the panels show their last result again without re-running anything, and the
 status line says "cached - last result". If the run stops before the end, it says so; the next queue brings it back.
+
+## H3 Subject Crop absorbs H3 Subject Crop (Advanced) (2026-12-07)
+
+H3 Subject Crop (Advanced) is now part of H3 Subject Crop. Pick the mode `tracked (advanced)` or `zoomed (advanced)`;
+the controls and defaults are the same as on the old node. A new last input, `mask_threshold` (default 0.1, the value
+Subject Crop always used), is also available. Saved workflows (subgraphs too) and API prompts that use the old node
+are converted automatically when they load, with the same values and the same outputs (bit-identical in tests).
