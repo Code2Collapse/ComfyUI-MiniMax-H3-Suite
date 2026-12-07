@@ -194,8 +194,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 io.Int.Input("judge_samples", default=8, min=1, max=24, optional=True,
                              tooltip="Judge adherence: frames sampled evenly from judge_frames.",
                              extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
-                # L9.470: appended last; default "text" keeps the old output byte for byte.
-                io.Combo.Input("output_format", options=list(JP.FORMATS), default=JP.TEXT,
+                # L9.470: appended last AND optional (same reason as task); default "text" keeps the old output byte for byte.
+                io.Combo.Input("output_format", options=list(JP.FORMATS), default=JP.TEXT, optional=True,
                                tooltip="text = the official text prompt (as before). json (H3 image) = the same "
                                        "prompt as validated JSON (C2C schema c2c.h3_prompt.v1: its own section "
                                        "names, mode, references, negative). No community JSON schema exists; "
