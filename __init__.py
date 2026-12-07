@@ -726,6 +726,15 @@ class MiniMaxH3Extension(ComfyExtension):
             register_routes(getattr(PromptServer, "instance", None))
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("node status route not registered: %s", exc)
+        # L9.99: read-only H3 task dashboard routes GET /mmx/h3/jobs[/{name}] (mmx_utils/h3_dashboard.py). Guarded.
+        try:
+            from server import PromptServer
+
+            from .mmx_utils.h3_dashboard import register_routes as _h3_dash_routes
+
+            _h3_dash_routes(getattr(PromptServer, "instance", None))
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("H3 dashboard routes not registered: %s", exc)
         # D0.48: API prompts that still name a merged-away node id run on its successor (web/mmx_legacy_ids.js does
         # the same to saved workflows on load). Guarded like the route above.
         try:
