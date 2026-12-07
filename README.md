@@ -797,6 +797,12 @@ Wire it after the model loader (after H3 Mask-Aware ControlNet if you use one) a
 `docs/character_replacement.md`. Measure it with `tools/h3_replace_bench.py` before you rely on it. Tested on CPU:
 the bias equals a dense-mask attention to 1e-5, and through core's own H3 attention module to 1e-4.
 
+**Reference guidance (experimental, opt-in, 2026-12-07).** Three optional inputs at the end: `reference_guidance`
+(default 0 = off, nothing installed, saved workflows unchanged), `guidance_start_percent`, `guidance_end_percent`.
+Above 0 the model output becomes v + w * (v with references - v without references); keyframes / the I2V first frame
+stay in both passes. Works at cfg 1 and independently of `enabled`; costs one extra model pass per step inside the
+window. Not A/B-tested on H3 weights: no quality claim. High values may copy the reference's pose or background.
+
 ## H3 Prompt Writer (node, 2026-11-23)
 
 A workflow node that writes a MiniMax H3 prompt in the official format, looking at what you connect. It replaces the
@@ -834,6 +840,14 @@ floating window of the H3 Prompt Writer extension (MIT, ported; see CREDITS.md).
 - Tested here: unit tests on CPU (template for all modes, audit and repair, provider payloads on recorded HTTP, key
   rules, download gate, a tiny random transformers model). Not tested here: real cloud APIs, large local models, prompt
   quality on real H3 renders.
+
+**Judge adherence (2026-12-07).** Optional `task` combo (`write prompt` default = as before; `judge adherence`), with
+inputs `judge_frames` (IMAGE), `judge_prompt` (blank = brief) and `judge_samples` (default 8). A vision model rates
+each clause of the prompt against frames sampled from the clip (present / partial / absent) and suggests a repaired
+prompt. New outputs `judge_json` and `adherence_score` (0..1; -1 = NOT RUN: no frames, unparseable reply, or
+writing). The node never loops; re-queue with the repair yourself. New preset **Qwen4 35B-A3B** is capability-gated:
+it runs only when the installed transformers has `qwen4_moe` (checked at run time, never at import); otherwise the
+node says so. Not tested here on real renders or the Qwen4 weights.
 
 ## MiniMax H3 Prompt Writer v2
 
