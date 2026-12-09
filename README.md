@@ -446,6 +446,17 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-10: panels stay inside their node in Nodes 2.0 (L9.493)
+
+- In Nodes 2.0 the chart and preview panels (Sigma Inspector, HDR Train IC-LoRA, Tone Compensate, Pose Puppeteer,
+  Subject Crop, Drift QC and the other house panels) kept their content height instead of the row height. After a
+  resize, inside a subgraph or after a reload they covered the controls above them and the status strip, and ran up
+  to 76 px past the bottom of the node. The panel now fills its row exactly. The classic canvas is unchanged.
+- **Tone Compensate**: the seam-drift header no longer shows a lone "—" (it looked like a button) before the first
+  run.
+- **H3 Director Output**: the node is tall enough for its note and settings (the text ran 82 px past the bottom
+  edge); longer text scrolls inside the panel.
+
 ### Fixed 2026-12-09: clear messages, Esc, node sizes (L9.493)
 
 - **H3 AI Suggestion**, **H3 Job Commit** and **H3 QC Gate** no longer stop with a raw `JSONDecodeError` / `KeyError`

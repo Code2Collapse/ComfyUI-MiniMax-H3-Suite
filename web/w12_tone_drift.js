@@ -28,6 +28,11 @@ function setHeader(st, kind, text) {
   if (kind === "ok") st.pill.classList.add("c2c-ui-chart__pill--ok");
   else if (kind === "warn") st.pill.classList.add("c2c-ui-chart__pill--danger");
   st.summary.textContent = text || "";
+  // L9.493 r2: before a verdict the pill read a lone "—" and looked like a stray button; it shows only with a verdict,
+  // and the header row only once there is something to say
+  const verdict = kind === "ok" || kind === "warn";
+  st.pill.style.display = verdict ? "" : "none";
+  st.header.style.display = verdict || text ? "" : "none";   // the chart header CSS sets display, so not [hidden]
 }
 
 function applyPayload(st, data) {
@@ -77,8 +82,10 @@ function buildDom(node) {
   });
   chart.setState("empty");
   root.appendChild(chart.el);
+  pill.style.display = "none";
+  header.style.display = "none";
 
-  const st = { root, chart, pill, summary, state: "empty", apiOff: [], zoomOff: null, panelWidget: null };
+  const st = { root, chart, header, pill, summary, state: "empty", apiOff: [], zoomOff: null, panelWidget: null };
   node[ST_KEY] = st;
   st.panelWidget = mountPanel(node, "mmx_tone_drift", root, { minHeight: PANEL_MIN });
   st.panelWidget.onPanelResize = () => chart.redraw();
