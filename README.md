@@ -446,6 +446,18 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-09: clear messages, Esc, node sizes (L9.493)
+
+- **H3 AI Suggestion**, **H3 Job Commit** and **H3 QC Gate** no longer stop with a raw `JSONDecodeError` / `KeyError`
+  when their JSON input is empty, typed by hand or incomplete. The message names the input and says what to connect.
+- **H3 HDR Dataset · Fetch Hugging Face** checks `repo_id` (owner/name) before it starts the job; the message has no
+  traceback.
+- **H3 Face Track Crop** says that the `ultralytics` package is missing and how to install it.
+- **H3 Studio**: Esc closes the Settings dialog, wherever the keyboard focus is (it closed only on Done).
+- **H3 AI Loader**: the node is tall enough for its panel (the panel ran 16 px past the bottom edge).
+- **H3 Guide**: the guide's pictures cannot be dragged onto the canvas any more (that sent the picture's URL to
+  ComfyUI's image upload, which answered HTTP 500).
+
 ### Fixed 2026-11-23: no pixel offset on V2V
 
 Measured with `tools/h3_zero_offset_bench.py` (odd-sized synthetic plates, the real nodes, the VAE replaced by a
