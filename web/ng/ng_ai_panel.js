@@ -483,7 +483,10 @@ export function buildPanel(node, root, header, widget) {
   // Grow when the content needs room, but only shrink when the panel itself changed shape. Shrinking
   // unconditionally would fight the user's drag and snap the node back while they resize it.
   function fit(allowShrink = false) {
-    const width = Math.max(node.size[0], MIN_WIDTH), wanted = panelHeight();
+    // The panel starts below the slot rows (widget.y): the node must be that much taller than the panel, or the
+    // panel ran 16 px past the node's bottom edge once fit() shrank it (L9.493).
+    const top = Number.isFinite(widget.y) && widget.y > 0 ? widget.y : 0;
+    const width = Math.max(node.size[0], MIN_WIDTH), wanted = panelHeight() + top;
     if (width !== node.size[0] || wanted > node.size[1] || (allowShrink && wanted < node.size[1] - 2)) node.setSize([width, Math.max(wanted, allowShrink ? 0 : node.size[1])]);
     node.setDirtyCanvas?.(true, true);
   }

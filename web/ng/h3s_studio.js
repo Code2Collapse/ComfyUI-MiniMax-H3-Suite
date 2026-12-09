@@ -476,7 +476,7 @@ export function openStudio(node, app, api, host = null) {
   }
   function close() {
     closed = true; clearTimeout(timer); clearTimeout(toastTimer); clearInterval(tick); ai.dispose(); progress.dispose();
-    releaseKeys();
+    releaseKeys(); window.removeEventListener("keydown", settingsEscape, true);
     document.removeEventListener("ng-context-changed", outside);
     open.delete(node); root.remove();
     if (!host) document.dispatchEvent(new CustomEvent("ng-context-changed"));
@@ -488,6 +488,15 @@ export function openStudio(node, app, api, host = null) {
     if (event.key !== "Escape" || event.target.closest?.("select") || !full) return;
     event.stopPropagation(); if (host) setFull(false); else close();
   };
+  // Esc closes the open Settings dialog wherever the focus is (on its Done button, in the graph, on the page): the
+  // dialog only closed on Done before (L9.493). Capture phase, so ComfyUI's own key handling never sees this Esc.
+  function settingsEscape(event) {
+    if (event.key !== "Escape" || !S.settingsOpen || event.defaultPrevented) return;
+    if (event.target?.closest?.("select")) return;
+    event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.();
+    actions.toggle("settingsOpen");
+  }
+  window.addEventListener("keydown", settingsEscape, true);
   document.addEventListener("ng-context-changed", outside);
   const releaseKeys = bindTimelineKeys(root, (event) => edits.key(event));
   if (host) keepKeys(root); // in the graph and lifted to full screen alike

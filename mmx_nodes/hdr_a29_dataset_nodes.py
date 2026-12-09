@@ -162,6 +162,11 @@ class MiniMaxH3_HDRFetchHuggingFace(io.ComfyNode):
 
     @classmethod
     def execute(cls, repo_id, repo_type, allow_patterns, cap_gb, output_folder, revision, wait) -> io.NodeOutput:
+        repo_id = str(repo_id or "").strip()
+        if not repo_id or "/" not in repo_id or repo_id.startswith("/") or repo_id.endswith("/"):
+            raise ValueError(f"H3 HDR Dataset · Fetch Hugging Face: repo_id {repo_id!r} is not a Hugging Face repo. "
+                             "Type it as owner/name (for example 'someone/hdr-skies') in the repo_id field and run "
+                             "again.")
         folder = resolve_folder(output_folder)
         job, rep = run_job("fetch", f"Hugging Face {repo_id}", f"fetch:{folder}",
                            lambda job: D.fetch_huggingface(repo_id, folder, allow_patterns, cap_gb,

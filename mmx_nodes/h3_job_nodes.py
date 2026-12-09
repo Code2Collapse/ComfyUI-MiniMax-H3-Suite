@@ -86,6 +86,34 @@ def _json(raw: str, contract: str, who: str) -> dict:
     return d
 
 
+def _segment(raw: str, who: str, keys: tuple) -> dict:
+    """Parse the segment JSON from H3 Job Run; empty / non-JSON / incomplete input fails in words."""
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError(f"{who}: the segment input is empty. Connect the 'segment' output of H3 Job Run to it "
+                         "(it is filled when the job renders a segment) and run again.")
+    try:
+        d = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{who}: the segment input is not JSON ({exc}). Connect the 'segment' output of H3 Job "
+                         "Run to it instead of typed text.") from exc
+    missing = [k for k in keys if not isinstance(d, dict) or k not in d]
+    if missing:
+        raise ValueError(f"{who}: the segment input is missing {', '.join(missing)}. Connect the 'segment' output "
+                         "of H3 Job Run to it and run again.")
+    return d
+
+
+def _opt_json(raw: str, who: str, name: str):
+    if not str(raw or "").strip():
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"{who}: the {name} input is not JSON ({exc}). Connect the matching output or clear "
+                         "the field.") from exc
+
+
 # ── H3 Task Spec ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 class MiniMaxH3_TaskSpec(io.ComfyNode):
@@ -895,8 +923,8 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                 background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
                 reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
                 ) -> io.NodeOutput:
-        seg = json.loads(segment)
-        dr = json.loads(diff_report) if str(diff_report or "").strip() else None
+        seg = _segment(segment, "H3 QC Gate", ("plan",))
+        dr = _opt_json(diff_report, "H3 QC Gate", "diff_report")
         mem = _json(memory, MEMORY, "H3 QC Gate") if str(memory or "").strip() else None
         rep = qc_checks(images, seg, context_images, min_mean=min_mean, freeze_max=freeze_max, seam_max=seam_max,
                         diff_report=dr, diff_max=diff_max, memory=mem, colour_drift_max=colour_drift_max,
@@ -1101,11 +1129,11 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
 
     @classmethod
     def execute(cls, segment, images, qc_report="", decision=DECISIONS[0], latent=None) -> io.NodeOutput:
-        seg = json.loads(segment)
+        seg = _segment(segment, "H3 Job Commit", ("job_path", "job", "segment", "attempt", "plan"))
         j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
         spec = j.m["spec"]
         sid, n, p = int(seg["segment"]), int(seg["attempt"]), seg["plan"]
-        qc = json.loads(qc_report) if str(qc_report or "").strip() else None
+        qc = _opt_json(qc_report, "H3 Job Commit", "qc_report")
         verdict = (qc or {}).get("verdict", "pass")
         approval = spec.get("approval", APPROVAL[0])
         if decision.startswith("auto"):

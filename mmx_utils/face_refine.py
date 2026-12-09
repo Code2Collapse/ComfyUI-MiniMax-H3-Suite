@@ -63,7 +63,14 @@ def load_detector(name: str):
             f"Face detector '{name}' not found. Install a YOLO face/person model under "
             f"models/ultralytics_bbox/ or models/ultralytics/ (e.g. face_yolov8m.pt)."
         )
-    from ultralytics import YOLO
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        raise RuntimeError(
+            "H3 Face Track Crop: the face detector needs the 'ultralytics' Python package, which is not installed in "
+            "this ComfyUI environment. Install it (pip install ultralytics, in ComfyUI's Python) and restart "
+            "ComfyUI, then run again."
+        ) from exc
 
     model = YOLO(path)
     _DETECTOR_CACHE[name] = model

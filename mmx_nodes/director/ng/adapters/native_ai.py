@@ -120,8 +120,33 @@ def native_request(provider, action, request_json):
     return graph.finalize(), result.out(0)
 
 
+_REQ_KEYS = {"build": ("director", "contexts"), "direct": ("director", "contexts"), "storyboard": ("contexts",)}
+
+
+def _request_payload(request_json, action):
+    """The request the Studio sent with this job; empty / non-JSON / incomplete input fails in words."""
+    raw = str(request_json or "").strip()
+    if not raw:
+        raise ValueError("H3 AI Suggestion: request_json is empty. This node is filled by the H3 Studio when it sends "
+                         "an AI job; start the request from the Studio (or connect H3 AI Request) instead of running "
+                         "the node on its own.")
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"H3 AI Suggestion: request_json is not JSON ({exc}). Start the request from the H3 Studio "
+                         "so it fills this field.") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("H3 AI Suggestion: request_json must be a JSON object. Start the request from the H3 Studio.")
+    need = _REQ_KEYS.get(action, () if action in ("write", "analyze") else ("director", "contexts"))
+    missing = [k for k in need if k not in payload]
+    if missing:
+        raise ValueError(f"H3 AI Suggestion: request_json for '{action}' is missing {', '.join(missing)}. Start the "
+                         "request from the H3 Studio so it fills this field.")
+    return payload
+
+
 def parse_result(text, action, request_json):
-    payload = json.loads(request_json)
+    payload = _request_payload(request_json, action)
     # qwen3vl_4b_fp8_scaled sometimes decodes the user's turn again instead of answering; "not readable JSON, maybe
     # Max tokens" sent the user the wrong way.
     if text.lstrip().startswith("user\n"):
