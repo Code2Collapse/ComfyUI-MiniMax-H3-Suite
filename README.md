@@ -1423,6 +1423,11 @@ python run_tests.py
 One test file per `mmx_nodes/` and `mmx_utils/` module. CPU-only; no weights required. CI boots ComfyUI with this
 pack and fails on an import failure, no registered node or a traceback from the pack (`.github/c2c_boot_check.py`).
 
+## Fix 2026-12-10: settings read fresh, video tags that are not UTF-8
+
+- C2C settings: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
+- Video reading: a file whose title or other tags are not UTF-8 loads instead of failing, also with PyAV 19. ProRes colour tags are kept on PyAV 19.
+
 ## Licence
 
 Ported utilities carry upstream licence headers and `# PORTED FROM:` provenance lines.
