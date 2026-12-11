@@ -328,6 +328,7 @@ class MiniMaxH3_Vision(io.ComfyNode):
                 io.Int.Input("max_tokens", default=2048, min=256, max=8192, step=256, optional=True,
                              tooltip="Upper limit on the tokens each vision LLM call may return.", extra_dict={'c2c_section': 'LLM'}),
                 io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, optional=True,
+                             control_after_generate=io.ControlAfterGenerate.fixed,
                              tooltip="Not used by the analysis (discarded in execute); changing it only makes "
                                      "ComfyUI run the node again.", extra_dict={'c2c_hidden': True}),
                 io.Autogrow.Input(
