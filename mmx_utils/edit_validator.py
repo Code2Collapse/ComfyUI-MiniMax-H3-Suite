@@ -144,6 +144,8 @@ def _parse_drift_report(raw: str | None) -> tuple[float | None, float | None]:
                 vals = data.get("drift_px") or data.get("drift_per_frame")
                 if isinstance(vals, list) and vals:
                     peak = float(max(vals))
+                if threshold is None and isinstance(data.get("threshold_px"), (int, float)):
+                    threshold = float(data["threshold_px"])
         except json.JSONDecodeError:
             pass
     return peak, threshold
@@ -226,6 +228,13 @@ def validate_edit_package(
             "fix tracking or tighten the edit mask before sampling."
         )
 
+    # L9.447: a drift_report that could not be judged used to read exactly like a passed check
+    note = ""
+    if str(drift_report or "").strip() and (peak is None or threshold is None):
+        note = ("\nNOTE: the drift check did NOT run - drift_report has "
+                + ("no peak value" if peak is None else f"a peak of {peak:.4f}px but no threshold")
+                + ". Wire H3 Drift QC's 'report' text (it has both), not its drift_per_frame JSON.")
+
     if issues:
-        return ValidationResult(gate=False, report="\n".join(f"• {i}" for i in issues))
-    return ValidationResult(gate=True, report="All pre-flight checks passed.")
+        return ValidationResult(gate=False, report="\n".join(f"• {i}" for i in issues) + note)
+    return ValidationResult(gate=True, report="All pre-flight checks passed." + note)

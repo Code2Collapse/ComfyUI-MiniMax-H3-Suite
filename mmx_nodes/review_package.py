@@ -32,6 +32,8 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.output_wired import output_is_wired  # noqa: E402
+
 from mmx_vendor.c2c_core.video.writer import StreamWriter  # noqa: E402
 
 from .media_window import C2C_VIDEO  # noqa: E402
@@ -114,7 +116,8 @@ def qc_summary(qc) -> dict:
         v = qc.get("passed", qc.get("ok"))
         if v is None:
             v = str(qc.get("verdict", qc.get("status", ""))).lower() in ("pass", "passed", "ok")
-        verdict = "pass" if v else "fail"
+        # a failing check wins over a top-level "passed": the page said PASS above its own failed frames (L9.447)
+        verdict = "pass" if v and all(c["ok"] for c in checks) else "fail"
     else:
         verdict = "pass" if checks and all(c["ok"] for c in checks) else ("fail" if checks else "none")
     failed = sorted({f for c in checks if not c["ok"] for f in c["frames"]})
@@ -169,6 +172,14 @@ document.querySelectorAll('.wipe').forEach(function (w) {{
 }});
 </script></body></html>
 """
+
+
+def _note_frame(note) -> int | None:
+    """The frame position of one annotation, or None when it has none that reads as a number."""
+    try:
+        return int(note.get("frame"))
+    except (TypeError, ValueError):
+        return None
 
 
 class MiniMaxH3_ReviewPackage(io.ComfyNode):
@@ -231,6 +242,8 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                                                     "compared frame; empty when ab_movie is off."),
                 io.String.Output("manifest", tooltip="h3.review_package v1: files with sha256, counts, QC verdict."),
             ],
+            is_output_node=True,      # L9.447: its job is the folder it writes; unwired it never ran
+            hidden=[io.Hidden.prompt, io.Hidden.unique_id],
         )
 
     @classmethod
@@ -238,6 +251,10 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                 qc="", annotations="", job_dir="h3_jobs/review", title="H3 review", contact_every=12, frames="",
                 difference="ssim", timecode=True, include_qc=True, include_annotations=True, ab_movie=True,
                 fps=24.0) -> io.NodeOutput:
+        if ((original is None and original_images is None) or (generated is None and generated_images is None)
+                ) and not output_is_wired(cls):
+            # a leftover node in a saved workflow: it was skipped before it became an output node
+            return io.NodeOutput("", torch.zeros((1, 64, 64, 3)), "", json.dumps({"skipped": "original or generated is not connected"}))
         A = _Source("original", original, original_images)
         B = _Source("generated", generated, generated_images)
         n = min(A.count, B.count)
@@ -277,7 +294,7 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
             th = max(8, round(a.shape[1] * THUMB_W / a.shape[2]))
             cells.append(torch.cat([_fit(r[None], THUMB_W, th)[0] for r in row], dim=1))
             bad = p in qcs["failed_frames"]
-            mine = [x for x in notes if isinstance(x, dict) and int(x.get("frame", -1)) == p] if include_annotations else []
+            mine = [x for x in notes if isinstance(x, dict) and _note_frame(x) == p] if include_annotations else []
             sections.append(
                 f'<section class="frame{" bad" if bad else ""}"><h2>{html.escape(label)}'
                 f'{" - QC failed here" if bad and include_qc else ""}</h2>'

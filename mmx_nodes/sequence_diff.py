@@ -232,6 +232,8 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
             alignment = "frame maps (by source frame number)"
         else:
             n = min(A.count, B.count)
+            if n == 0:
+                raise ValueError(f"{WHO}: {'a' if A.count == 0 else 'b'} has no frames - nothing to compare.")
             if A.count != B.count:
                 notes.append(f"A has {A.count} frames, B {B.count}: compared the first {n}")
             pairs = [(i, i) for i in range(n)]

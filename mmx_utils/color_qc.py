@@ -235,10 +235,11 @@ def _slope(values: list[float]) -> float:
     return sum((i - xm) * (v - ym) for i, v in enumerate(values)) / den
 
 
-def _reference_for(reference: torch.Tensor, i: int, h: int, w: int) -> torch.Tensor:
-    """The reference frame for frame i: the same frame when the reference is a clip of the same length, else its first
-    frame; resized (area) when its size differs."""
-    ref = reference[i] if reference.shape[0] > 1 and reference.shape[0] > i else reference[0]
+def _reference_for(reference: torch.Tensor, i: int, h: int, w: int, frames: int) -> torch.Tensor:
+    """The reference frame for frame i: the same frame when the reference clip covers all ``frames``, else its first
+    frame for every i (a shorter clip used to be paired by index as far as it went, L9.447); resized (area) when its
+    size differs."""
+    ref = reference[i] if reference.shape[0] >= max(2, frames) else reference[0]
     ref = ref[..., :3]
     if ref.shape[0] != h or ref.shape[1] != w:
         ref = F.interpolate(ref.permute(2, 0, 1).unsqueeze(0).float(), size=(h, w), mode="area")[0].permute(1, 2, 0)
@@ -333,7 +334,7 @@ def measure_color_qc(
         band_edges += e
         band_px += px
         if reference is not None:
-            ref = _reference_for(reference.to(frame.device), i, frame.shape[0], frame.shape[1])
+            ref = _reference_for(reference.to(frame.device), i, frame.shape[0], frame.shape[1], b)
             ok_ref = linear_srgb_to_oklab(srgb_to_linear(ref))
             de_frames.append(float((ok - ok_ref).pow(2).sum(-1).sqrt().mean().item()) * 100.0)
             de00 = ciede2000(srgb_to_cielab(frame), srgb_to_cielab(ref.to(frame.dtype))).reshape(-1)
@@ -386,7 +387,7 @@ def measure_color_qc(
             "delta_e_ok_max": _r(de_frames[worst_de], 3),
             "delta_e_ok_max_at_frame": worst_de,
             "delta_e_note": "per-pixel Oklab distance x100 against the reference (the same frame when the reference is "
-                            "a clip of equal length, else its first frame); not CIEDE2000",
+                            "a clip at least as long, else its first frame); not CIEDE2000",
         })
 
     # L9.422 appended keys (A/B Quality Metric Lab): existing keys above keep their values and order

@@ -81,6 +81,8 @@ def _json(raw: str, contract: str, who: str) -> dict:
         d = json.loads(str(raw or ""))
     except ValueError as exc:
         raise ValueError(f"{who}: the input is not JSON ({exc}).") from exc
+    if not isinstance(d, dict):
+        raise ValueError(f"{who}: expected a {contract} contract, got a JSON {type(d).__name__}.")
     if d.get("c2c_contract") != contract:
         raise ValueError(f"{who}: expected a {contract} contract, got {d.get('c2c_contract')!r}.")
     return d
@@ -203,6 +205,9 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
             media_frames = len(media)
             fps_ = Fraction(media.fps)
         start = media_first if int(first) < 0 else int(first)
+        if media is not None and start < media_first:            # L9.447: planned frames the plate does not have
+            raise ValueError(f"H3 Task Spec: 'first' is {start} but the media starts at frame {media_first} - use "
+                             f"{media_first} or more (-1 = the media's first frame).")
         shots = None
         if str(shot_plan or "").strip():
             sp = _json(shot_plan, SHOTS, "H3 Task Spec")
@@ -777,7 +782,7 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
     a0 = int(p["accepted"][0])
     m = None
     if mask is not None:
-        m = mask if mask.ndim == 3 else mask[..., 0]
+        m = mask[None] if mask.ndim == 2 else mask if mask.ndim == 3 else mask[..., 0]
         if m.shape[0] != images.shape[0] or tuple(m.shape[1:3]) != tuple(images.shape[1:3]):
             raise ValueError(f"H3 QC Gate: the mask is {tuple(m.shape)} and the images {tuple(images.shape[:3])} - "
                              f"give the mask of THIS segment's window (Job Controller matte_window).")
@@ -792,7 +797,9 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
             if protect_px > 0:
                 k = 2 * int(protect_px) + 1
                 grown = F.max_pool2d(grown, k, stride=1, padding=int(protect_px))
-            outside = (grown[:, 0] < 0.5)
+            # a pixel the soft mask touches at all was partly regenerated on purpose: only mask 0 (within half an 8-bit
+            # step) must equal the plate. It was < 0.5, so every soft edge failed the check (L9.447)
+            outside = (grown[:, 0] < 0.5 / 255.0)
         else:
             outside = torch.ones(res.shape[:3], dtype=torch.bool)
         diff = (res - ref).abs().amax(-1)
@@ -828,7 +835,7 @@ def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min
         kept, a0 = images[off: off + n], int(p["accepted"][0])
         fm = None
         if face_mask is not None:
-            fm = face_mask if face_mask.ndim == 3 else face_mask[..., 0]
+            fm = face_mask[None] if face_mask.ndim == 2 else face_mask if face_mask.ndim == 3 else face_mask[..., 0]
             if fm.shape[0] == images.shape[0]:
                 fm = fm[off: off + n]
     else:
