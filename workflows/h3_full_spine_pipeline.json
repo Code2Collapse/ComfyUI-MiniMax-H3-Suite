@@ -13,7 +13,7 @@
       ],
       "size": [
         320,
-        226
+        246
       ],
       "flags": {},
       "order": 14,
@@ -252,7 +252,7 @@
       ],
       "size": [
         340,
-        510
+        596
       ],
       "flags": {},
       "order": 17,
@@ -663,7 +663,7 @@
       "type": "MiniMaxH3_StrongestPose",
       "pos": [
         360,
-        440
+        1157
       ],
       "size": [
         320,
@@ -1521,11 +1521,11 @@
       "type": "EmptyMiniMaxH3LatentAV",
       "pos": [
         1080,
-        320
+        452
       ],
       "size": [
         280,
-        120
+        318
       ],
       "flags": {},
       "order": 0,
@@ -1623,11 +1623,11 @@
       "type": "MiniMaxH3ReferenceToVideo",
       "pos": [
         1400,
-        320
+        542
       ],
       "size": [
         300,
-        304
+        592
       ],
       "flags": {},
       "order": 12,
@@ -1884,11 +1884,11 @@
       "type": "MiniMaxH3_MaskedReplace",
       "pos": [
         1400,
-        0
+        100
       ],
       "size": [
         320,
-        220
+        368
       ],
       "flags": {},
       "order": 22,
@@ -2190,11 +2190,11 @@
       "type": "MiniMaxH3_LegalScheduler",
       "pos": [
         1740,
-        480
+        588
       ],
       "size": [
         280,
-        124
+        162
       ],
       "flags": {},
       "order": 13,
@@ -2322,7 +2322,7 @@
       "type": "BasicGuider",
       "pos": [
         1740,
-        500
+        812
       ],
       "size": [
         260,
@@ -3206,7 +3206,7 @@
       "type": "MiniMaxH3_SigmaInspector",
       "pos": [
         1740,
-        660
+        946
       ],
       "size": [
         300,
@@ -3341,7 +3341,7 @@
       "type": "BasicScheduler",
       "pos": [
         1740,
-        340
+        414
       ],
       "size": [
         280,
@@ -3461,8 +3461,8 @@
         0
       ],
       "size": [
-        282.798828125,
-        82
+        283,
+        330
       ],
       "flags": {},
       "order": 2,
@@ -3542,7 +3542,7 @@
       "type": "GetVideoComponents",
       "pos": [
         -420,
-        260
+        384
       ],
       "size": [
         193.530859375,
@@ -3851,7 +3851,7 @@
       "type": "VAELoader",
       "pos": [
         1400,
-        -140
+        1232
       ],
       "size": [
         270,
@@ -3918,7 +3918,7 @@
       "type": "VAELoader",
       "pos": [
         1400,
-        620
+        1372
       ],
       "size": [
         270,
@@ -4118,7 +4118,7 @@
         420
       ],
       "size": [
-        140,
+        204,
         46
       ],
       "flags": {},
@@ -4262,7 +4262,7 @@
       ],
       "size": [
         270,
-        150
+        174
       ],
       "flags": {},
       "order": 30,
@@ -4541,11 +4541,11 @@
       "type": "MiniMaxH3_FrameHandles",
       "pos": [
         3120,
-        300
+        480
       ],
       "size": [
         320,
-        226
+        246
       ],
       "flags": {},
       "order": 29,

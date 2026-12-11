@@ -220,7 +220,7 @@
    "type": "LTXE_HDR8bitCleanup",
    "pos": [
     40,
-    760
+    920
    ],
    "size": [
     330,
@@ -896,7 +896,7 @@
    ],
    "size": [
     140,
-    66
+    286
    ],
    "flags": {},
    "order": 22,
@@ -981,7 +981,7 @@
    "id": 8,
    "type": "LTXE_HDRChunkPlanner",
    "pos": [
-    800,
+    844,
     120
    ],
    "size": [
@@ -1246,12 +1246,12 @@
    "id": 9,
    "type": "PrimitiveInt",
    "pos": [
-    800,
+    844,
     520
    ],
    "size": [
     270,
-    82
+    294
    ],
    "flags": {},
    "order": 1,
@@ -1316,8 +1316,8 @@
    "id": 10,
    "type": "LTXE_HDRTakeSegment",
    "pos": [
-    800,
-    640
+    844,
+    868
    ],
    "size": [
     364.8267578125,
@@ -1502,7 +1502,7 @@
    "id": 11,
    "type": "UNETLoader",
    "pos": [
-    1180,
+    1224,
     120
    ],
    "size": [
@@ -1585,7 +1585,7 @@
    "id": 12,
    "type": "LTXICLoRALoaderModelOnly",
    "pos": [
-    1180,
+    1224,
     280
    ],
    "size": [
@@ -1655,8 +1655,8 @@
    "id": 13,
    "type": "VAELoader",
    "pos": [
-    1180,
-    440
+    1224,
+    506
    ],
    "size": [
     270,
@@ -1719,8 +1719,8 @@
    "id": 14,
    "type": "LTXVVAEForceFloat32",
    "pos": [
-    1180,
-    560
+    1224,
+    646
    ],
    "size": [
     236.80234375,
@@ -1756,8 +1756,8 @@
    "id": 15,
    "type": "VAELoader",
    "pos": [
-    1180,
-    660
+    1224,
+    758
    ],
    "size": [
     270,
@@ -1821,8 +1821,8 @@
    "id": 16,
    "type": "LTXVLoadConditioning",
    "pos": [
-    1180,
-    780
+    1224,
+    898
    ],
    "size": [
     299.3248046875,
@@ -1879,7 +1879,7 @@
    "id": 17,
    "type": "LTXVConditioning",
    "pos": [
-    1560,
+    1604,
     120
    ],
    "size": [
@@ -1991,7 +1991,7 @@
    "id": 18,
    "type": "EmptyLTXVLatentVideo",
    "pos": [
-    1560,
+    1604,
     300
    ],
    "size": [
@@ -2112,7 +2112,7 @@
    "id": 19,
    "type": "LTXAddVideoICLoRAGuide",
    "pos": [
-    1560,
+    1604,
     500
    ],
    "size": [
@@ -2295,8 +2295,8 @@
    "id": 20,
    "type": "LTXVEmptyLatentAudio",
    "pos": [
-    1560,
-    900
+    1604,
+    952
    ],
    "size": [
     270,
@@ -2412,12 +2412,12 @@
    "id": 21,
    "type": "LTXVConcatAVLatent",
    "pos": [
-    1560,
-    1080
+    1604,
+    1342
    ],
    "size": [
-    154.839453125,
-    46
+    155,
+    266
    ],
    "flags": {},
    "order": 34,
@@ -2483,7 +2483,7 @@
    "id": 22,
    "type": "RandomNoise",
    "pos": [
-    1940,
+    1984,
     120
    ],
    "size": [
@@ -2549,8 +2549,8 @@
    "id": 23,
    "type": "CFGGuider",
    "pos": [
-    1940,
-    260
+    1984,
+    468
    ],
    "size": [
     270,
@@ -2658,8 +2658,8 @@
    "id": 24,
    "type": "KSamplerSelect",
    "pos": [
-    1940,
-    420
+    1984,
+    624
    ],
    "size": [
     270,
@@ -2722,8 +2722,8 @@
    "id": 25,
    "type": "ManualSigmas",
    "pos": [
-    1940,
-    520
+    1984,
+    740
    ],
    "size": [
     270,
@@ -2786,8 +2786,8 @@
    "id": 26,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    1940,
-    660
+    1984,
+    864
    ],
    "size": [
     212.3638671875,
@@ -2918,8 +2918,8 @@
    "id": 27,
    "type": "LTXVSeparateAVLatent",
    "pos": [
-    1940,
-    880
+    1984,
+    1032
    ],
    "size": [
     166.8228515625,
@@ -2990,8 +2990,8 @@
    "id": 28,
    "type": "LTXVCropGuides",
    "pos": [
-    1940,
-    1000
+    1984,
+    1140
    ],
    "size": [
     152.7134765625,
@@ -3109,7 +3109,7 @@
    "type": "ResizeImageMaskNode",
    "pos": [
     420,
-    1080
+    1260
    ],
    "size": [
     270,
@@ -3226,8 +3226,8 @@
    "id": 30,
    "type": "LTXE_HDRTakeSegment",
    "pos": [
-    800,
-    900
+    844,
+    1108
    ],
    "size": [
     364.8267578125,
@@ -3403,7 +3403,7 @@
    "id": 31,
    "type": "LTXE_HDRHighlightAnalyzer",
    "pos": [
-    2320,
+    2364,
     1000
    ],
    "size": [
@@ -3661,8 +3661,8 @@
    "id": 32,
    "type": "LTXE_HDRSynthMask",
    "pos": [
-    2320,
-    1300
+    2364,
+    1384
    ],
    "size": [
     347.976171875,
@@ -3931,8 +3931,8 @@
    "id": 33,
    "type": "LTXE_HDRShadowRecovery",
    "pos": [
-    2320,
-    1600
+    2364,
+    1760
    ],
    "size": [
     389.9078125,
@@ -4187,8 +4187,8 @@
    "id": 34,
    "type": "LTXE_HDRPreservationComposite",
    "pos": [
-    2320,
-    1960
+    2364,
+    2124
    ],
    "size": [
     482.425390625,
@@ -4447,7 +4447,7 @@
    "id": 35,
    "type": "LTXE_HDRSeamExposureMatch",
    "pos": [
-    2700,
+    2779,
     1000
    ],
    "size": [
@@ -4710,8 +4710,8 @@
    "id": 36,
    "type": "PrimitiveString",
    "pos": [
-    800,
-    1160
+    844,
+    1348
    ],
    "size": [
     270,
@@ -4776,8 +4776,8 @@
    "id": 37,
    "type": "PrimitiveString",
    "pos": [
-    800,
-    1280
+    844,
+    1472
    ],
    "size": [
     270,
@@ -4842,7 +4842,7 @@
    "id": 38,
    "type": "VAEDecodeTiled",
    "pos": [
-    2320,
+    2364,
     120
    ],
    "size": [
@@ -4994,7 +4994,7 @@
    "id": 39,
    "type": "LTXE_HDRDelivery",
    "pos": [
-    2320,
+    2364,
     340
    ],
    "size": [
@@ -5265,8 +5265,8 @@
    "id": 40,
    "type": "ImageFromBatch",
    "pos": [
-    2700,
-    120
+    2779,
+    222
    ],
    "size": [
     270,
@@ -5365,8 +5365,8 @@
    "id": 41,
    "type": "ImageColorSpace",
    "pos": [
-    2700,
-    300
+    2779,
+    1416
    ],
    "size": [
     282.2486328125,
@@ -5464,12 +5464,12 @@
    "id": 42,
    "type": "CreateVideo",
    "pos": [
-    2700,
-    460
+    2779,
+    1560
    ],
    "size": [
     270,
-    150
+    174
    ],
    "flags": {},
    "order": 47,
@@ -5616,8 +5616,8 @@
    "id": 43,
    "type": "SaveVideo",
    "pos": [
-    2700,
-    660
+    2779,
+    1798
    ],
    "size": [
     270,
@@ -5748,7 +5748,7 @@
    "id": 44,
    "type": "LTXVHDRDecodePostprocess",
    "pos": [
-    3080,
+    3274,
     120
    ],
    "size": [
@@ -5879,12 +5879,12 @@
    "id": 45,
    "type": "CreateVideo",
    "pos": [
-    3080,
+    3274,
     480
    ],
    "size": [
     270,
-    150
+    174
    ],
    "flags": {},
    "order": 48,
@@ -6031,8 +6031,8 @@
    "id": 46,
    "type": "TrimAudioDuration",
    "pos": [
-    2700,
-    880
+    2779,
+    1978
    ],
    "size": [
     270,
@@ -6131,8 +6131,8 @@
    "id": 47,
    "type": "SaveVideo",
    "pos": [
-    3080,
-    680
+    3274,
+    718
    ],
    "size": [
     270,
@@ -6290,7 +6290,7 @@
    "id": 49,
    "type": "MarkdownNote",
    "pos": [
-    800,
+    844,
     -560
    ],
    "size": [
@@ -6317,11 +6317,11 @@
    "id": 50,
    "type": "SaveVideoC2C",
    "pos": [
-    2724.63828125,
+    2804,
     340
    ],
    "size": [
-    420,
+    446,
     614
    ],
    "flags": {},
@@ -7230,12 +7230,12 @@
    "id": 51,
    "type": "MarkdownNote",
    "pos": [
-    2724.63828125,
+    2804,
     80
    ],
    "size": [
-    140,
-    60
+    210,
+    88
    ],
    "flags": {},
    "order": 13,
@@ -7966,10 +7966,10 @@
    "id": 1,
    "title": "1 Source (SDR video) + 8-bit cleanup",
    "bounding": [
-    20,
-    60,
-    370,
-    938
+    24,
+    40,
+    362,
+    1162
    ],
    "color": "#3f789e",
    "flags": {}
@@ -7978,10 +7978,10 @@
    "id": 2,
    "title": "2 Audit, colour, plan (LTX-Enhanced)",
    "bounding": [
-    400,
-    60,
-    787.3218750000001,
-    1298
+    404,
+    40,
+    823,
+    1750
    ],
    "color": "#8A8",
    "flags": {}
@@ -7990,10 +7990,10 @@
    "id": 3,
    "title": "3 Models (official LTX-2.5 SDR-to-HDR)",
    "bounding": [
-    1160,
-    60,
-    365.0142578125001,
-    822
+    1208,
+    40,
+    357,
+    1034
    ],
    "color": "#a1309b",
    "flags": {}
@@ -8002,10 +8002,10 @@
    "id": 4,
    "title": "4 IC-LoRA guide and latents",
    "bounding": [
-    1540,
-    60,
-    351.0621093750001,
-    1086
+    1588,
+    40,
+    343,
+    1604
    ],
    "color": "#b58b2a",
    "flags": {}
@@ -8014,10 +8014,10 @@
    "id": 5,
    "title": "5 Sample (8 steps, distilled)",
    "bounding": [
-    1920,
-    60,
-    310,
-    1026
+    1968,
+    40,
+    302,
+    1190
    ],
    "color": "#b06634",
    "flags": {}
@@ -8026,10 +8026,10 @@
    "id": 6,
    "title": "6 Decode, EXR (LTX-E)",
    "bounding": [
-    2300,
-    60,
-    364.6382812500001,
-    562
+    2348,
+    40,
+    357,
+    678
    ],
    "color": "#88A",
    "flags": {}
@@ -8038,10 +8038,10 @@
    "id": 7,
    "title": "6b Source preservation (LTX-E)",
    "bounding": [
-    2300,
-    940,
-    522.4253906250001,
-    1250
+    2348,
+    920,
+    514,
+    1494
    ],
    "color": "#3a7a6a",
    "flags": {}
@@ -8050,10 +8050,10 @@
    "id": 8,
    "title": "7 HLG clip + preview (per window)",
    "bounding": [
-    2680,
-    60,
-    765.7886718750001,
-    922
+    2763,
+    0,
+    873,
+    2076
    ],
    "color": "#444",
    "flags": {}
@@ -8062,10 +8062,10 @@
    "id": 9,
    "title": "7b Seam exposure match (LTX-E)",
    "bounding": [
-    2680,
-    940,
-    458.8785156250001,
-    350
+    2763,
+    920,
+    451,
+    458
    ],
    "color": "#5a6a8a",
    "flags": {}

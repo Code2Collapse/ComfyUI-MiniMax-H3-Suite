@@ -71,7 +71,7 @@
       ],
       "size": [
         520,
-        260
+        316
       ],
       "flags": {},
       "order": 2,
@@ -243,7 +243,7 @@
       ],
       "size": [
         360,
-        108
+        270
       ],
       "flags": {},
       "order": 6,
@@ -274,7 +274,7 @@
       "type": "VAELoader",
       "pos": [
         1800,
-        510
+        556
       ],
       "size": [
         360,
@@ -308,7 +308,7 @@
       "type": "LoadVideo",
       "pos": [
         1000,
-        906
+        1014
       ],
       "size": [
         400,
@@ -342,7 +342,7 @@
       "type": "GetVideoComponents",
       "pos": [
         1440,
-        906
+        1014
       ],
       "size": [
         360,
@@ -403,11 +403,11 @@
       "type": "MiniMaxH3_OpenRegenPrepareDraft",
       "pos": [
         1840,
-        906
+        1014
       ],
       "size": [
         360,
-        216
+        256
       ],
       "flags": {},
       "order": 10,
@@ -478,7 +478,7 @@
       "type": "VAEEncode",
       "pos": [
         2240,
-        906
+        1014
       ],
       "size": [
         360,
@@ -519,7 +519,7 @@
       "type": "PrimitiveStringMultiline",
       "pos": [
         1000,
-        1366
+        1474
       ],
       "size": [
         520,
@@ -551,7 +551,7 @@
       "type": "CLIPTextEncode",
       "pos": [
         2620,
-        1366
+        1474
       ],
       "size": [
         360,
@@ -601,7 +601,7 @@
       ],
       "size": [
         460,
-        230
+        236
       ],
       "flags": {},
       "order": 16,
@@ -660,7 +660,7 @@
       ],
       "size": [
         420,
-        160
+        164
       ],
       "flags": {},
       "order": 17,
@@ -719,7 +719,7 @@
       ],
       "size": [
         360,
-        132
+        172
       ],
       "flags": {},
       "order": 18,
@@ -822,7 +822,7 @@
       "type": "BasicGuider",
       "pos": [
         3980,
-        410
+        582
       ],
       "size": [
         360,
@@ -862,7 +862,7 @@
       "id": 23,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        4380,
+        4524,
         410
       ],
       "size": [
@@ -924,10 +924,10 @@
       "type": "MiniMaxH3_OpenRegenSaveLatent",
       "pos": [
         3180,
-        814
+        1008
       ],
       "size": [
-        360,
+        417,
         172
       ],
       "flags": {},
@@ -977,8 +977,8 @@
       "id": 25,
       "type": "MiniMaxH3_OpenRegenFastVAEDecode",
       "pos": [
-        3580,
-        814
+        3621,
+        1008
       ],
       "size": [
         360,
@@ -1026,8 +1026,8 @@
       "id": 26,
       "type": "MiniMaxH3_OpenRegenFinish",
       "pos": [
-        3980,
-        814
+        4021,
+        1008
       ],
       "size": [
         360,
@@ -1085,8 +1085,8 @@
       "id": 27,
       "type": "CreateVideo",
       "pos": [
-        4380,
-        814
+        4421,
+        1008
       ],
       "size": [
         360,
@@ -1131,8 +1131,8 @@
       "id": 28,
       "type": "SaveVideo",
       "pos": [
-        4780,
-        814
+        4821,
+        1008
       ],
       "size": [
         640,
@@ -1440,7 +1440,7 @@
         960,
         0,
         2060,
-        736
+        890
       ],
       "color": "#3b4a6b",
       "font_size": 24,
@@ -1451,7 +1451,7 @@
       "title": "02 · DRAFT + PROMPT",
       "bounding": [
         960,
-        806,
+        914,
         2060,
         1250
       ],
@@ -1466,7 +1466,7 @@
         3140,
         0,
         2320,
-        644
+        884
       ],
       "color": "#2f5b52",
       "font_size": 24,
@@ -1477,8 +1477,8 @@
       "title": "04 · OUTPUT",
       "bounding": [
         3140,
-        714,
-        2320,
+        908,
+        2337,
         690
       ],
       "color": "#7a3b3b",

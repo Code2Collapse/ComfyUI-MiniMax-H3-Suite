@@ -13,7 +13,7 @@
    ],
    "size": [
     320,
-    112
+    330
    ],
    "flags": {},
    "order": 0,
@@ -62,11 +62,11 @@
    "type": "GetVideoComponents",
    "pos": [
     0,
-    260
+    384
    ],
    "size": [
     320,
-    86
+    106
    ],
    "flags": {},
    "order": 1,
@@ -127,11 +127,11 @@
    "type": "MiniMaxH3_OpenRegenICPrepareDraft",
    "pos": [
     0,
-    420
+    784
    ],
    "size": [
-    320,
-    294
+    422,
+    304
    ],
    "flags": {},
    "order": 2,
@@ -268,7 +268,7 @@
    "id": 4,
    "type": "VAELoader",
    "pos": [
-    380,
+    784,
     0
    ],
    "size": [
@@ -313,8 +313,8 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    380,
-    140
+    784,
+    372
    ],
    "size": [
     320,
@@ -357,8 +357,8 @@
    "id": 6,
    "type": "CLIPLoader",
    "pos": [
-    380,
-    280
+    784,
+    512
    ],
    "size": [
     320,
@@ -420,12 +420,12 @@
    "id": 7,
    "type": "VAEEncode",
    "pos": [
-    380,
-    440
+    784,
+    704
    ],
    "size": [
     320,
-    112
+    266
    ],
    "flags": {},
    "order": 6,
@@ -463,12 +463,12 @@
    "id": 8,
    "type": "MiniMaxH3_LatentUpscaleModel",
    "pos": [
-    380,
-    560
+    784,
+    1044
    ],
    "size": [
     360,
-    420
+    446
    ],
    "flags": {},
    "order": 7,
@@ -685,12 +685,12 @@
    "id": 9,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    760,
+    1164,
     0
    ],
    "size": [
     320,
-    86
+    296
    ],
    "flags": {},
    "order": 8,
@@ -728,12 +728,12 @@
    "id": 10,
    "type": "MiniMaxH3_OpenRegenICPrompt",
    "pos": [
-    760,
-    220
+    1164,
+    386
    ],
    "size": [
-    320,
-    86
+    324,
+    110
    ],
    "flags": {},
    "order": 9,
@@ -770,12 +770,12 @@
    "id": 11,
    "type": "MiniMaxH3ReferenceToVideo",
    "pos": [
-    760,
-    340
+    1164,
+    550
    ],
    "size": [
     320,
-    294
+    424
    ],
    "flags": {},
    "order": 10,
@@ -887,11 +887,11 @@
    "id": 12,
    "type": "MiniMaxH3_OpenRegenICComposeLatent",
    "pos": [
-    760,
-    700
+    1164,
+    1028
    ],
    "size": [
-    320,
+    381,
     216
    ],
    "flags": {},
@@ -975,7 +975,7 @@
    "id": 13,
    "type": "UNETLoader",
    "pos": [
-    1140,
+    1569,
     0
    ],
    "size": [
@@ -1027,8 +1027,8 @@
    "id": 14,
    "type": "MiniMaxH3_OpenRegenICLoRAChain",
    "pos": [
-    1140,
-    140
+    1569,
+    166
    ],
    "size": [
     380,
@@ -1142,8 +1142,8 @@
    "id": 15,
    "type": "MiniMaxH3SigmaShift",
    "pos": [
-    1140,
-    460
+    1569,
+    720
    ],
    "size": [
     320,
@@ -1200,12 +1200,12 @@
    "id": 16,
    "type": "MiniMaxH3_OpenRegenICSigmas",
    "pos": [
-    1140,
-    620
+    1569,
+    912
    ],
    "size": [
     320,
-    112
+    124
    ],
    "flags": {},
    "order": 15,
@@ -1258,7 +1258,7 @@
    "id": 17,
    "type": "RandomNoise",
    "pos": [
-    1520,
+    1949,
     0
    ],
    "size": [
@@ -1301,7 +1301,7 @@
    "id": 18,
    "type": "KSamplerSelect",
    "pos": [
-    1520,
+    1949,
     140
    ],
    "size": [
@@ -1343,7 +1343,7 @@
    "id": 19,
    "type": "BasicGuider",
    "pos": [
-    1520,
+    1949,
     260
    ],
    "size": [
@@ -1386,8 +1386,8 @@
    "id": 20,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    1520,
-    380
+    1949,
+    600
    ],
    "size": [
     320,
@@ -1453,7 +1453,7 @@
    "id": 21,
    "type": "VAEDecode",
    "pos": [
-    1900,
+    2329,
     0
    ],
    "size": [
@@ -1496,12 +1496,12 @@
    "id": 22,
    "type": "CreateVideo",
    "pos": [
-    1900,
-    140
+    2329,
+    340
    ],
    "size": [
     320,
-    112
+    174
    ],
    "flags": {},
    "order": 21,
@@ -1542,12 +1542,12 @@
    "id": 23,
    "type": "SaveVideo",
    "pos": [
-    1900,
-    360
+    2329,
+    816
    ],
    "size": [
     320,
-    86
+    106
    ],
    "flags": {},
    "order": 22,
@@ -1582,7 +1582,7 @@
    "type": "MarkdownNote",
    "pos": [
     0,
-    1060
+    1164
    ],
    "size": [
     760,

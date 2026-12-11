@@ -13,7 +13,7 @@
    ],
    "size": [
     320,
-    112
+    330
    ],
    "flags": {},
    "order": 0,
@@ -62,11 +62,11 @@
    "type": "GetVideoComponents",
    "pos": [
     0,
-    260
+    384
    ],
    "size": [
     320,
-    86
+    106
    ],
    "flags": {},
    "order": 1,
@@ -125,11 +125,11 @@
    "type": "MiniMaxH3_OpenRegenPrepareDraft",
    "pos": [
     0,
-    420
+    1234
    ],
    "size": [
     320,
-    164
+    256
    ],
    "flags": {},
    "order": 2,
@@ -224,7 +224,7 @@
    "id": 4,
    "type": "UNETLoader",
    "pos": [
-    380,
+    724,
     0
    ],
    "size": [
@@ -276,8 +276,8 @@
    "id": 5,
    "type": "LoraLoaderModelOnly",
    "pos": [
-    380,
-    140
+    724,
+    372
    ],
    "size": [
     320,
@@ -336,8 +336,8 @@
    "id": 6,
    "type": "CLIPLoader",
    "pos": [
-    380,
-    300
+    724,
+    772
    ],
    "size": [
     320,
@@ -399,12 +399,12 @@
    "id": 7,
    "type": "VAELoader",
    "pos": [
-    380,
-    460
+    724,
+    964
    ],
    "size": [
     320,
-    86
+    270
    ],
    "flags": {},
    "order": 6,
@@ -443,12 +443,12 @@
    "id": 8,
    "type": "MiniMaxH3_HDRPrompt",
    "pos": [
-    380,
-    580
+    724,
+    1336
    ],
    "size": [
     320,
-    164
+    468
    ],
    "flags": {},
    "order": 7,
@@ -515,12 +515,12 @@
    "id": 9,
    "type": "MiniMaxH3ReferenceToVideo",
    "pos": [
-    760,
+    1104,
     0
    ],
    "size": [
     320,
-    294
+    424
    ],
    "flags": {},
    "order": 8,
@@ -632,8 +632,8 @@
    "id": 10,
    "type": "BasicScheduler",
    "pos": [
-    760,
-    420
+    1104,
+    580
    ],
    "size": [
     320,
@@ -700,8 +700,8 @@
    "id": 11,
    "type": "RandomNoise",
    "pos": [
-    760,
-    580
+    1104,
+    798
    ],
    "size": [
     320,
@@ -743,8 +743,8 @@
    "id": 12,
    "type": "KSamplerSelect",
    "pos": [
-    760,
-    700
+    1104,
+    938
    ],
    "size": [
     320,
@@ -785,7 +785,7 @@
    "id": 13,
    "type": "BasicGuider",
    "pos": [
-    1140,
+    1484,
     0
    ],
    "size": [
@@ -828,8 +828,8 @@
    "id": 14,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    1140,
-    140
+    1484,
+    166
    ],
    "size": [
     320,
@@ -895,8 +895,8 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1140,
-    360
+    1484,
+    566
    ],
    "size": [
     320,
@@ -938,7 +938,7 @@
    "id": 16,
    "type": "MiniMaxH3_HDRLogDecode",
    "pos": [
-    1520,
+    1864,
     0
    ],
    "size": [
@@ -986,8 +986,8 @@
    "id": 17,
    "type": "MiniMaxH3_HDRBiasCorrect",
    "pos": [
-    1520,
-    140
+    1864,
+    166
    ],
    "size": [
     340,
@@ -1050,8 +1050,8 @@
    "id": 18,
    "type": "ImageFromBatch",
    "pos": [
-    1520,
-    500
+    1864,
+    540
    ],
    "size": [
     320,
@@ -1110,7 +1110,7 @@
    "id": 19,
    "type": "MiniMaxH3_HDRSaveEXRSequence",
    "pos": [
-    1900,
+    2244,
     0
    ],
    "size": [
@@ -1186,8 +1186,8 @@
    "id": 20,
    "type": "MiniMaxH3_HDRTonemapPreview",
    "pos": [
-    1900,
-    220
+    2244,
+    462
    ],
    "size": [
     360,

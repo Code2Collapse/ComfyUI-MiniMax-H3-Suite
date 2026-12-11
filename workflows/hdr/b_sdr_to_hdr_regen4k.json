@@ -13,7 +13,7 @@
    ],
    "size": [
     320,
-    112
+    330
    ],
    "flags": {},
    "order": 0,
@@ -62,11 +62,11 @@
    "type": "GetVideoComponents",
    "pos": [
     0,
-    260
+    384
    ],
    "size": [
     320,
-    86
+    106
    ],
    "flags": {},
    "order": 1,
@@ -125,11 +125,11 @@
    "type": "MiniMaxH3_OpenRegenPrepareDraft",
    "pos": [
     0,
-    420
+    1034
    ],
    "size": [
     320,
-    164
+    256
    ],
    "flags": {},
    "order": 2,
@@ -227,7 +227,7 @@
    "id": 4,
    "type": "UNETLoader",
    "pos": [
-    380,
+    724,
     0
    ],
    "size": [
@@ -279,8 +279,8 @@
    "id": 5,
    "type": "LoraLoaderModelOnly",
    "pos": [
-    380,
-    140
+    724,
+    372
    ],
    "size": [
     320,
@@ -339,8 +339,8 @@
    "id": 6,
    "type": "CLIPLoader",
    "pos": [
-    380,
-    300
+    724,
+    772
    ],
    "size": [
     320,
@@ -403,12 +403,12 @@
    "id": 7,
    "type": "VAELoader",
    "pos": [
-    380,
-    460
+    724,
+    964
    ],
    "size": [
     320,
-    86
+    270
    ],
    "flags": {},
    "order": 6,
@@ -449,12 +449,12 @@
    "id": 8,
    "type": "MiniMaxH3_HDRPrompt",
    "pos": [
-    380,
-    580
+    724,
+    1336
    ],
    "size": [
     320,
-    164
+    468
    ],
    "flags": {},
    "order": 7,
@@ -521,12 +521,12 @@
    "id": 9,
    "type": "MiniMaxH3ReferenceToVideo",
    "pos": [
-    760,
+    1104,
     0
    ],
    "size": [
     320,
-    294
+    424
    ],
    "flags": {},
    "order": 8,
@@ -638,8 +638,8 @@
    "id": 10,
    "type": "BasicScheduler",
    "pos": [
-    760,
-    420
+    1104,
+    580
    ],
    "size": [
     320,
@@ -706,8 +706,8 @@
    "id": 11,
    "type": "RandomNoise",
    "pos": [
-    760,
-    580
+    1104,
+    798
    ],
    "size": [
     320,
@@ -749,8 +749,8 @@
    "id": 12,
    "type": "KSamplerSelect",
    "pos": [
-    760,
-    700
+    1104,
+    938
    ],
    "size": [
     320,
@@ -791,7 +791,7 @@
    "id": 13,
    "type": "BasicGuider",
    "pos": [
-    1140,
+    1484,
     0
    ],
    "size": [
@@ -834,8 +834,8 @@
    "id": 14,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    1140,
-    140
+    1484,
+    166
    ],
    "size": [
     320,
@@ -901,8 +901,8 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1140,
-    360
+    1484,
+    566
    ],
    "size": [
     320,
@@ -944,7 +944,7 @@
    "id": 16,
    "type": "MiniMaxH3_HDRLogDecode",
    "pos": [
-    1520,
+    1864,
     0
    ],
    "size": [
@@ -992,8 +992,8 @@
    "id": 17,
    "type": "MiniMaxH3_HDRBiasCorrect",
    "pos": [
-    1520,
-    140
+    1864,
+    166
    ],
    "size": [
     340,
@@ -1056,8 +1056,8 @@
    "id": 18,
    "type": "ImageFromBatch",
    "pos": [
-    1520,
-    500
+    1864,
+    540
    ],
    "size": [
     320,
@@ -1117,7 +1117,7 @@
    "id": 19,
    "type": "MiniMaxH3_HDRSaveEXRSequence",
    "pos": [
-    1900,
+    2244,
     0
    ],
    "size": [
@@ -1193,8 +1193,8 @@
    "id": 20,
    "type": "MiniMaxH3_HDRTonemapPreview",
    "pos": [
-    1900,
-    220
+    2244,
+    462
    ],
    "size": [
     360,
@@ -1250,11 +1250,11 @@
    "type": "UNETLoader",
    "pos": [
     0,
-    1000
+    1356
    ],
    "size": [
     320,
-    112
+    294
    ],
    "flags": {},
    "order": 20,
@@ -1303,11 +1303,11 @@
    "type": "MiniMaxH3_OpenRegenLoRA",
    "pos": [
     0,
-    1140
+    1728
    ],
    "size": [
-    360,
-    240
+    413,
+    316
    ],
    "flags": {},
    "order": 21,
@@ -1411,11 +1411,11 @@
    "type": "BlockSparseAttention",
    "pos": [
     0,
-    1420
+    2366
    ],
    "size": [
     320,
-    86
+    250
    ],
    "flags": {},
    "order": 22,
@@ -1456,8 +1456,8 @@
    "id": 24,
    "type": "VAELoader",
    "pos": [
-    380,
-    1000
+    724,
+    1942
    ],
    "size": [
     320,
@@ -1499,12 +1499,12 @@
    "id": 25,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    380,
-    1140
+    724,
+    2082
    ],
    "size": [
     320,
-    86
+    88
    ],
    "flags": {},
    "order": 24,
@@ -1542,8 +1542,8 @@
    "id": 26,
    "type": "CLIPTextEncode",
    "pos": [
-    380,
-    1360
+    724,
+    2236
    ],
    "size": [
     320,
@@ -1590,8 +1590,8 @@
    "id": 27,
    "type": "VAEEncode",
    "pos": [
-    760,
-    1000
+    1104,
+    1078
    ],
    "size": [
     320,
@@ -1633,12 +1633,12 @@
    "id": 28,
    "type": "MiniMaxH3_OpenRegenUpscale",
    "pos": [
-    760,
-    1140
+    1104,
+    1244
    ],
    "size": [
     320,
-    216
+    236
    ],
    "flags": {},
    "order": 27,
@@ -1739,8 +1739,8 @@
    "id": 29,
    "type": "MiniMaxH3_OpenRegenRefineLatent",
    "pos": [
-    760,
-    1380
+    1104,
+    1534
    ],
    "size": [
     320,
@@ -1814,12 +1814,12 @@
    "id": 30,
    "type": "MiniMaxH3_OpenRegenSigmas",
    "pos": [
-    1140,
+    1484,
     1000
    ],
    "size": [
     320,
-    112
+    172
    ],
    "flags": {},
    "order": 29,
@@ -1874,8 +1874,8 @@
    "id": 31,
    "type": "RandomNoise",
    "pos": [
-    1140,
-    1140
+    1484,
+    1250
    ],
    "size": [
     320,
@@ -1917,8 +1917,8 @@
    "id": 32,
    "type": "KSamplerSelect",
    "pos": [
-    1140,
-    1260
+    1484,
+    1720
    ],
    "size": [
     320,
@@ -1959,7 +1959,7 @@
    "id": 33,
    "type": "BasicGuider",
    "pos": [
-    1140,
+    1484,
     1380
    ],
    "size": [
@@ -2002,7 +2002,7 @@
    "id": 34,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    1520,
+    1864,
     1000
    ],
    "size": [
@@ -2069,11 +2069,11 @@
    "id": 35,
    "type": "MiniMaxH3_OpenRegenSaveLatent",
    "pos": [
-    1520,
+    1864,
     1240
    ],
    "size": [
-    320,
+    340,
     164
    ],
    "flags": {},
@@ -2134,11 +2134,11 @@
    "id": 36,
    "type": "MiniMaxH3_OpenRegenFastVAEDecode",
    "pos": [
-    1520,
-    1420
+    1864,
+    1458
    ],
    "size": [
-    320,
+    321,
     164
    ],
    "flags": {},
@@ -2205,7 +2205,7 @@
    "id": 37,
    "type": "MiniMaxH3_OpenRegenFinish",
    "pos": [
-    1900,
+    2244,
     1600
    ],
    "size": [
@@ -2276,7 +2276,7 @@
    "id": 38,
    "type": "MiniMaxH3_HDRGainMapJoin",
    "pos": [
-    2300,
+    2644,
     1000
    ],
    "size": [
@@ -2357,7 +2357,7 @@
    "id": 39,
    "type": "MiniMaxH3_HDRSaveEXRSequence",
    "pos": [
-    2700,
+    3044,
     1000
    ],
    "size": [
@@ -2433,7 +2433,7 @@
    "id": 40,
    "type": "MiniMaxH3_HDRTonemapPreview",
    "pos": [
-    2700,
+    3044,
     1220
    ],
    "size": [

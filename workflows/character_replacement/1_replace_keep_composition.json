@@ -12,8 +12,8 @@
     -40
    ],
    "size": [
-    140,
-    60
+    210,
+    88
    ],
    "flags": {},
    "order": 0,
@@ -38,8 +38,8 @@
     420
    ],
    "size": [
-    282.798828125,
-    223.13219451904297
+    283,
+    330
    ],
    "flags": {},
    "order": 1,
@@ -92,7 +92,7 @@
    "type": "GetVideoComponents",
    "pos": [
     -560,
-    760
+    804
    ],
    "size": [
     193.530859375,
@@ -160,8 +160,8 @@
     420
    ],
    "size": [
-    282.798828125,
-    223.13219451904297
+    283,
+    330
    ],
    "flags": {},
    "order": 3,
@@ -213,8 +213,8 @@
    "id": 5,
    "type": "GetVideoComponents",
    "pos": [
-    -237.201171875,
-    760
+    -237,
+    804
    ],
    "size": [
     193.530859375,
@@ -618,7 +618,7 @@
    ],
    "size": [
     400,
-    354
+    362
    ],
    "flags": {},
    "order": 9,
@@ -974,8 +974,8 @@
     420
    ],
    "size": [
-    400,
-    460
+    452,
+    500
    ],
    "flags": {},
    "order": 14,
@@ -1173,7 +1173,7 @@
    "id": 16,
    "type": "MiniMaxH3_MaskToLatentSpace",
    "pos": [
-    1708.396484375,
+    1744,
     420
    ],
    "size": [
@@ -1307,7 +1307,7 @@
    "id": 17,
    "type": "MiniMaxH3_MaskedReplace",
    "pos": [
-    1708.396484375,
+    1744,
     760
    ],
    "size": [
@@ -1385,7 +1385,7 @@
    "id": 18,
    "type": "UNETLoader",
    "pos": [
-    2024.017578125,
+    2060,
     -40
    ],
    "size": [
@@ -1441,7 +1441,7 @@
    "id": 19,
    "type": "MiniMaxH3_ProtectedLayerGuard",
    "pos": [
-    2334.017578125,
+    2370,
     520
    ],
    "size": [
@@ -1487,7 +1487,7 @@
    "id": 20,
    "type": "MiniMaxH3_AcceleratorConflict",
    "pos": [
-    2334.017578125,
+    2370,
     680
    ],
    "size": [
@@ -1533,7 +1533,7 @@
    "id": 21,
    "type": "MiniMaxH3_SigmaShiftLocked",
    "pos": [
-    2334.017578125,
+    2370,
     840
    ],
    "size": [
@@ -1627,7 +1627,7 @@
    "id": 22,
    "type": "BasicScheduler",
    "pos": [
-    2700,
+    2736,
     -40
    ],
    "size": [
@@ -1700,12 +1700,12 @@
    "id": 23,
    "type": "MiniMaxH3_LegalScheduler",
    "pos": [
-    2700,
+    2736,
     160
    ],
    "size": [
     270,
-    124
+    162
    ],
    "flags": {},
    "order": 22,
@@ -1777,7 +1777,7 @@
    "id": 24,
    "type": "RandomNoise",
    "pos": [
-    2700,
+    2736,
     360
    ],
    "size": [
@@ -1824,7 +1824,7 @@
    "id": 25,
    "type": "KSamplerSelect",
    "pos": [
-    2700,
+    2736,
     520
    ],
    "size": [
@@ -1869,7 +1869,7 @@
    "id": 26,
    "type": "BasicGuider",
    "pos": [
-    2700,
+    2736,
     660
    ],
    "size": [
@@ -1911,7 +1911,7 @@
    "id": 27,
    "type": "SamplerCustomAdvanced",
    "pos": [
-    3100,
+    3136,
     160
    ],
    "size": [
@@ -1978,7 +1978,7 @@
    "id": 28,
    "type": "VAEDecode",
    "pos": [
-    3100,
+    3136,
     520
    ],
    "size": [
@@ -2020,7 +2020,7 @@
    "id": 29,
    "type": "VAEDecodeAudio",
    "pos": [
-    3100,
+    3136,
     640
    ],
    "size": [
@@ -2062,12 +2062,12 @@
    "id": 30,
    "type": "MiniMaxH3_SubjectUncrop",
    "pos": [
-    3420,
+    3456,
     160
    ],
    "size": [
     270,
-    140
+    188
    ],
    "flags": {},
    "order": 29,
@@ -2135,12 +2135,12 @@
    "id": 31,
    "type": "CreateVideo",
    "pos": [
-    3420,
+    3456,
     460
    ],
    "size": [
     270,
-    150
+    174
    ],
    "flags": {},
    "order": 30,
@@ -2229,7 +2229,7 @@
    "id": 32,
    "type": "SaveVideo",
    "pos": [
-    3730,
+    3766,
     160
    ],
    "size": [
