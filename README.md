@@ -1563,3 +1563,7 @@ are converted automatically when they load, with the same values and the same ou
   `empty_image_start_percent` / `empty_image_end_percent` (0.0 / 0.25) adds black-image tokens to the conditioning
   for that part of sampling, then text only. Ported from kijai's KJNodes (GPL-3.0, credited in CREDITS.md).
   Off = identical conditioning to before. No quality claim yet: a GPU A/B has not been run.
+
+## Shared C2C interface files synced (2026-12-12)
+
+- Nodes 2.0: C2C panels fill their row, a new node keeps the height it is shown with, and the ? help button sits in the node header instead of over the first control (shared files match ComfyUI-CustomNodePacks, L9.516). Saved workflows are unchanged.
