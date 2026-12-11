@@ -296,7 +296,7 @@ export function relayoutNode(node) {
     const sectionsActive = sectionsOn();
     const open = openSet(node);
     const counts = new Map();
-    const paused = new Set();                                // sections that hide a seed set to change (mmx_hidden_seed.js)
+    const paused = new Set();                                // sections that hide a seed set to change (_c2c_hidden_seed.js)
     let changed = false;
     for (const w of node.widgets) {
         const r = spec.rules.get(w.name);
