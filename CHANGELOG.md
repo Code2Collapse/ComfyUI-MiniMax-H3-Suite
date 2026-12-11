@@ -11,6 +11,7 @@
   Depth, HED and landmark lines now give clean video at strength 1. Nodes, inputs and saved workflows are unchanged, but the
   picture is different (it was broken). If you lowered `strength` to hide the fault, set it back to about 1.
 - Inpaint mode fills the hole with mid-grey for Union 2.0 files, as ComfyUI does (it used black).
+- README: first measured table of what steers a face in H3 (one clip). Face lines bring mouth and jaw, not skin folds.
 
 ### Fixed and added (L9.507, 2026-12-10)
 - **H3 Swap Control says when the gate hides a found face.** Face Landmarks scores good faces about 0.2, under the 0.3
@@ -20,7 +21,8 @@
   cheeks may change, with room for the jaw to drop. The node shows what the last run drew.
 - **H3 Detail Reinject**: `align` = `none (as before)` / `optical flow` / `landmarks` moves the plate's detail along with
   the face; an open mouth or a covered area keeps the generated picture. `plate_pose` and `generated_pose` are for
-  `landmarks`. Proven on source clips only; not run on H3 output.
+  `landmarks`. On two finished H3 renders `optical flow` kept the lips clean and raised the fold match
+  of the lower face (0.28 to 0.37, 0.43 to 0.54); `none` could tear the lips.
 
 ### Changed (D0.48 consolidation slice 11, 2026-12-07)
 - **H3 Block Cache (T8) merged into H3 First-Block Cache** as the new mode `t8` (added last; existing presets,

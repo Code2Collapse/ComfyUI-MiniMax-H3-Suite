@@ -491,8 +491,10 @@ stand-in with core's geometry); details and numbers in `docs/PLAN_h3_zero_offset
     those frames.
 
   On two source clips moved 1 to 8 frames, the fold match was 0.97-0.99 with `optical flow`, 0.95-0.99 with
-  `landmarks` and 0.55-0.92 at the same pixel. Leave it on `none` when nothing moved (the same pixel is then slightly better). **Not tested on H3
-  output yet.**
+  `landmarks` and 0.55-0.92 at the same pixel. Leave it on `none` when nothing moved (the same pixel is then slightly better).
+  On two finished H3 renders (one clip, same actor): `optical flow` raised the fold match of the lower face from 0.28 to
+  0.37 and from 0.43 to 0.54 with clean lips. `none` scored higher (0.40 and 0.72) but tore or doubled the lips where
+  the mouth was a few pixels off, so look at the mouth before you choose it.
 - **Sound in sync.** The kept soundtrack is no longer encoded up to 12.5 ms early.
 - Outside the edit, every chain returns the plate bit-exact (measured 0/255 before and after).
 - **One crop for a whole job.** H3 Subject Crop has two new optional inputs, `bboxes` and `bboxes_first_frame`: wire
@@ -747,7 +749,7 @@ With nothing connected and `head_scale` 0 the crops are bit-identical to before.
 next to a latent mask, use **H3 Mask-Aware ControlNet** instead of the core apply (core adds the control to the kept
 plate too).
 **H3 Swap Control** draws the jaw, brows, eyes, pupils, nose and mouth of the original performance as lines, and makes
-the matching mask (`drive_jaw` / `drive_mouth` leave a group out). Quality effects are not yet A/B-tested on H3 weights.
+the matching mask (`drive_jaw` / `drive_mouth` leave a group out). First H3 renders: see the table below.
 - **Wired to CustomNodePacks' Face Landmarks with default settings it draws no face.** That node scores good faces
   about 0.2, under the 0.3 `confidence_gate`. The node now says so in red after a run and offers **Use gate 0.05** (one
   click, then run again). Or set `strength_pose_confidence_mode` = `detector style` on Face Landmarks. Your gate is
@@ -764,8 +766,26 @@ the matching mask (`drive_jaw` / `drive_mouth` leave a group out). Quality effec
   come from the filmed picture: a source latent with partial denoise, or **H3 Detail Reinject** (same actor).
 - A mask decides what may move. With `lips` the chin is locked, so the jaw cannot drop. Use `lower_face` for speech.
 - The mouth must be large enough: H3 works in 32 x 32 px blocks. Crop the face closer when the mouth is under about
-  4 blocks (128 px) wide.
-- How strongly H3 follows our coloured face lines is **not tested yet** (no H3 render was made for this).
+  5 blocks (160 px) wide.
+- **Measured on H3** (2026-12-11): one talking clip, 124 frames at 768 x 768, sound kept, H3 hybrid int8, Union 2.0 at
+  strength 1. "Off" is how far the face points are from the filmed ones. Mouth, jaw and fold columns: 1 = moves exactly
+  as filmed, 0 = unrelated. Folds are the small skin movements of the lower face.
+
+  | What steers the face | Off | Mouth | Jaw | Folds | Seeds |
+  |---|---|---|---|---|---|
+  | No control, sound only | 45.8 px | 0.88 | 0.74 | 0.12 | 3 |
+  | Black control (no line drawn) | 39.6 px | 0.83 | 0.76 | 0.16 | 1 |
+  | Face lines (H3 Swap Control) | 5.9 px | 0.92 | 0.92 | 0.28 | 1 |
+  | HED edges | 5.2 px | 0.92 | 0.91 | 0.31 | 1 |
+  | Depth | 7.8 px | 0.90 | 0.90 | 0.27 | 1 |
+  | Filmed latent, denoise 0.50, `lower_face` mask | 2.3 px | 0.91 | 0.96 | 0.44 | 3 |
+  | Filmed latent, denoise 0.50, `lips` mask | 1.4 px | 0.97 | 1.00 | 0.73 | 3 |
+  | H3's VAE alone (the ceiling) | 0.6 px | 1.00 | 1.00 | 0.88 | 1 |
+
+  So the lines do steer mouth and jaw, about as well as HED or depth. They bring little of the folds: for the same actor
+  keep the filmed latent and mask `lower_face` (or `lips` when the jaw may stay as filmed). One clip only, and one seed
+  for each control: read it as a direction, not a guarantee. No visual vote has been made.
+  More seeds for the controls: NOT RUN.
 
 ### Six character-replacement workflows
 
