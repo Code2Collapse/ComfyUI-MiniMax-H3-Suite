@@ -207,7 +207,11 @@ class MiniMaxH3_HybridExtract(io.ComfyNode):
         out_name = (output_name or "h3_hybrid_hdr.safetensors").strip()
         if not out_name.endswith(".safetensors"):
             out_name += ".safetensors"
-        out_path = _loras_dir() / out_name
+        base = Path(_loras_dir()).resolve()
+        out_path = (base / out_name).resolve()
+        if base not in out_path.parents:                         # L9.447: an absolute path or ../ wrote anywhere
+            raise ValueError(f"output_name {output_name!r} points outside the loras folder ({base}) - give a name, or "
+                             "a sub-folder inside it.")
         dev = _resolve_device(device)
 
         pbar_holder: dict = {"pbar": None}

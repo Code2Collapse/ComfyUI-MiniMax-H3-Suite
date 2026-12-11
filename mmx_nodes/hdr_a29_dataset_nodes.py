@@ -27,19 +27,33 @@ WAIT_TIP = ("On: the node waits for the job (progress bar; ComfyUI's Cancel stop
             "the job keeps running in the background - follow it in the HDR jobs panel on this node.")
 
 
+def _allowed(full: str) -> str:
+    """L9.447, owner rule D0.35: a ComfyUI that other machines can reach uses only the C2C media roots (input, output,
+    temp, C2C_MEDIA_ROOTS); a local one uses any folder, as before."""
+    from mmx_vendor.c2c_core import media_roots
+    # judged by its nearest existing parent: a folder that is still to be created has no other way to be checked
+    probe = full
+    while not os.path.exists(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    msg = media_roots.check_run_path(probe)
+    if msg:
+        raise ValueError("H3 HDR Dataset: " + msg)
+    return full
+
+
 def resolve_folder(path: str) -> str:
     """A relative folder lives under ComfyUI's output folder; an absolute one is used as given."""
     p = (path or "").strip().strip('"')
     if not p:
         raise ValueError("a folder is required")
     if os.path.isabs(p):
-        return os.path.normpath(p)
+        return _allowed(os.path.normpath(p))
     try:
         import folder_paths
         base = folder_paths.get_output_directory()
     except Exception:  # noqa: BLE001 - outside a server (tests): relative to the working folder
         base = os.getcwd()
-    return os.path.normpath(os.path.join(base, p))
+    return _allowed(os.path.normpath(os.path.join(base, p)))
 
 
 def run_job(kind: str, title: str, key: str, fn, wait: bool):

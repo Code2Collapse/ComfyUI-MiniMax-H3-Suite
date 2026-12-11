@@ -125,8 +125,11 @@ class MiniMaxH3_HDRLogEncode(io.ComfyNode):
         lin = _img(image)
         code = HM.encode(lin, encoding)
         over = float((lin > HM.enc_max(encoding)).any(-1).float().mean()) * 100
+        under = float((lin < 0).any(-1).float().mean()) * 100
         text = f"{encoding}: {lin.shape[0]} frames; input {_stats(lin)}; {over:.3f} % of pixels above the curve maximum " \
                f"({HM.enc_max(encoding):.4g}x) were held at it"
+        if under > 0:
+            text += f"; {under:.3f} % of pixels had a value below 0 (footroom / out of gamut), held at 0"
         return io.NodeOutput(code.contiguous(), ui={"text": [text]})
 
 
@@ -403,6 +406,16 @@ class MiniMaxH3_HDRTonemapPreview(io.ComfyNode):
 
 # ----------------------------------------------------------------------------------------------- 8 load EXR sequence
 def resolve_folder(folder: str) -> str:
+    """The EXR folder; on a server other machines can reach only inside the C2C media roots (D0.35, L9.447)."""
+    from mmx_vendor.c2c_core import media_roots
+    d = _find_folder(folder)
+    msg = media_roots.check_run_path(d)
+    if msg:
+        raise ValueError("H3 HDR Load EXR Sequence: " + msg)
+    return d
+
+
+def _find_folder(folder: str) -> str:
     f = str(folder or "").strip().strip('"')
     if not f:
         raise ValueError("folder is empty: give the EXR folder (absolute, or relative to ComfyUI's input / output folder)")
@@ -488,7 +501,7 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
     folder, name = _new_target(filename_prefix)
     big = HIO.HALF_MAX if precision == "half" else float(np.finfo(np.float32).max)
     nan_n = inf_n = sat_n = 0
-    written, backend, vmax = [], "", float("-inf")
+    checks, paths, backend, vmax = {}, [], "", float("-inf")       # only frames 0 and -1 keep their pixels (L9.447)
     for i in range(lin.shape[0]):
         a = lin[i].cpu().numpy().astype(np.float32)
         nan, inf = np.isnan(a), np.isinf(a)
@@ -501,22 +514,24 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
         p = os.path.join(folder, f"{name}.{int(start_frame) + i:0{int(padding)}d}.exr")
         backend = HIO.write_exr(p, a, precision)
         vmax = max(vmax, float(a.max()))
-        written.append((p, a))
-    for p, a in {0: written[0], 1: written[-1]}.values():           # read back first and last frame
+        paths.append(p)
+        if i in (0, lin.shape[0] - 1):
+            checks[p] = a
+    for p, a in checks.items():           # read back first and last frame
         back = HIO.read_exr(p)
         ref = a.astype(np.float16).astype(np.float32) if precision == "half" else a
         if back.shape != ref.shape or not np.allclose(back, ref, rtol=1e-3, atol=1e-6):
             raise RuntimeError(f"read-back check failed for {p}: the file does not hold the values written")
-    hdr = HIO.exr_header(written[0][0])
+    hdr = HIO.exr_header(paths[0])
     notes = []
     if nan_n or inf_n:
         notes.append(f"{nan_n} NaN -> 0 and {inf_n} inf -> +/-{big:g}")
     if sat_n:
         notes.append(f"{sat_n} values beyond +/-65504 saturated (half-float maximum; use float32 to keep them)")
-    return (f"wrote {len(written)} EXR frames ({precision}, ZIP, backend {backend}"
+    return (f"wrote {len(paths)} EXR frames ({precision}, ZIP, backend {backend}"
             + (f", header: {hdr['pixel_type']} / {hdr['compression']}" if hdr else "")
             + f") to {_rel(folder)}/{name}.{int(start_frame):0{int(padding)}d}.exr .. "
-            f"{int(start_frame) + len(written) - 1:0{int(padding)}d}; max value {vmax:.4g}x white (not clamped); "
+            f"{int(start_frame) + len(paths) - 1:0{int(padding)}d}; max value {vmax:.4g}x white (not clamped); "
             f"read-back OK" + ("; " + "; ".join(notes) if notes else ""))
 
 
@@ -557,14 +572,18 @@ def save_log16(images, filename_prefix="hdr/log16/h3_hdr_log", fmt="png", encode
                padding=4) -> str:
     x = _img(images, "images")
     code = x if encode == NO_ENCODE else HM.encode(x, encode)
-    outside = float(((code < 0) | (code > 1)).any(-1).float().mean()) * 100
+    # with a curve, judged on the light that goes in: the encoded values are already held, so it always said 0 (L9.447)
+    bad = ((code < 0) | (code > 1)) if encode == NO_ENCODE else ((x < 0) | (x > HM.enc_max(encode)))
+    outside = float(bad.any(-1).float().mean()) * 100
     folder, name = _new_target(filename_prefix)
     ext = "tif" if fmt == "tiff" else "png"
     for i in range(code.shape[0]):
         HIO.write_16bit(os.path.join(folder, f"{name}.{int(start_frame) + i:0{int(padding)}d}.{ext}"), code[i])
     return (f"wrote {code.shape[0]} 16-bit {ext.upper()} frames of the log image"
             + ("" if encode == NO_ENCODE else f" (encoded with {encode})")
-            + f" to {_rel(folder)}/; {outside:.3f} % of pixels were outside 0..1 and held at the edge (log signal)")
+            + f" to {_rel(folder)}/; {outside:.3f} % of pixels were outside "
+            + ("0..1 and held at the edge (log signal)" if encode == NO_ENCODE else
+               f"0..{HM.enc_max(encode):.4g}x, the curve's range, and held at the edge"))
 
 
 class MiniMaxH3_HDRSaveLog16(io.ComfyNode):

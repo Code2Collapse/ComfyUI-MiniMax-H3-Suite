@@ -21,6 +21,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.fps import exact_fps  # noqa: E402
 from mmx_vendor.c2c_core.timeline import ledger as L  # noqa: E402
 
 
@@ -91,7 +92,7 @@ class MiniMaxH3_TimelineMapper(io.ComfyNode):
         if int(trim_start) or int(trim_end):
             led = L.trim(led, int(trim_start), int(trim_end) if int(trim_end) else None)
         if float(output_fps) > 0:
-            led = L.retime(led, float(output_fps))
+            led = L.retime(led, exact_fps(output_fps))
         if reverse:
             led = L.reverse(led)
         if int(offset):

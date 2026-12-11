@@ -23,6 +23,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.fps import exact_fps  # noqa: E402
 from mmx_vendor.c2c_core.timeline import ledger as L  # noqa: E402
 from mmx_vendor.c2c_core.video import media as _media  # noqa: E402
 from mmx_vendor.c2c_core.video import probe as _probe  # noqa: E402
@@ -139,7 +140,7 @@ class MiniMaxH3_MediaConform(io.ComfyNode):
             if float(target_fps) <= 0:
                 raise ValueError("H3 Media Conform: fps_policy 'constant' needs target_fps above 0.")
             times, how = source_times(h)
-            h = h.retimed(Fraction(target_fps).limit_denominator(1001000), times)
+            h = h.retimed(exact_fps(target_fps, 1001000), times)
             notes.append(f"retimed by {how}")
         crop, ow, oh = conform_size(int(h.width), int(h.height), size_policy, int(target_width), int(target_height),
                                     int(multiple_of))
