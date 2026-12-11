@@ -90,6 +90,15 @@ def _nested_tensor_factory():
 # ── conditioning helpers ────────────────────────────────────────────────────
 
 
+def _resize_keyframe(lt, size):
+    """A [B, C, T, h, w] keyframe latent at ``size``, every time step on its own (L9.447: a plain view mixed the channel
+    and time axes of clip keyframes, and a 5-D bilinear resize is refused by torch)."""
+    b, c, t, h, w = lt.shape
+    flat = lt.movedim(2, 1).reshape(b * t, c, h, w)
+    out = F.interpolate(flat, size=tuple(size), mode="bilinear", align_corners=False)
+    return out.reshape(b, t, c, size[0], size[1]).movedim(1, 2).contiguous()
+
+
 def reanchor_conditioning(cond, f0, f1, spatial):
     out = []
     for tensor, d in cond:
@@ -104,13 +113,7 @@ def reanchor_conditioning(cond, f0, f1, spatial):
                     for kf in trimmed:
                         lt = kf.get("latent")
                         if lt is not None and (lt.shape[3] != spatial[0] or lt.shape[4] != spatial[1]):
-                            b, c, t, h, w = lt.shape
-                            kf["latent"] = F.interpolate(
-                                lt.view(b * t, c, h, w),
-                                size=spatial,
-                                mode="bilinear",
-                                align_corners=False,
-                            ).view(b, c, t, spatial[0], spatial[1])
+                            kf["latent"] = _resize_keyframe(lt, spatial)
                 nd["minimax_keyframes"] = trimmed
             else:
                 nd.pop("minimax_keyframes", None)
@@ -166,12 +169,7 @@ def crop_keyframes_to_tile(cond, src_h, src_w, r0, c0, tr, tc):
                     if lt.shape[3] == src_h and lt.shape[4] == src_w:
                         nkf["latent"] = lt[:, :, :, r0:r0 + tr, c0:c0 + tc].contiguous()
                     else:
-                        lt_r = F.interpolate(
-                            lt.to(torch.float32),
-                            size=(src_h, src_w),
-                            mode="bilinear",
-                            align_corners=False,
-                        )
+                        lt_r = _resize_keyframe(lt.to(torch.float32), (src_h, src_w))
                         nkf["latent"] = lt_r[:, :, :, r0:r0 + tr, c0:c0 + tc].contiguous()
                 cropped.append(nkf)
             nd["minimax_keyframes"] = cropped

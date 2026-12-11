@@ -41,7 +41,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.h3_constants import AUDIO_LATENT_FPS, CANVAS_MULTIPLE, FPS, video_latent_t  # noqa: E402
+from mmx_utils.h3_constants import AUDIO_LATENT_FPS, CANVAS_MULTIPLE, FPS, align_frame_count, video_latent_t  # noqa: E402
 
 CATEGORY = "MiniMax H3/Utils"
 GB = 1024 ** 3
@@ -106,7 +106,18 @@ def free_vram_bytes(fallback_gb: float) -> tuple[int, str]:
         import comfy.model_management as mm
         dev = mm.get_torch_device()
         if getattr(dev, "type", "cpu") != "cpu":
-            return int(mm.get_free_memory(dev)), f"comfy.model_management ({dev})"
+            free = int(mm.get_free_memory(dev))
+            # ComfyUI unloads these before it needs the room; without them the planner said DOES NOT FIT on every run
+            # after the first, because H3 itself was still loaded (L9.447)
+            held = 0
+            for lm in list(getattr(mm, "current_loaded_models", None) or []):
+                try:
+                    if lm.device == dev:
+                        held += int(lm.model_loaded_memory())
+                except Exception:  # noqa: BLE001 - a model being freed right now
+                    continue
+            note = f", {held / GB:.1f} GB of it held by loaded models ComfyUI can unload" if held else ""
+            return free + held, f"comfy.model_management ({dev}{note})"
     except Exception:  # noqa: BLE001
         pass
     return int(float(fallback_gb) * GB), "the free_vram_gb input (no GPU visible)"
@@ -119,13 +130,16 @@ def _need(n_tokens: int, weights_b: int) -> int:
 def plan(width, height, frames=0, precision="bf16", model_gb=0.0, safety_margin=0.15, free_bytes=None) -> dict:
     if precision not in WEIGHT_BYTES:
         raise BudgetError(f"precision must be one of {', '.join(PRECISIONS)}, not {precision!r}")
+    # H3 samples on the 17n+5 grid (core snaps 121 up to 124): estimate and recommend that length. A raw 121 wired
+    # into a window input is taken as 107 and splits a job that fits (L9.447)
+    frames = align_frame_count(int(frames)) if int(frames) > 0 else 0
     tk = tokens(width, height, frames)
     weights = int(float(model_gb) * GB) if model_gb and model_gb > 0 else dit_params() * WEIGHT_BYTES[precision]
     budget = int(free_bytes * (1.0 - float(safety_margin)))
     need = _need(tk["total"], weights)
     vae = vae_decode_bytes(tk["cells_w"], tk["cells_h"])
     fits = need <= budget
-    tile_w, tile_h, window = tk["width"], tk["height"], (int(frames) if int(frames) > 0 else 0)
+    tile_w, tile_h, window = tk["width"], tk["height"], frames
     overlap = 0
     if not fits:
         # 1) shorter context windows on the 17n+5 grid at full size; 2) then smaller spatial tiles

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 CACHE_KEY = "minimax_h3_block_cache_t8"
@@ -97,23 +98,14 @@ def check_accelerator_conflicts(
     if (FIRST_BLOCK_CACHE_KEY in to or duckyshell_fbc_active(to, all_wrappers)) and total_blocks is not None:
         allowed_cache |= {("double_block", i) for i in range(total_blocks)}
 
-    occupied: set[tuple] = set()
-    for key in dit:
-        if key in allowed_cache:
-            continue
-        if key in occupied:
-            raise ValueError(
-                f"MiniMax H3: duplicate patches_replace['dit'] key {key!r} — "
-                "two nodes wrote the same block index."
-            )
-        occupied.add(key)
-
-    if total_blocks is not None:
-        for idx in range(total_blocks):
-            key = ("double_block", idx)
-            if key in dit and key not in allowed_cache:
-                # Installing block cache is pre-checked in block_cache node; other replaces warn here
-                pass
+    # Two nodes that replace the SAME block cannot be told apart here: the second overwrites the first in this dict.
+    # What can be seen is a cache whose own hook is gone (L9.447).
+    lost = sorted(k[1] for k in allowed_cache & set(dit) if CACHE_KEY in to and not _is_block_cache_patch(dit[k])
+                  ) if CACHE_KEY in to and FIRST_BLOCK_CACHE_KEY not in to else []
+    if lost:
+        logging.getLogger(__name__).warning(
+            "MiniMax H3: another patch sits on double_block %s, where Block Cache T8 keeps its own hooks - the cache "
+            "may skip blocks wrongly. Put that node on other blocks, or drop one.", lost)
 
 
 # --- L8.63 / L8.67: third-party accelerators, keys verified in their code ---
@@ -309,6 +301,11 @@ def check_dit_replace_conflicts_before_install(
                 f"MiniMax H3: cannot patch {key!r} — already occupied by another dit replace. "
                 "Only one block-replace accelerator per branch."
             )
+
+
+def _is_block_cache_patch(fn) -> bool:
+    """The hook Block Cache T8 itself installs. By name: the pack can be imported under two module names."""
+    return type(fn).__name__ == "H3BlockPatch"
 
 
 def check_protected_layers(

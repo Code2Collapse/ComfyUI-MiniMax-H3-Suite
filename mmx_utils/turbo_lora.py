@@ -478,6 +478,10 @@ def apply_turbo_lora(
     if any(k.startswith(pref) for k in lora):
         lora = {(k[len(pref):] if k.startswith(pref) else k): v for k, v in lora.items()}
     dm = model.model.diffusion_model
+    # kohya-style names: core's loader reads both, the pruned-base adaLN path below only lora_A / lora_B (L9.447)
+    for old, new in ((".lora_down.weight", ".lora_A.weight"), (".lora_up.weight", ".lora_B.weight")):
+        if any(k.endswith(old) for k in lora):
+            lora = {(k[:-len(old)] + new if k.endswith(old) else k): v for k, v in lora.items()}
     if (block_strengths or "").strip():  # L8.65: "" keeps the LoRA dict untouched (identical output)
         from mmx_utils.lora_block_weights import num_blocks_of, parse_block_strengths, scale_lora_by_block
 

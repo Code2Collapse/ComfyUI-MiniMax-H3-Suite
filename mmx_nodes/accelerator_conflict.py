@@ -23,14 +23,14 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
             category="MiniMax H3/Sampling",
             description=(
                 "Fail loud before sampling if incompatible H3 accelerators are stacked "
-                "(EasyCache + Block Cache, Spectrum + Block Cache, duplicate dit patches). "
+                "(EasyCache + Block Cache, Spectrum + Block Cache, another node on a cached block). "
                 "Passes MODEL through on success so it can sit inline: "
                 "N4 → ProtectedLayer → this → SigmaShift → …"
             ),
             inputs=[io.Model.Input("model", tooltip="H3 MODEL after all acceleration nodes. Its model_options are "
                                                     "checked for conflicting stacks (Block Cache with Spectrum or "
                                                     "EasyCache, EasyCache with LazyCache, First-Block Cache with "
-                                                    "another cache, duplicate dit patches); a conflict raises an error.")],
+                                                    "another cache, a node that overwrote Block Cache's blocks); a conflict raises an error.")],
             outputs=[
                 io.Model.Output("model", tooltip="The input MODEL, unchanged (same object), when no conflict was "
                                                  "found. Continue the chain from here."),
