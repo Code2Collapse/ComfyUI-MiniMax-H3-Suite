@@ -1428,6 +1428,12 @@ pack and fails on an import failure, no registered node or a traceback from the 
 - C2C settings: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
 - Video reading: a file whose title or other tags are not UTF-8 loads instead of failing, also with PyAV 19. ProRes colour tags are kept on PyAV 19.
 
+## Shared editor window and text size (2026-12-11)
+
+- The shared C2C interface files are up to date with ComfyUI-CustomNodePacks (this pack keeps its own Nodes 2.0 row fix in `node_panel.js`): the smallest labels are 11 px instead of 10 px (chart ticks, help badge, chips).
+- The shared editor window can now belong to a node: Cancel puts the old values back, Save is one undo step, and a node deleted while the window is open is reported instead of written. No node of this pack uses that yet. Saved workflows are unchanged.
+- The bundled pose models (`mmx_vendor/wap_pose`) match ComfyUI-WanAnimatePreprocessV2 again: they can report which ONNX provider was used. The result is the same.
+
 ## Licence
 
 Ported utilities carry upstream licence headers and `# PORTED FROM:` provenance lines.
