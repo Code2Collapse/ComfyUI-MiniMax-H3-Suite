@@ -84,6 +84,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3_SwapControl",
+            has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="H3 Swap Control (face / head / body / lips)",
             category="MiniMax H3/Control",
             description=(
