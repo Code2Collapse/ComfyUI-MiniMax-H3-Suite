@@ -49,6 +49,7 @@ RIM = 4.0                  # px: depth the opt-in rim clean-up works at full str
 MATRIX_SIGMA = 8.0         # frames
 CUT_LEVEL = 0.10
 GHOST = (0.03, 0.08)       # Oklab: how different the old picture must be before it counts as "showing through"
+HALO = (0.04, 0.08)        # Oklab: how far a rim colour must be from every colour nearby to count as halo
 EDGE_BLUR = 3.0            # px
 EDGE_TIME = 2.5            # frames
 FIT_SAMPLES = 8000         # ring pixels per frame the fit reads (evenly spread; 15 numbers do not need more)
@@ -441,7 +442,9 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
     The long feather mixes in the plate, which inside the mask still shows the OLD subject (measured on real H3 renders:
     34-47 % of it in the edge band at feather 16). Where the generated picture differs from the plate inside the mask
     much more than just outside it, there is no seam to hide. Matching background keeps its long feather. The decision is
-    averaged over neighbouring frames, so a spot does not switch back and forth."""
+    averaged over neighbouring frames at the same place in the crop box, so a spot does not switch back and forth.
+    (Moving the neighbours along the plate's optical flow was measured too: the flow is unsure exactly at the subject's
+    edge, and the paste weight jumped 20-25 % MORE than with the plain average.)"""
     if feather <= 2 or s.hide_old_subject <= 0:
         return [None] * len(frames)
     n, shot, band = len(frames), shot_numbers(shots, len(frames)), float(max(4, min(int(feather), 12)))
@@ -481,22 +484,46 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
     return out
 
 
+def _found_near(lab: torch.Tensor, where: torch.Tensor, look: torch.Tensor) -> torch.Tensor:
+    """[h, w]: Oklab distance from each pixel of ``lab`` to the closest colour among the pixels ``where`` up to 32 px away
+    (40 spots around it, not every one; ``lab`` is already a small local mean). 1 where there is nothing to compare."""
+    h, w = where.shape
+    best = torch.ones(h, w, device=lab.device)
+    for radius in (6, 10, 16, 24, 32):
+        for k in range(8):
+            dy, dx = round(radius * math.sin(k * math.pi / 4)), round(radius * math.cos(k * math.pi / 4))
+            y0, y1, x0, x1 = max(0, -dy), min(h, h - dy), max(0, -dx), min(w, w - dx)
+            if y0 >= y1 or x0 >= x1:
+                continue
+            here, there = (slice(y0, y1), slice(x0, x1)), (slice(y0 + dy, y1 + dy), slice(x0 + dx, x1 + dx))
+            d = (lab[there] - lab[here]).norm(dim=-1)
+            best[here] = torch.where(where[there] & look[here], torch.minimum(best[here], d), best[here])
+    return best
+
+
 def clean_rim(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, amount: float) -> torch.Tensor:
-    """Opt-in: the chroma of the outermost pixels of the subject that lies on neither the subject's nor the background's
-    colour is taken out. A real trim looks exactly like that too, so this must never run unasked."""
+    """Opt-in: takes a thin coloured halo out of the outermost pixels of the subject. A pixel only counts as halo when its
+    colour is found neither deeper inside the subject nor in the generated picture around the mask, so a shoe, a patch or
+    a shadow that goes on inside or past the mask is left alone. A trim that exists ONLY on the rim passes that test too:
+    nothing in the picture tells it from a halo, so this must never run unasked."""
     depth = depth_inside((mask > 0.5).float())
-    core = ((mask > 0.98) & (depth > 2 * RIM)).float()
+    core = (mask > 0.98) & (depth > 2 * RIM)
     if amount <= 0 or float(core.sum()) < 32:
         return rgb
     lab, old = to_lab(rgb), to_lab(plate)
-    differs = smoothstep(blur(lab - old, 1.5).norm(dim=-1), 0.02, 0.06)  # background that matches needs nothing
-    solid, sd = local_mean(lab, core, 2 * RIM)
+    rim = (mask > 0.02) & (depth < 2 * RIM)
+    have, _ = local_mean(lab, (mask > 0.02).float(), 1.0)
+    beyond = depth_inside((mask <= 0.02).float()) > RIM                  # a halo's own spill past the edge is no witness
+    # each side is averaged on its own, so the halo does not leak into what it is compared with
+    sides = torch.where(core[..., None], local_mean(lab, core.float(), 1.0)[0],
+                        torch.where(beyond[..., None], local_mean(lab, beyond.float(), 1.0)[0], have))
+    strange = smoothstep(_found_near(sides, core | beyond, rim), *HALO)
+    solid, sd = local_mean(lab, core.float(), 2 * RIM)
     around, ad = local_mean(old, (mask <= 0.02).float(), 2 * RIM)
-    have, _ = local_mean(lab, (mask > 0.02).float(), 1.5)
     line = (solid - around)[..., 1:]
     t = (((have - around)[..., 1:] * line).sum(-1) / (line * line).sum(-1).clamp_min(1e-8)).clamp(0, 1)
     fringe = have[..., 1:] - around[..., 1:] - t[..., None] * line
-    w = (1.0 - smoothstep(depth, RIM, 2.0 * RIM)) * (mask > 0.02) * differs * (sd / (sd + 0.02)) * (ad / (ad + 0.02))
+    w = (1.0 - smoothstep(depth, RIM, 2.0 * RIM)) * rim * strange * (sd / (sd + 0.02)) * (ad / (ad + 0.02))
     delta = torch.zeros_like(lab)                                        # chroma only: rim light keeps its brightness
     delta[..., 1:] = -fringe * (w * amount)[..., None]
     return add_lab(rgb, lab, delta)
