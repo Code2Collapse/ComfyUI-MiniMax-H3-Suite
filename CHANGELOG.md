@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed and added (L9.507, 2026-12-10)
+- **H3 Swap Control says when the gate hides a found face.** Face Landmarks scores good faces about 0.2, under the 0.3
+  gate, so the control was black and only a text report said so. The node now shows a red warning with a one-click fix
+  (**Use gate 0.05**), and warns when drawn lines lie outside the mask. Pictures and masks of saved workflows are unchanged.
+- **H3 Swap Control**: new scope `lower_face` (last in the list) and `jaw_drop_margin` (last input): the chin and lower
+  cheeks may change, with room for the jaw to drop. The node shows what the last run drew.
+- **H3 Detail Reinject**: `align` = `none (as before)` / `optical flow` / `landmarks` moves the plate's detail along with
+  the face; an open mouth or a covered area keeps the generated picture. `plate_pose` and `generated_pose` are for
+  `landmarks`. Proven on source clips only; not run on H3 output.
+
 ### Changed (D0.48 consolidation slice 11, 2026-12-07)
 - **H3 Block Cache (T8) merged into H3 First-Block Cache** as the new mode `t8` (added last; existing presets,
   inputs and defaults unchanged). T8's `residual_diff_threshold`, `cache_device` and `verbose` are new optional

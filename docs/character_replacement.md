@@ -92,6 +92,9 @@ H3 Family Presets ──> Prompt Preview & Edit ──> (prompt)            │ 
 7. **Pose render** (tasks 2 and 3). Load a drawn pose video in `pose render`, for example a DWPose or SDPose render,
    or **H3 Swap Control** for face-only landmarks. Task 2 uses a render of the **driving** clip, task 3 a render of
    the **plate**. **H3 Mask-Aware ControlNet** keeps it off the plate you keep (`preserved_strength` 0).
+   Face lines carry shape only (head turn, chin, mouth opening), never skin folds or texture. For speech set
+   **H3 Swap Control** `swap_scope` to `lower_face`: with `lips` the chin is locked and the jaw cannot drop. See
+   "What H3 can and cannot take from face landmarks" in the README.
 8. **Optional, experimental: face close-up.** Lynx gives its identity path a tight, aligned face. The H3 equivalent
    is a second reference. Run **H3 Face Track + Crop** on the character image (`crop_factor` about 1.6). It needs
    an ultralytics face detector such as `face_yolov8m.pt` in `models/ultralytics/bbox`. Wire its `crops` output into

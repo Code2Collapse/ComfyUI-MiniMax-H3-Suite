@@ -483,6 +483,16 @@ stand-in with core's geometry); details and numbers in `docs/PLAN_h3_zero_offset
 - **Masks on the right cells.** Mask Prep and Mask To Latent Space use the same cells as the VAE for frames off the
   16 px grid, so no masked pixel is left un-regenerated.
 - **Detail Reinject** returns an unchanged region unchanged (it used to double the plate's detail).
+- **Detail Reinject can follow the face** (`align`, default `none (as before)`, needs OpenCV). Use it when the
+  generated jaw or head is not exactly where the plate's is: the plate's folds and skin detail are moved onto the
+  generated face, and an open mouth or a covered area keeps the generated picture. Same actor only.
+  - `optical flow`: the best choice, nothing extra to connect.
+  - `landmarks`: uses the face points instead. Connect `plate_pose` and `generated_pose`, each from Face Landmarks run on
+    those frames.
+
+  On two source clips moved 1 to 8 frames, the fold match was 0.97-0.99 with `optical flow`, 0.95-0.99 with
+  `landmarks` and 0.55-0.92 at the same pixel. Leave it on `none` when nothing moved (the same pixel is then slightly better). **Not tested on H3
+  output yet.**
 - **Sound in sync.** The kept soundtrack is no longer encoded up to 12.5 ms early.
 - Outside the edit, every chain returns the plate bit-exact (measured 0/255 before and after).
 - **One crop for a whole job.** H3 Subject Crop has two new optional inputs, `bboxes` and `bboxes_first_frame`: wire
@@ -736,8 +746,26 @@ room explicit:
 With nothing connected and `head_scale` 0 the crops are bit-identical to before. When a pose / depth control runs
 next to a latent mask, use **H3 Mask-Aware ControlNet** instead of the core apply (core adds the control to the kept
 plate too).
-**H3 Swap Control** renders only brows / eyes / nose / mouth so the control carries the performance, not the
-original skull. Quality effects are not yet A/B-tested on H3 weights.
+**H3 Swap Control** draws the jaw, brows, eyes, pupils, nose and mouth of the original performance as lines, and makes
+the matching mask (`drive_jaw` / `drive_mouth` leave a group out). Quality effects are not yet A/B-tested on H3 weights.
+- **Wired to CustomNodePacks' Face Landmarks with default settings it draws no face.** That node scores good faces
+  about 0.2, under the 0.3 `confidence_gate`. The node now says so in red after a run and offers **Use gate 0.05** (one
+  click, then run again). Or set `strength_pose_confidence_mode` = `detector style` on Face Landmarks. Your gate is
+  never changed for you, so saved workflows give the same pictures as before.
+- `swap_scope` = `lower_face` (new): mouth, chin, jaw and lower cheeks may change, with room below the chin for the jaw
+  to drop (`jaw_drop_margin`, 0.25 of the eye-to-chin distance).
+
+**What H3 can and cannot take from face landmarks**
+
+- H3 has no landmark or face input. Points do nothing until **H3 Swap Control** draws them as lines and the lines go
+  through **H3 Mask-Aware ControlNet** (the H3 Fun ControlNet model).
+- Lines carry **shape only**: head turn, chin height, mouth opening, where the eyes look.
+- Lines do **not** carry skin folds, cheeks, pores or the small textures that move when a person talks. Those can only
+  come from the filmed picture: a source latent with partial denoise, or **H3 Detail Reinject** (same actor).
+- A mask decides what may move. With `lips` the chin is locked, so the jaw cannot drop. Use `lower_face` for speech.
+- The mouth must be large enough: H3 works in 32 x 32 px blocks. Crop the face closer when the mouth is under about
+  4 blocks (128 px) wide.
+- How strongly H3 follows our coloured face lines is **not tested yet** (no H3 render was made for this).
 
 ### Six character-replacement workflows
 
