@@ -65,7 +65,7 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                 "(mask=0 outside region).\n\n"
                 "align moves the plate's folds and skin detail along with the face, for a generated jaw or "
                 "head that does not sit exactly where the plate's does. Same actor only: it carries the plate "
-                "actor's own wrinkles. Proven on source clips, not yet on H3 output."
+                "actor's own wrinkles. Measured on source clips and on two H3 renders of one clip (README)."
             ),
             inputs=[
                 io.Image.Input("plate", tooltip="Original frames whose fine detail (high band: image minus its "
@@ -102,7 +102,7 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                                        "moved. landmarks: the same with the face points of plate_pose and "
                                        "generated_pose. Where the two pictures do not show the same thing - an open "
                                        "mouth, a covered area - the generated picture is kept. Same actor only. "
-                                       "Tested on source clips; not yet on H3 output. Needs OpenCV."),
+                                       "Tested on source clips and on two H3 renders of one clip. Needs OpenCV."),
                 io.Custom("POSE_KEYPOINT").Input(
                     "plate_pose", optional=True,
                     tooltip="Only for align = landmarks: pose_keypoint of Face Landmarks run on the plate frames."),

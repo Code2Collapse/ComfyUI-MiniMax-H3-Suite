@@ -5,7 +5,8 @@ plate's, that puts folds and pores in the wrong place. Here the plate is first w
 dense optical flow, or with the 68 face points of both clips - and a confidence map turns the transfer off where the two pictures do not show the same thing: an
 open mouth against a closed one, a covered area, the frame edge.
 
-Measured on source-to-source clips only (docs/evidence/L9.506 in the workspace). Plate to a real H3 face: NOT RUN.
+Measured on source-to-source clips and on two finished H3 renders of one clip, same actor (README, Detail Reinject;
+docs/evidence/L9.506 in the workspace).
 """
 
 from __future__ import annotations
