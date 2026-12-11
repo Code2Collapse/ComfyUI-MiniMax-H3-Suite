@@ -3423,7 +3423,7 @@
             ],
             "size": [
               270,
-              164
+              184
             ],
             "flags": {},
             "order": 16,
@@ -3497,6 +3497,12 @@
                 "links": [
                   47
                 ]
+              },
+              {
+                "localized_name": "check_view",
+                "name": "check_view",
+                "type": "IMAGE",
+                "links": null
               }
             ],
             "properties": {
