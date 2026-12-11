@@ -113,12 +113,10 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
 
     # ── build the whole 49-channel hint ─────────────────────────────────────
     def prepare_control_latent(self, target_shape):
-        """The full hint, with neutral values where ComfyUI leaves zeros.
+        """The full 49-channel hint.
 
-        See mmx_utils/fun_control_hint.py for why the visibility channel's
-        neutral value is ONES and not zeros. Short version: visibility 0 means
-        "this is a hole", so a zero-padded channel asks the Union model to
-        inpaint the entire frame.
+        Without inpainting the visibility and masked-plate channels are zero,
+        as in core; mmx_utils/fun_control_hint.py says what ones did.
         """
         target_shape = tuple(target_shape)
         if self.control_latent is not None and self.control_latent_shape == target_shape:
@@ -169,8 +167,14 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
                                       dtype=visibility.dtype, device=visibility.device)
                           if self.source_video is None else
                           fit(self.source_video))
-                masked_latent = self._encode(
-                    source * visibility.to(source.device), target_shape)
+                visible = visibility.to(source.device)
+                masked = source * visible
+                if getattr(getattr(self.model_patch, "model", None), "inpaint_post_norm", False):
+                    # as core: v2 checkpoints want holes at the VAE's mid-grey, not black
+                    from comfy.ldm.minimax.vae import IMAGENET_MEAN
+                    masked = masked + (1.0 - visible) * torch.tensor(
+                        IMAGENET_MEAN, dtype=source.dtype, device=source.device).view(1, 3, 1, 1)
+                masked_latent = self._encode(masked, target_shape)
                 visibility_latent = F.interpolate(
                     visibility.squeeze(1)[None, None],
                     size=(latent_frames, lat_h, lat_w),
@@ -306,13 +310,8 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
             category="MiniMax H3/Conditioning",
             description=(
                 "H3 Fun ControlNet-Union that works alongside a latent noise "
-                "mask. Two fixes over ComfyUI's own node. (1) It builds all 49 "
-                "control channels. ComfyUI only builds the visibility and "
-                "masked-latent channels when a mask is connected and zero-pads "
-                "otherwise - but visibility 0 means 'this is a hole', so a "
-                "control-video-only graph is silently asking the Union model to "
-                "inpaint the entire frame. Here the neutral value is ONES. "
-                "(2) Its residual is scaled per latent row by the sampler's own "
+                "mask. The difference from ComfyUI's own node: "
+                "its residual is scaled per latent row by the sampler's own "
                 "denoise mask, so the control steers only what is actually "
                 "being generated instead of pushing rows the sampler is holding "
                 "still. mask/source_video here are PIXEL space, not the latent "
@@ -351,9 +350,8 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
                             "only inpainting with mask + source_video."),
                 io.Boolean.Input(
                     "inpaint", default=False, optional=True,
-                    tooltip="Off: structural control only - the visibility "
-                            "channels are filled with ones, meaning nothing is a "
-                            "hole. On: also drive the Union model's inpainting "
+                    tooltip="Off: structural control only, the inpaint "
+                            "channels stay empty. On: also drive the Union model's inpainting "
                             "branch from mask + source_video. The upstream model "
                             "card treats these as two separate modes and ships a "
                             "different script for each, so this is a switch, not "
@@ -457,8 +455,11 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
         _require_core()
 
         patched = model.clone()
+        # Core's patch works on [frames, channels, height, width]; a ComfyUI IMAGE is channels-last. Passed as it came,
+        # the resize treated width as colour: the hint reached H3 as stripes and 22 frames of 768x768 took 40 GB of RAM.
+        control_nchw, source_nchw = (None if v is None else v[..., :3].movedim(-1, 1) for v in (control_video, source_video))
         patch = MaskAwareControlPatch(
-            control_net, vae, control_video, mask, source_video, strength,
+            control_net, vae, control_nchw, mask, source_nchw, strength,
             sigma_start, sigma_end,
             preserved_strength=preserved_strength,
             boundary_softness=boundary_softness,
@@ -476,9 +477,8 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
             ("Inpaint mode: visibility and masked-latent channels are built "
              "from the connected mask."
              if inpaint else
-             "Structural control only: visibility is ONES, so nothing is "
-             "flagged as a hole. ComfyUI's own node leaves those channels at "
-             "zero, which asks the model to inpaint the whole frame."),
+             "Structural control only: the inpaint channels are empty, as in "
+             "ComfyUI's own node."),
         ]
         if preserved_strength <= 0.0:
             lines.append(

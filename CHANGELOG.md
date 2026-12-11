@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed (L9.507, 2026-12-11) - this changes results
+- **H3 Mask-Aware ControlNet gave a grey, destroyed picture.** Found with the first real H3 renders of this node. Two faults:
+  1. `control_video` and `source_video` reached the model with width read as colour, so the hint was stripes. It also
+     used over 40 GB of RAM for 22 frames at 768x768. **H3 Region Edit** uses the same code and is fixed too.
+  2. Without inpainting, the visibility channel was filled with ones. H3 then drew a flat grey plate with the control on it.
+     It is now zero, the same as ComfyUI's own node.
+  Depth, HED and landmark lines now give clean video at strength 1. Nodes, inputs and saved workflows are unchanged, but the
+  picture is different (it was broken). If you lowered `strength` to hide the fault, set it back to about 1.
+- Inpaint mode fills the hole with mid-grey for Union 2.0 files, as ComfyUI does (it used black).
+
 ### Fixed and added (L9.507, 2026-12-10)
 - **H3 Swap Control says when the gate hides a found face.** Face Landmarks scores good faces about 0.2, under the 0.3
   gate, so the control was black and only a text report said so. The node now shows a red warning with a one-click fix
