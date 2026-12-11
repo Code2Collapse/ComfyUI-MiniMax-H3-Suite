@@ -21,10 +21,12 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
 from mmx_utils.plate_restore import PROTECT_MODES, ledger_report, protected_paste_frames
 from mmx_utils.pose_interop import pose_keypoint_to_wholebody
 from mmx_utils.resample import common_upscale_float
+from mmx_utils.seam_lock import LOCK_MODES, VIEWS, LockSettings, lock_report, locked_paste_frames
 from mmx_utils.subject_crop_planner import plan
 
 CATEGORY = "MiniMax H3/Crop"
@@ -507,6 +509,69 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                               divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed)
 
 
+def _lock_device(like: torch.Tensor) -> torch.device:
+    try:
+        import comfy.model_management as mm
+        return mm.get_torch_device()
+    except Exception:  # noqa: BLE001 - no ComfyUI device manager (tests): stay where the frames are
+        return like.device
+
+
+# L9.512: the colour lock, appended after every existing input; "off" runs exactly the code from before it existed.
+_LOCK_ON = {"colour_lock": {"not": [LOCK_MODES[0]]}}
+_LOCK_INPUTS = [
+    io.Combo.Input("colour_lock", options=list(LOCK_MODES), default=LOCK_MODES[0], optional=True,
+                   tooltip="Removes the colour difference between the generated crop and the original video, so the "
+                           "mask edge neither shows nor flickers. It learns the difference from original pixels around "
+                           "the mask that the edit did not change. match: one smooth colour correction per frame. "
+                           "match + edge: also evens out what is left right at the mask edge, fading inwards. "
+                           "Connect cropped_masks. The report shows the numbers before and after."),
+    io.Float.Input("lock_strength", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="How much of the measured colour difference is removed. 1 = all of it.",
+                   extra_dict={"c2c_show_if": _LOCK_ON}),
+    io.Float.Input("hide_old_subject", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="For 'exact outside mask'. The feather runs inside the mask, where the original video still "
+                           "shows the OLD subject, so it mixes that into the edge of the new one - the usual cause of a "
+                           "dark or coloured rim. This shortens the feather there and keeps it long where the background "
+                           "matches. It does not change any colour of the new subject. 0 = always the full feather. Lower "
+                           "it if fine hair looks cut. For a replaced subject a feather of 8-16 works best; 32 and "
+                           "more leave more of the old picture near the edge.",
+                   extra_dict={"c2c_show_if": {**_LOCK_ON, "protect": ["exact outside mask"]}}),
+    io.Float.Input("steady_mask", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="Calms a mask whose edge jumps from frame to frame, following the motion of the original "
+                           "video. 0 = use the mask exactly as given. When it is on, 'outside the mask' means outside "
+                           "the calmed mask. The report says when the mask jumps.",
+                   extra_dict={"c2c_show_if": _LOCK_ON}),
+    io.Combo.Input("check_view", options=list(VIEWS), default=VIEWS[0], optional=True,
+                   tooltip="What the check_view output shows (the images output is never changed by this). before | "
+                           "after: the crop area without and with the lock. colour change x4: grey = untouched. ring "
+                           "used: green = original pixels it learned from, red = rejected because they really changed.",
+                   extra_dict={"c2c_show_if": _LOCK_ON}),
+    io.Float.Input("time_smooth", default=0.65, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="How steady the correction is over time. 0 = every frame on its own. Higher = steadier; real "
+                           "colour flicker of the generated clip is still followed when the ring shows it clearly. "
+                           "Never smooths across a cut.",
+                   extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
+    io.Int.Input("ring_gap", default=12, min=0, max=256, optional=True,
+                 tooltip="Pixels skipped outside the mask before learning starts, so motion blur, hair and glow of the "
+                         "subject are not mistaken for background.",
+                 extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
+    io.Int.Input("ring_width", default=32, min=4, max=512, optional=True,
+                 tooltip="Width in pixels of the ring of original picture it learns from.",
+                 extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
+    io.Int.Input("edge_reach", default=48, min=1, max=1024, optional=True,
+                 tooltip="How far into the mask the edge correction reaches before it has faded out, in pixels.",
+                 extra_dict={"c2c_section": "Lock details", "c2c_show_if": {"colour_lock": [LOCK_MODES[2]]}}),
+    io.Float.Input("rim_colour_cleanup", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="Off by default. Takes a thin coloured halo out of the outermost 4-8 pixels inside the mask. It only "
+                           "acts where that colour is found neither deeper inside the subject nor around the mask in the "
+                           "generated picture. A REAL trim or piping that exists only on the rim looks the same and is "
+                           "faded too. A halo in a colour the subject also has is left alone. Raise it only when you see "
+                           "a halo, and check the edge.",
+                   extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
+]
+
+
 class MiniMaxH3_SubjectUncrop(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -532,18 +597,23 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "every pixel outside cropped_masks stays bit-exact the original; the feather "
                                        "runs INSIDE the mask edge. soft mask edge: the mask's own soft values are the "
                                        "blend. whole crop: the crop replaces the box, no feather."),
+                *_LOCK_INPUTS,
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
                 io.String.Output(display_name="report", tooltip="What was kept exactly, blended and replaced, measured."),
                 io.String.Output(display_name="ledger_json", tooltip="Per frame: box, crop size, scale, pixel counts, "
                                                                      "largest change where the original was kept."),
+                io.Image.Output(display_name="check_view", tooltip="With colour_lock on and check_view set: the crop area "
+                                                                   "for checking the edge. Otherwise the same as images."),
             ],
         )
 
     @classmethod
     def execute(cls, cropped_images, original_images, bboxes, feather, cropped_masks=None,
-                protect=PROTECT_MODES[0]) -> io.NodeOutput:
+                protect=PROTECT_MODES[0], colour_lock=LOCK_MODES[0], lock_strength=1.0, hide_old_subject=1.0,
+                steady_mask=0.0, check_view=VIEWS[0], time_smooth=0.65, ring_gap=12, ring_width=32,
+                edge_reach=48, rim_colour_cleanup=0.0) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -573,6 +643,20 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         else:
             boxes = [f[0] for f in (frames * n if len(frames) == 1 else frames[:n])]
 
+        if colour_lock not in LOCK_MODES:
+            raise ValueError(f"colour_lock must be one of {', '.join(LOCK_MODES)}, got {colour_lock!r}")
+        if colour_lock != LOCK_MODES[0]:
+            s = LockSettings(colour_lock, float(lock_strength), float(time_smooth), int(ring_gap), int(ring_width),
+                             int(edge_reach), float(hide_old_subject), float(rim_colour_cleanup),
+                             float(steady_mask), check_view)
+            out, ledger, info, view = run_with_cpu_fallback(
+                lambda dev: locked_paste_frames(cropped_images, original_images, boxes, feather, cropped_masks, protect, s,
+                                                resize_image=_resize_image, resize_mask=_resize_mask, device=dev),
+                device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
+            report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
+            return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")),
+                                 out if view is None else view.to(output_device()), ui={"text": [report]})
+
         out, ledger = protected_paste_frames(
             cropped_images,
             original_images,
@@ -584,4 +668,4 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             resize_mask=_resize_mask,
         )
         report = ledger_report(ledger, protect)
-        return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")), ui={"text": [report]})
+        return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")), out, ui={"text": [report]})
