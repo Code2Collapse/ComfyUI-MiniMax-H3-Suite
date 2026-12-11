@@ -634,6 +634,12 @@ def stitch_refined_faces(
         raise ValueError(
             f"Face Stitch: the images are {int(base_images.shape[2])}x{int(base_images.shape[1])} but "
             f"transform.src_size is {int(w)}x{int(h)} - connect the plate the crops were taken from.")
+    if masks is not None:
+        if masks.ndim == 2:
+            masks = masks.unsqueeze(0)
+        if 1 < int(masks.shape[0]) < b:                          # L9.447: failed later with a raw grid_sample size error
+            raise ValueError(f"Face Stitch: the mask has {int(masks.shape[0])} frames but {b} frames are pasted - give "
+                             "one mask per crop, or a single mask for all.")
     face_rects = transform.subject_rect
 
     if device is None:
@@ -659,7 +665,7 @@ def stitch_refined_faces(
             return max(1, min(f, ch // 3))
 
         if masks is not None:
-            mk = masks[c0:c1].to(device).float()
+            mk = (masks if masks.shape[0] > 1 else masks.expand(b, -1, -1))[c0:c1].to(device).float()
             if mk.shape[-2:] != (ch, cw):
                 mk = F.interpolate(mk.unsqueeze(1), size=(ch, cw), mode="bilinear", align_corners=False)
             else:
@@ -759,6 +765,7 @@ def run_sam_face_masks(
     b, ch, cw, _ = crops.shape
     masks = torch.zeros((b, ch, cw), dtype=torch.float32)
     ok = 0
+    sam_error = ""
 
     if hasattr(sam_obj, "prepare_device"):
         sam_obj.prepare_device()
@@ -787,8 +794,9 @@ def run_sam_face_masks(
             img = (crops[i, ..., :3].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
             try:
                 det = sam_obj.predict(img, pts, [1], bbox, threshold)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - one bad frame falls back; the report says why (L9.447)
                 det = None
+                sam_error = sam_error or f"{type(exc).__name__}: {exc}"
             # a tensor / ndarray result has no single truth value (L9.447): test it by size, not bool()
             if isinstance(det, (torch.Tensor, np.ndarray)):
                 has = det.size > 0 if isinstance(det, np.ndarray) else det.numel() > 0
@@ -870,6 +878,8 @@ def run_sam_face_masks(
     if held:
         fall += (f"\nframes {spans(held)}: SAM gave no mask - held the nearest SAM mask, moved with the face "
                  "(experimental)")
+    if sam_error:
+        fall += f"\nSAM failed on at least one frame; first error: {sam_error[:300]}"
     report = (
         f"SAM masks: {ok}/{b} frames segmented ({b - ok} fell back: {len(boxed)} rectangle, {len(held)} held)"
         f"{fall}\n"

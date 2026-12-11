@@ -397,6 +397,27 @@ def restore_frames(
     differs from the plate, connected to the edit within ``cast_reach`` of the crop height)."""
     n = min(cropped_images.shape[0], original_images.shape[0], len(boxes))
     img_h, img_w = original_images.shape[1], original_images.shape[2]
+    edges = [tuple(int(round(b[k])) for k in ("x", "y", "width", "height")) for b in boxes[:n]]
+    for i, (x, y, w, h) in enumerate(edges):
+        if x >= img_w or y >= img_h or x + w <= 0 or y + h <= 0:
+            raise ValueError(f"H3 Plate Restore: the box of frame {i} ({x}, {y}, {w}x{h}) lies outside the "
+                             f"{img_w}x{img_h} plate.")
+    over = [max([0] + [-e[0] for e in edges]), max([0] + [e[0] + e[2] - img_w for e in edges]),
+            max([0] + [-e[1] for e in edges]), max([0] + [e[1] + e[3] - img_h for e in edges])]
+    if any(over):
+        # L9.447: a box reaching past the frame sliced a short (or wrapped) piece of the plate. Work on the plate
+        # extended by its edge pixels, then cut the extension off again.
+        left, right, top, bottom = over
+        ys = torch.arange(-top, img_h + bottom, device=original_images.device).clamp(0, img_h - 1)
+        xs = torch.arange(-left, img_w + right, device=original_images.device).clamp(0, img_w - 1)
+        big, big_mask, rep = restore_frames(
+            cropped_images[:n], original_images[:n][:, ys][:, :, xs],
+            [{**b, "x": b["x"] + left, "y": b["y"] + top} for b in boxes[:n]], edit_mask, grow_px, feather_px, register,
+            max_shift_px, colour, temporal_lag_check, device, mesh_knots=mesh_knots, cast_matte=cast_matte,
+            cast_reach=cast_reach)
+        rep["summary"] += f" WARNING: boxes reach past the plate (left/right/top/bottom {over} px)"
+        ry, rx = slice(top, top + img_h), slice(left, left + img_w)
+        return big[:, ry, rx].contiguous(), big_mask[:, ry, rx].contiguous(), rep
     out_dev = original_images.device
     out_dtype = original_images.dtype
     out = original_images[:n].clone()

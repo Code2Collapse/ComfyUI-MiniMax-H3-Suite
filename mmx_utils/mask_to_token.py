@@ -7,7 +7,7 @@ import math
 import torch
 import torch.nn.functional as F
 
-from .h3_grid import h3_pixel_frame_groups, snap_frame_count
+from .h3_grid import FRAME_PER_TOKEN, h3_pixel_frame_groups, snap_frame_count
 
 
 def vae_centre_crop(mask: torch.Tensor, factor: int) -> torch.Tensor:
@@ -125,7 +125,7 @@ def pixel_mask_to_h3_latent(
 def token_preview_upsample(latent_mask: torch.Tensor, height: int, width: int) -> torch.Tensor:
     """Upsample latent mask to pixel size for visualization."""
     t = latent_mask.shape[0]
-    fc = snap_frame_count(max(t * 4, 5))
+    fc = max(1, sum(FRAME_PER_TOKEN[k % 5] for k in range(t)))  # the frames these steps cover (t*4 gave a black tail)
     groups = h3_pixel_frame_groups(fc)
     out = torch.zeros((fc, height, width), dtype=latent_mask.dtype, device=latent_mask.device)
     for li, (start, end) in enumerate(groups):

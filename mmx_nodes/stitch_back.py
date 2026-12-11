@@ -140,6 +140,14 @@ class MiniMaxH3_StitchBack(io.ComfyNode):
         cw, ch = transform.canvas
         w, h = transform.src_size
         b = min(plate.shape[0], crops.shape[0], len(boxes))
+        if paste_mask is not None:                               # L9.447: one mask ran dry after the first 8 frames
+            if paste_mask.ndim == 2:
+                paste_mask = paste_mask.unsqueeze(0)
+            if paste_mask.shape[0] == 1:
+                paste_mask = paste_mask.expand(b, -1, -1)
+            elif paste_mask.shape[0] < b:
+                raise ValueError(f"H3 Stitch Back: paste_mask has {int(paste_mask.shape[0])} frames but {b} frames are "
+                                 "pasted - give one mask per crop, or a single mask for all.")
         crops, vae_note = cls._recover_vae_cut(plate, crops, boxes, int(cw), int(ch), b)
 
         if undetected_frames == "composite_anyway":

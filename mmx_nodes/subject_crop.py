@@ -668,4 +668,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             resize_mask=_resize_mask,
         )
         report = ledger_report(ledger, protect)
+        if n < max(counts.values()):                            # L9.447: was only in the log
+            report = (f"WARNING: frame counts differ ({got}): only the first {n} frames were pasted and returned, "
+                      f"the rest of the plate is missing from this output.\n{report}")
         return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")), out, ui={"text": [report]})

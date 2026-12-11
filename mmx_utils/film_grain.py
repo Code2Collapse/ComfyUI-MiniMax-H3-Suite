@@ -399,7 +399,9 @@ def grain_match(
         raise ValueError(f"FilmGrainMatch: generated must be IMAGE [B,H,W,3], got {tuple(generated.shape)}")
     if plate.dim() != 4 or plate.shape[-1] < 3:
         raise ValueError(f"FilmGrainMatch: plate must be IMAGE [B,H,W,3], got {tuple(plate.shape)}")
+    counts = (int(plate.shape[0]), int(generated.shape[0]))
     plate, generated, mask = _align(plate, generated, mask)
+    dropped = counts[0] not in (1, counts[1])
     plate = plate.to(generated.device)
     a = feather_mask(mask, feather_px) if alpha is None else alpha.to(generated.device).float()
     zeros = torch.zeros_like(generated[..., :3])
@@ -424,7 +426,9 @@ def grain_match(
     grain = synthesize_grain(gen_luma, plate_prof, missing, seed, temporal).to(generated.device)
     grain = grain * a.unsqueeze(-1)
     rgb = generated[..., :3].float()
-    added = (rgb + grain).clamp(0.0, 1.0)
+    # grain never pushes a 0-1 pixel out of 0-1, and never clips light that was already outside it: scene-linear / HDR
+    # values above 1 (or below 0) used to be cut to 1 (0) inside the mask only (L9.447). Same result for 0-1 input.
+    added = torch.minimum(torch.maximum(rgb + grain, rgb.clamp(max=0.0)), rgb.clamp(min=1.0))
     keep = (a <= 0.0).unsqueeze(-1)
     out_rgb = torch.where(keep, rgb, added).to(generated.dtype)
     out = torch.cat([out_rgb, generated[..., 3:]], dim=-1) if generated.shape[-1] > 3 else out_rgb
@@ -436,6 +440,8 @@ def grain_match(
         "plate": plate_prof, "generated_inside_mask": gen_prof,
         "missing_std": {c: [round(v, 6) for v in missing[c]] for c in _COMPONENTS},
     }
+    if dropped:
+        report["frame_counts"] = {"plate": counts[0], "generated": counts[1], "used": int(generated.shape[0])}
     return out, (out_rgb.float() - rgb), report
 
 
@@ -443,7 +449,10 @@ def summary_text(report: dict[str, Any]) -> str:
     if "skipped" in report:
         return f"Film grain match skipped: {report['skipped']}."
     p = report["plate"]["components"]
-    lines = [f"Plate grain measured on {report['plate']['pixels']} px outside the mask."]
+    fc = report.get("frame_counts")
+    lines = [] if not fc else [f"WARNING: plate has {fc['plate']} frames and generated {fc['generated']}: only the first "
+                               f"{fc['used']} were processed and returned."]
+    lines += [f"Plate grain measured on {report['plate']['pixels']} px outside the mask."]
     for c in _COMPONENTS:
         d = p[c]
         bands = ", ".join(f"{v:.4f}" for v in d["band_std"])

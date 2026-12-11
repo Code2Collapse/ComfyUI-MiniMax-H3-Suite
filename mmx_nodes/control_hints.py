@@ -16,6 +16,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.affine_transform import affine_crop_batch
 from mmx_utils.canny_torch import canny_torch
+from mmx_utils.depth_backends import fit_hints_to_plate
 from mmx_utils.device import run_with_cpu_fallback
 from mmx_utils.transform_types import H3Transform, H3TransformType
 
@@ -128,7 +129,10 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
                     src = plate_hints
                     if src.ndim == 3:
                         src = src.unsqueeze(0)
-                    src = src[c0:c1].to(dev)
+                    if 1 < src.shape[0] < b:                    # said here: the chunk below only knows its own frames
+                        raise ValueError(f"plate_hints has {int(src.shape[0])} frames but the plate has {b}. Make the "
+                                         "hints from the same frames as the plate (or give one frame for a still).")
+                    src = fit_hints_to_plate(src if src.shape[0] == 1 else src[c0:c1], chunk_plate, "plate_hints").to(dev)
                 else:
                     src = canny_torch(
                         chunk_plate,

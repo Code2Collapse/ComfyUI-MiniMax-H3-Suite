@@ -35,13 +35,30 @@ def _to_bhwc(image: torch.Tensor) -> torch.Tensor:
     return image
 
 
+def fit_hints_to_plate(hints: torch.Tensor, plate: torch.Tensor, name: str) -> torch.Tensor:
+    """Wired hints at the plate's size and length (L9.447). The crop boxes are in plate pixels, so hints at another
+    resolution were cut at the wrong place; a short batch gave fewer frames than the transform. Hints that already
+    match come back untouched; one hint frame serves every plate frame; extra frames are left for the caller."""
+    n, h, w = int(plate.shape[0]), int(plate.shape[1]), int(plate.shape[2])
+    if int(hints.shape[0]) == 1 and n > 1:
+        hints = hints.expand(n, -1, -1, -1)
+    if int(hints.shape[0]) < n:
+        raise ValueError(f"{name} has {int(hints.shape[0])} frames but the plate has {n}. Make the hints from the same "
+                         "frames as the plate (or give one frame for a still).")
+    if tuple(hints.shape[1:3]) != (h, w):
+        hints = F.interpolate(hints.movedim(-1, 1).float(), size=(h, w), mode="bilinear", align_corners=False,
+                              antialias=True).movedim(1, -1).to(hints.dtype)
+    return hints
+
+
 def passthrough_depth_plate(image: torch.Tensor, passthrough_hints: torch.Tensor | None) -> torch.Tensor:
     """External depth hints when wired; otherwise a LUMINANCE proxy (brightness, not depth - the report says so)."""
     if passthrough_hints is not None:
         hints = passthrough_hints
         if hints.ndim == 3:
             hints = hints.unsqueeze(0)
-        return hints[..., :3] if hints.shape[-1] >= 3 else hints.repeat(1, 1, 1, 3)
+        return fit_hints_to_plate(hints[..., :3] if hints.shape[-1] >= 3 else hints[..., :1].repeat(1, 1, 1, 3),
+                                  _to_bhwc(image), "passthrough_hints")
     img = _to_bhwc(image)
     gray = img[..., :3].mean(dim=-1, keepdim=True)
     return gray.repeat(1, 1, 1, 3)
