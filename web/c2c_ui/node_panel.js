@@ -5,7 +5,7 @@
  */
 
 import { ensureStyles } from "./theme.js";
-import { adaptiveCanvasOnly, installResizeFloor, measureRootContent } from "./nodes2.js";
+import { adaptiveCanvasOnly, installResizeFloor, keepShownHeight, measureRootContent } from "./nodes2.js";
 
 const PANEL_STYLE_ID = "c2c-ui-panel-vue-row";
 
@@ -24,9 +24,15 @@ function ensurePanelRowStyle() {
     style.textContent = [
         ".lg-node-widget div:has(> div > .c2c-ui-panel){align-self:stretch;grid-template-rows:minmax(0,1fr);min-height:0;}",
         ".lg-node-widget div:has(> .c2c-ui-panel){min-height:0;height:100%;}",
-        ".lg-node-widget .c2c-ui.c2c-ui-panel{min-height:0;max-height:100%;overflow:hidden;box-sizing:border-box;}",
+        ".lg-node-widget .c2c-ui-panel{min-height:0;max-height:100%;overflow:hidden;box-sizing:border-box;}",
     ].join("");
     document.head.appendChild(style);
+}
+
+/** The same for a DOM widget that does not come from mountPanel: it fills its Nodes 2.0 row and stays inside it. */
+export function fillVueRow(root) {
+    root.classList.add("c2c-ui-panel");
+    ensurePanelRowStyle();
 }
 
 /**
@@ -62,6 +68,8 @@ export function mountPanel(node, name, root, opts) {
 
     widget.computeSize = (w) => [w, reserved];
     adaptiveCanvasOnly(widget);
+
+    keepShownHeight(node);
 
     const uninstallFloor = installResizeFloor(root, measureRootContent);
 

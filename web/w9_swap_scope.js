@@ -314,6 +314,8 @@ function build(node) {
   panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
   st.fit = () => {
     if (!root.isConnected || root.offsetParent === null) return;      // hidden, collapsed or below the LOD zoom
+    // right after undo / paste the panel has no real width yet: the text wraps per letter and measured 5,500 px
+    if (root.offsetWidth < Math.min(160, node.size[0] / 2)) return;                   // the ResizeObserver paints again
     const h = Math.max(PANEL_MIN, Math.ceil(measureRootContent(root)));
     if (Math.abs(h - need) < 2) return;
     need = h;
