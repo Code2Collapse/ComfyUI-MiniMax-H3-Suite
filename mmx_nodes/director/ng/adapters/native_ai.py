@@ -84,7 +84,7 @@ def request_prompt(action, payload, config):
 def native_request(provider, action, request_json):
     if not isinstance(provider, NativeAIProvider):
         raise ValueError("Select CLIP / Encoder on the connected H3 AI Loader.")
-    payload = json.loads(request_json)
+    payload = _request_payload(request_json, action, {"analyze": ("media", "widgets"), "write": ("director",)}.get(action, ()))
     prompt, media = request_prompt(action, payload, provider.config)
     graph = GraphBuilder()
     clip = provider.clip
@@ -123,7 +123,7 @@ def native_request(provider, action, request_json):
 _REQ_KEYS = {"build": ("director", "contexts"), "direct": ("director", "contexts"), "storyboard": ("contexts",)}
 
 
-def _request_payload(request_json, action):
+def _request_payload(request_json, action, also=()):
     """The request the Studio sent with this job; empty / non-JSON / incomplete input fails in words."""
     raw = str(request_json or "").strip()
     if not raw:
@@ -138,6 +138,7 @@ def _request_payload(request_json, action):
     if not isinstance(payload, dict):
         raise ValueError("H3 AI Suggestion: request_json must be a JSON object. Start the request from the H3 Studio.")
     need = _REQ_KEYS.get(action, () if action in ("write", "analyze") else ("director", "contexts"))
+    need = (*need, *also)
     missing = [k for k in need if k not in payload]
     if missing:
         raise ValueError(f"H3 AI Suggestion: request_json for '{action}' is missing {', '.join(missing)}. Start the "

@@ -335,8 +335,19 @@ class MiniMaxH3_RemakePrefix(io.ComfyNode):
         k = int(prefix_frames)
         at = len(prefix) - k if int(prefix_at) < 0 else int(prefix_at)
         px = prefix[at:at + k, ..., :3]
+        if not getattr(latent["samples"], "is_nested", False):
+            raise ValueError(f"{who}: the latent must be an H3 video + audio latent. Connect the latent of H3 Remake "
+                             "Conditioning or H3 Remake Replace.")
         video, audio = latent["samples"].unbind()
-        vmask, amask = latent["noise_mask"].unbind()
+        mask = latent.get("noise_mask")
+        if mask is None:                                         # no mask = everything is generated
+            vmask = torch.ones_like(video)
+            amask = torch.ones_like(audio)
+        elif getattr(mask, "is_nested", False):
+            vmask, amask = mask.unbind()
+        else:
+            raise ValueError(f"{who}: the latent's noise mask covers one stream only. Connect the latent of H3 Remake "
+                             "Conditioning or H3 Remake Replace.")
         if k % 17 or R.prefix_rows(k) >= video.shape[2]:
             raise ValueError(f"{who}: prefix_frames must be 17m and shorter than the render, got {k}.")
         want = (k, video.shape[3] * 16, video.shape[4] * 16)
