@@ -3,8 +3,8 @@
 ## Unreleased
 
 ### Added (L9.512, 2026-12-11)
-- **H3 Subject Uncrop: colour lock.** New optional inputs at the end: `colour_lock` (off / match / match + edge), `lock_strength`, `edge_cleanup`, `steady_mask`, `check_view`, `time_smooth`, `ring_gap`, `ring_width`,
-  `edge_reach`; new last output `check_view`. Off (the default) runs the code from before, bit for bit. The controls
+- **H3 Subject Uncrop: colour lock.** New optional inputs at the end: `colour_lock` (off / match / match + edge), `lock_strength`, `hide_old_subject`, `steady_mask`, `check_view`, `time_smooth`, `ring_gap`, `ring_width`,
+  `edge_reach`, `rim_colour_cleanup` (off); new last output `check_view`. Off (the default) runs the code from before, bit for bit. The controls
   only show while the lock is on. Maths in `mmx_utils/seam_lock.py`.
 
 ### Changed (D0.48 consolidation slice 11, 2026-12-07)

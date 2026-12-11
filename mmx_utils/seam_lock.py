@@ -14,8 +14,8 @@ generated crop before the paste:
             with depth; limited, and blind to the pixels step 1 rejected.
 4. edge     a short feather where a long one would show the replaced subject through the new one; decided per spot and
             steadied over time. It only chooses between plate and generated picture, it never makes a colour up.
-            Optional, off by default: pull a coloured halo in the outermost pixels to the subject's colour. Nothing in the
-            picture tells a halo from a real coloured trim, so that stays the user's decision.
+            Optional, off by default: take out a thin coloured halo whose colour is found nowhere else near it. A real
+            trim that exists only on the rim looks the same, so that stays the user's decision.
 5. mask     optional: mask edge steadied over time with optical flow of the PLATE (never of the generated clip).
 
 Everything is added as a difference to the encoded pixels, nothing is clamped: zero correction returns the input bits
@@ -48,9 +48,9 @@ SCALE_FLOOR = 0.004        # robust scale never below the VAE's own noise
 RIM = 4.0                  # px: depth the opt-in rim clean-up works at full strength (gone at twice that)
 MATRIX_SIGMA = 8.0         # frames
 CUT_LEVEL = 0.10
-GHOST = (0.03, 0.08)       # Oklab: how different the old picture must be before it counts as "showing through"
+GHOST = (0.05, 0.12)       # Oklab: how different the old picture must be before it counts as "showing through"
 HALO = (0.04, 0.08)        # Oklab: how far a rim colour must be from every colour nearby to count as halo
-EDGE_BLUR = 3.0            # px
+EDGE_BLUR = 1.5            # px
 EDGE_TIME = 2.5            # frames
 FIT_SAMPLES = 8000         # ring pixels per frame the fit reads (evenly spread; 15 numbers do not need more)
 F64 = torch.float64

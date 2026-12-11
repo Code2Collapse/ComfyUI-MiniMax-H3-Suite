@@ -562,10 +562,11 @@ _LOCK_INPUTS = [
                  tooltip="How far into the mask the edge correction reaches before it has faded out, in pixels.",
                  extra_dict={"c2c_section": "Lock details", "c2c_show_if": {"colour_lock": [LOCK_MODES[2]]}}),
     io.Float.Input("rim_colour_cleanup", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
-                   tooltip="Off by default. Takes colour out of the outermost 4-8 pixels of the subject when it matches "
-                           "neither the subject's inside nor the background: a coloured halo drawn by the model. It "
-                           "cannot tell a halo from a REAL coloured trim, piping, shoe or shaded cloth and will fade those "
-                           "too. Raise it only when you see a halo, and check the edge.",
+                   tooltip="Off by default. Takes a thin coloured halo out of the outermost 4-8 pixels inside the mask. It only "
+                           "acts where that colour is found neither deeper inside the subject nor around the mask in the "
+                           "generated picture. A REAL trim or piping that exists only on the rim looks the same and is "
+                           "faded too. A halo in a colour the subject also has is left alone. Raise it only when you see "
+                           "a halo, and check the edge.",
                    extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
 ]
 

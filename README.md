@@ -598,9 +598,13 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   the generated crop and the plate from unchanged pixels around the mask and removes it; `match + edge` also
   evens out what is left at the mask edge. Robust to new shadows, bounce light and smoke in the ring, steady over time,
   reset at cuts; pixels outside the mask stay bit-exact in the protecting modes and values above 1 survive.
-  `edge_cleanup` stops the feather from showing the OLD subject through the new one. On two real H3 renders (feather 16)
-  that was the main cause of a dark or coloured rim: 47 % and 34 % of the old picture in the edge band, 15 % and 5 % with
-  the lock. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
+  `hide_old_subject` (on with the lock, `exact outside mask` only) shortens the feather where it would show the OLD
+  subject through the new one; it changes no colour. On two real H3 renders (feather 16) that was the main cause of a dark
+  or coloured rim: 47 % and 34 % of the old picture in the edge band, 17 % and 13 % with the lock. The price: a little
+  more of the generated background shows right inside the mask edge (its difference from the plate there goes from 0.9 to
+  1.2 and 0.8 to 1.0, Oklab x100). `rim_colour_cleanup` (off) takes out a thin coloured halo whose colour is found
+  nowhere else near it; a real trim that exists only on the rim fades too. Bounce light still ends at the mask edge:
+  outside it the plate stays exact. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
   after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
   that needs a larger mask and a new render, no composite can fix it.
 - **H3 Drift QC** placement (appended inputs `source_subject_mask`, `output_subject_mask`, `bboxes`; output
