@@ -594,6 +594,15 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   crop mask bit-exact (the feather runs inside the mask edge), `soft mask edge` blends by the mask's own values,
   `whole crop` replaces the box. A `report` / `ledger_json` say per frame what was kept exactly, blended and replaced
   and the largest change measured where the original was kept (0 = bit-exact).
+- **H3 Subject Uncrop** `colour_lock` (appended, off by default; L9.512): `match` learns the colour difference between
+  the generated crop and the plate from unchanged pixels around the mask and removes it; `match + edge` also
+  evens out what is left at the mask edge. Robust to new shadows, bounce light and smoke in the ring, steady over time,
+  reset at cuts; pixels outside the mask stay bit-exact in the protecting modes and values above 1 survive.
+  `edge_cleanup` stops the feather from showing the OLD subject through the new one. On two real H3 renders (feather 16)
+  that was the main cause of a dark or coloured rim: 47 % and 34 % of the old picture in the edge band, 15 % and 5 % with
+  the lock. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
+  after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
+  that needs a larger mask and a new render, no composite can fix it.
 - **H3 Drift QC** placement (appended inputs `source_subject_mask`, `output_subject_mask`, `bboxes`; output
   `placement_json`): where the new subject sits against the old one - centre and box-edge shift per frame, in plate
   pixels with the crop boxes.

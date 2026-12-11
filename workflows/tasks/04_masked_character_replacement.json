@@ -1633,7 +1633,7 @@
    ],
    "size": [
     270,
-    164
+    184
    ],
    "flags": {},
    "order": 23,
@@ -1704,6 +1704,12 @@
      "localized_name": "ledger_json",
      "name": "ledger_json",
      "type": "STRING",
+     "links": null
+    },
+    {
+     "localized_name": "check_view",
+     "name": "check_view",
+     "type": "IMAGE",
      "links": null
     }
    ],

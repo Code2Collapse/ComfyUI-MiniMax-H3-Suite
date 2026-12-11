@@ -480,3 +480,11 @@ owner's packs. That code needs no third-party credit. Shared CNP code is carried
 - **Licence:** GPL-3.0 (same as this pack)
 - **Ported into this pack (L9.470, experimental):** `mmx_utils/empty_image_cond.py`, used by the opt-in
   `empty_image_conditioning` input of H3 Text to Image Prepare (default off). The per-token prompt weights were not ported.
+
+## ComfyUI-AusBoss (idea: colour drift learned from the pixels an edit kept)
+
+- **Source:** [ComfyUI-AusBoss](https://github.com/ausboss/ComfyUI-AusBoss) by ausboss, `nodes/_color_helpers.py`
+  (`_kept_fit`), commit 234bc7b
+- **Licence:** MIT, Copyright (c) 2026 ausboss
+- **Used in this pack (L9.512):** the idea only, in `mmx_utils/seam_lock.py` (the colour lock of H3 Subject Uncrop). The
+  fit, time handling, edge membrane and edge clean-up are original code.
