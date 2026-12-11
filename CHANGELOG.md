@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed (bug hunt 2026-12-11, L9.447)
+- **Seeds:** H3 Director, H3 Director Studio, NG Chunk Sequence, Enhance Prompt, H3 Vision and Detail Match start with a
+  fixed seed. Saved workflows keep their stored choice; while a seed row is hidden it does not change after a queue
+  (the section chip says "Seed (paused)"; open the section to let it change again).
+- **Swap Control** no longer grows to thousands of pixels after undo; new nodes store their shown height in Nodes 2.0.
+- **Example workflows:** saved again with real node sizes, so no node lies on another one.
+- Clear messages instead of raw errors in H3 Remake Prefix, H3 AI Request, NG Chunk Sampling and NG Resume Chunk.
+- 57 checked findings in audio, sampling, crop / mask, file and QC nodes. New refusals: a mask with fewer frames than the
+  clip, LoRA output names outside the loras folder, and HDR folders outside the media roots when other machines can
+  reach the server. H3 QC Gate no longer counts soft mask edges as outside pixels.
+
 ### Added (L9.512, 2026-12-11)
 - **H3 Subject Uncrop: colour lock.** New optional inputs at the end: `colour_lock` (off / match / match + edge), `lock_strength`, `hide_old_subject`, `steady_mask`, `check_view`, `time_smooth`, `ring_gap`, `ring_width`,
   `edge_reach`, `rim_colour_cleanup` (off); new last output `check_view`. Off (the default) runs the code from before, bit for bit. The controls
