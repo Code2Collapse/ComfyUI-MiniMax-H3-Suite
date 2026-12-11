@@ -55,7 +55,6 @@
  */
 import { app, api, setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./shared.js";
 import { parseInputRule, ruleAllows, watchedBy } from "./mmx_layout_rules.js";
-import { keepShownHeight } from "./c2c_ui/nodes2.js";
 
 const OWNER = "MiniMaxSuite";
 const STATUS_ROUTES = ["/c2c/node_status", "/mmx/node_status"];
@@ -379,14 +378,6 @@ function attach(node) {
     hookWidgets(node, spec);
     schedule(node);
 }
-
-// Nodes 2.0: a new node stores the height it is shown with. Runs also when the CNP copy of this engine is the active one.
-app.registerExtension({
-    name: "MiniMaxH3.ShownHeight",
-    nodeCreated(node) {
-        if (/^(NG|MiniMaxH3_)/.test(node?.comfyClass || "")) keepShownHeight(node);
-    },
-});
 
 if (!globalThis.__c2cNodeLayoutExt) {
     globalThis.__c2cNodeLayoutExt = true;
