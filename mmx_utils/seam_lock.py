@@ -12,8 +12,10 @@ generated crop before the paste:
             separate parts of the ring agree), and nothing crosses a scene cut.
 3. membrane what is left of the difference next to the mask, low frequencies only, spread into the edit and faded out
             with depth; limited, and blind to the pixels step 1 rejected.
-4. edge     a short feather where a long one would show the replaced subject through the new one (the larger effect),
-            and the chroma in the edge band that is neither subject nor background colour removed.
+4. edge     a short feather where a long one would show the replaced subject through the new one; decided per spot and
+            steadied over time. It only chooses between plate and generated picture, it never makes a colour up.
+            Optional, off by default: pull a coloured halo in the outermost pixels to the subject's colour. Nothing in the
+            picture tells a halo from a real coloured trim, so that stays the user's decision.
 5. mask     optional: mask edge steadied over time with optical flow of the PLATE (never of the generated clip).
 
 Everything is added as a difference to the encoded pixels, nothing is clamped: zero correction returns the input bits
@@ -43,8 +45,12 @@ MAX_OFFSET = 0.12          # Oklab: a larger drift is new content, not drift
 MAX_GAIN = 0.35            # largest singular value of the matrix
 MAX_MEMBRANE = 0.08
 SCALE_FLOOR = 0.004        # robust scale never below the VAE's own noise
+RIM = 4.0                  # px: depth the opt-in rim clean-up works at full strength (gone at twice that)
 MATRIX_SIGMA = 8.0         # frames
 CUT_LEVEL = 0.10
+GHOST = (0.03, 0.08)       # Oklab: how different the old picture must be before it counts as "showing through"
+EDGE_BLUR = 3.0            # px
+EDGE_TIME = 2.5            # frames
 FIT_SAMPLES = 8000         # ring pixels per frame the fit reads (evenly spread; 15 numbers do not need more)
 F64 = torch.float64
 
@@ -57,7 +63,8 @@ class LockSettings:
     ring_gap: int = 12
     ring_width: int = 32
     edge_reach: int = 48
-    edge_cleanup: float = 0.0
+    hide_old_subject: float = 0.0
+    rim_colour_cleanup: float = 0.0
     steady_mask: float = 0.0
     view: str = "off"
 
@@ -227,6 +234,7 @@ class Frame:
     diff: torch.Tensor | None = None      # plate - generated
     ring: torch.Tensor | None = None      # [h, w] 0 / 1 evidence
     weight: torch.Tensor | None = None    # ring x robust weight (after fit)
+    mask: torch.Tensor | None = None
 
 
 def _evidence(mask: torch.Tensor | None, h: int, w: int, s: LockSettings, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -259,13 +267,12 @@ def measure(gen: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor | None, s
     size = (max(1, h // k), max(1, w // k))
     ring = (_down(ring, size) > 0.99).float()
     fr = Frame(False, _down(depth_inside(edit), size), float(ring.mean()))
-    if float(ring.sum()) < 64:
-        return fr
     g = linear_srgb_to_oklab(_down(srgb_to_linear(gen[..., :3]), size))
     p = linear_srgb_to_oklab(_down(srgb_to_linear(plate[..., :3]), size))
     ring = ring * (torch.isfinite(g).all(-1) & torch.isfinite(p).all(-1))
     g, p = torch.nan_to_num(g), torch.nan_to_num(p)
     fr.ok, fr.gen, fr.diff, fr.ring = float(ring.sum()) >= 64, g, p - g, ring
+    fr.mask = None if mask is None else _down(mask, size)
     return fr
 
 
@@ -427,43 +434,72 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
 
 # ── edge clean-up ────────────────────────────────────────────────────────────────────────────────────────────────
 
-def clean_edge(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, alpha: torch.Tensor, feather: int,
-               amount: float, exact: bool) -> tuple[torch.Tensor, torch.Tensor]:
-    """(generated crop with the edge fringe pulled to the interior's chroma, alpha)."""
-    if amount <= 0:
-        return rgb, alpha
-    band = float(max(4, min(int(feather), 12)))
+def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None], shots: list[int], s: LockSettings,
+                scales: list[float], feather: int) -> list[torch.Tensor | None]:
+    """Per frame [h, w] 0..1 on the measuring grid: where the paste should use a 2 px edge and not the long feather.
+
+    The long feather mixes in the plate, which inside the mask still shows the OLD subject (measured on real H3 renders:
+    34-47 % of it in the edge band at feather 16). Where the generated picture differs from the plate inside the mask
+    much more than just outside it, there is no seam to hide. Matching background keeps its long feather. The decision is
+    averaged over neighbouring frames, so a spot does not switch back and forth."""
+    if feather <= 2 or s.hide_old_subject <= 0:
+        return [None] * len(frames)
+    n, shot, band = len(frames), shot_numbers(shots, len(frames)), float(max(4, min(int(feather), 12)))
+    parts: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+    for i, f in enumerate(frames):
+        if f.mask is None or not bool((f.mask > 0.5).any()):
+            parts.append(None)
+            continue
+        px = 1.0 / scales[i]
+        d = f.diff
+        if s.strength > 0 and bool(m["known"][i]):
+            d = d - s.strength * (correction(f.gen, m, i) + (0.0 if fields[i] is None else fields[i]))
+        out_mean, od = local_mean(d, (f.mask <= 0.02).float(), max(0.7, 0.75 * band * px))
+        in_mean, _ = local_mean(d, (f.mask > 0.5).float(), max(0.7, 0.5 * band * px))
+        ratio = out_mean.norm(dim=-1) / in_mean.norm(dim=-1).clamp_min(1e-4)
+        agree = (1.0 - smoothstep(ratio, 0.2, 0.6)) * (od / (od + 0.02))
+        ghost = smoothstep(blur(d, max(0.6, 2.0 * px)).norm(dim=-1), *GHOST)
+        zone = ((f.inside > 0) & (f.inside <= feather + 4)).float()
+        sg = max(0.6, EDGE_BLUR * px)
+        parts.append((blur(agree * ghost * zone, sg), blur(zone, sg)))
+    sig = 0.2 + EDGE_TIME * s.time_smooth
+    out: list[torch.Tensor | None] = []
+    for i in range(n):
+        if parts[i] is None:
+            out.append(None)
+            continue
+        num, den = (t.clone() for t in parts[i])
+        for j in range(max(0, i - 6), min(n, i + 7)):
+            if j == i or parts[j] is None or shot[j] != shot[i] or s.time_smooth <= 0:
+                continue
+            g = math.exp(-((j - i) ** 2) / (2 * sig * sig))
+            pair = torch.stack(parts[j])
+            if pair.shape[1:] != num.shape:                              # the crop box follows the subject: same place in it
+                pair = F.interpolate(pair[None], size=num.shape, mode="bilinear", align_corners=False)[0]
+            num, den = num + g * pair[0], den + g * pair[1]
+        out.append(num / den.clamp_min(1e-4) * (den > 1e-3))
+    return out
+
+
+def clean_rim(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, amount: float) -> torch.Tensor:
+    """Opt-in: the chroma of the outermost pixels of the subject that lies on neither the subject's nor the background's
+    colour is taken out. A real trim looks exactly like that too, so this must never run unasked."""
     depth = depth_inside((mask > 0.5).float())
-    core = ((mask > 0.98) & (depth > band)).float()
-    if float(core.sum()) < 32:
-        return rgb, alpha
-    lab = to_lab(rgb)
-    d = lab - to_lab(plate)
-    differs = smoothstep(blur(d, 1.5).norm(dim=-1), 0.02, 0.06)          # background that matches needs nothing
-    solid, sd = local_mean(lab, core, band)
-    around, ad = local_mean(to_lab(plate), (mask <= 0.02).float(), band)
+    core = ((mask > 0.98) & (depth > 2 * RIM)).float()
+    if amount <= 0 or float(core.sum()) < 32:
+        return rgb
+    lab, old = to_lab(rgb), to_lab(plate)
+    differs = smoothstep(blur(lab - old, 1.5).norm(dim=-1), 0.02, 0.06)  # background that matches needs nothing
+    solid, sd = local_mean(lab, core, 2 * RIM)
+    around, ad = local_mean(old, (mask <= 0.02).float(), 2 * RIM)
     have, _ = local_mean(lab, (mask > 0.02).float(), 1.5)
-    # An honest edge colour is a mix of the solid subject and the background behind it. Only the part that is NOT on the
-    # line between the two is fringe, so hair and soft edges keep their colour.
     line = (solid - around)[..., 1:]
     t = (((have - around)[..., 1:] * line).sum(-1) / (line * line).sum(-1).clamp_min(1e-8)).clamp(0, 1)
     fringe = have[..., 1:] - around[..., 1:] - t[..., None] * line
-    w = (1.0 - smoothstep(depth, band, 2.0 * band)) * (mask > 0.02) * differs * (sd / (sd + 0.02)) * (ad / (ad + 0.02))
+    w = (1.0 - smoothstep(depth, RIM, 2.0 * RIM)) * (mask > 0.02) * differs * (sd / (sd + 0.02)) * (ad / (ad + 0.02))
     delta = torch.zeros_like(lab)                                        # chroma only: rim light keeps its brightness
     delta[..., 1:] = -fringe * (w * amount)[..., None]
-    rgb = add_lab(rgb, lab, delta)
-    if exact and feather > 2:
-        # The long feather mixes in the plate, which inside the mask still shows the OLD subject (measured on real H3
-        # renders: 34-47 % of it in the edge band at feather 16). Where the generated picture differs from the plate
-        # inside the mask much more than just outside it, there is no seam to hide: use a 2 px edge there.
-        out_mean, od = local_mean(d, (mask <= 0.02).float(), 0.75 * band)
-        in_mean, _ = local_mean(d, (mask > 0.5).float(), 0.5 * band)
-        old = in_mean.norm(dim=-1)
-        agree = (1.0 - smoothstep(out_mean.norm(dim=-1) / old.clamp_min(1e-4), 0.2, 0.6)) * (od / (od + 0.02))
-        ghost = smoothstep(blur(d, 2.0).norm(dim=-1), 0.03, 0.08)        # per spot: matching background keeps its feather
-        short = inward_feather(mask, 2).to(alpha)
-        alpha = alpha + (short - alpha).clamp_min(0) * (agree * ghost * amount).to(alpha)
-    return rgb, alpha
+    return add_lab(rgb, lab, delta)
 
 
 # ── the whole paste ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -526,6 +562,8 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     model = fit(frames, shots, s)
     scales = [r[2] / max(1, f.inside.shape[1]) for r, f in zip(rects, frames)]
     fields = membranes(frames, model, shots, s, scales) if s.mode == LOCK_MODES[2] else [None] * n
+    exact = protect == "exact outside mask"
+    short = short_edges(frames, model, fields, shots, s, scales, feather) if exact and box_masks else [None] * n
 
     out, ledger, views, err, drift, past = originals.clone(), [], [], [], [], []
     for i in range(n):
@@ -543,8 +581,11 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             new = add_lab(gen, lab, delta * s.strength)
         if m is not None:
             past.append(painted_past(to_lab(new) - to_lab(plate), m))
-        if s.edge_cleanup > 0 and m is not None:
-            new, alpha = clean_edge(new, plate, m, alpha, feather, s.edge_cleanup, protect == "exact outside mask")
+        if s.rim_colour_cleanup > 0 and m is not None:
+            new = clean_rim(new, plate, m, s.rim_colour_cleanup)
+        if short[i] is not None:
+            use = F.interpolate(short[i][None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)
+            alpha = alpha + (inward_feather(m, 2).to(alpha) - alpha).clamp_min(0) * (use * s.hide_old_subject).to(alpha)
 
         def paste(top, a):
             c = min(top.shape[-1], plate.shape[-1])

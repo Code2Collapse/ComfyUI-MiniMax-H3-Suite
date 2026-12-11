@@ -529,12 +529,13 @@ _LOCK_INPUTS = [
     io.Float.Input("lock_strength", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
                    tooltip="How much of the measured colour difference is removed. 1 = all of it.",
                    extra_dict={"c2c_show_if": _LOCK_ON}),
-    io.Float.Input("edge_cleanup", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
-                   tooltip="Cleans the inside of the mask edge. With 'exact outside mask' the feather mixes the old "
-                           "subject into the edge of the new one - the usual cause of a dark or coloured rim; this stops "
-                           "that wherever the new picture already fits its surroundings. It also removes rim colour that "
-                           "belongs to neither the subject nor the background. 0 = off. Lower it if fine hair looks cut.",
-                   extra_dict={"c2c_show_if": _LOCK_ON}),
+    io.Float.Input("hide_old_subject", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="For 'exact outside mask'. The feather runs inside the mask, where the original video still "
+                           "shows the OLD subject, so it mixes that into the edge of the new one - the usual cause of a "
+                           "dark or coloured rim. This shortens the feather there and keeps it long where the background "
+                           "matches. It does not change any colour of the new subject. 0 = always the full feather. Lower "
+                           "it if fine hair looks cut.",
+                   extra_dict={"c2c_show_if": {**_LOCK_ON, "protect": ["exact outside mask"]}}),
     io.Float.Input("steady_mask", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                    tooltip="Calms a mask whose edge jumps from frame to frame, following the motion of the original "
                            "video. 0 = use the mask exactly as given. When it is on, 'outside the mask' means outside "
@@ -560,6 +561,12 @@ _LOCK_INPUTS = [
     io.Int.Input("edge_reach", default=48, min=1, max=1024, optional=True,
                  tooltip="How far into the mask the edge correction reaches before it has faded out, in pixels.",
                  extra_dict={"c2c_section": "Lock details", "c2c_show_if": {"colour_lock": [LOCK_MODES[2]]}}),
+    io.Float.Input("rim_colour_cleanup", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="Off by default. Takes colour out of the outermost 4-8 pixels of the subject when it matches "
+                           "neither the subject's inside nor the background: a coloured halo drawn by the model. It "
+                           "cannot tell a halo from a REAL coloured trim, piping, shoe or shaded cloth and will fade those "
+                           "too. Raise it only when you see a halo, and check the edge.",
+                   extra_dict={"c2c_section": "Lock details", "c2c_show_if": _LOCK_ON}),
 ]
 
 
@@ -602,9 +609,9 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
 
     @classmethod
     def execute(cls, cropped_images, original_images, bboxes, feather, cropped_masks=None,
-                protect=PROTECT_MODES[0], colour_lock=LOCK_MODES[0], lock_strength=1.0, edge_cleanup=1.0,
+                protect=PROTECT_MODES[0], colour_lock=LOCK_MODES[0], lock_strength=1.0, hide_old_subject=1.0,
                 steady_mask=0.0, check_view=VIEWS[0], time_smooth=0.65, ring_gap=12, ring_width=32,
-                edge_reach=48) -> io.NodeOutput:
+                edge_reach=48, rim_colour_cleanup=0.0) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -638,7 +645,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             raise ValueError(f"colour_lock must be one of {', '.join(LOCK_MODES)}, got {colour_lock!r}")
         if colour_lock != LOCK_MODES[0]:
             s = LockSettings(colour_lock, float(lock_strength), float(time_smooth), int(ring_gap), int(ring_width),
-                             int(edge_reach), float(edge_cleanup), float(steady_mask), check_view)
+                             int(edge_reach), float(hide_old_subject), float(rim_colour_cleanup),
+                             float(steady_mask), check_view)
             out, ledger, info, view = run_with_cpu_fallback(
                 lambda dev: locked_paste_frames(cropped_images, original_images, boxes, feather, cropped_masks, protect, s,
                                                 resize_image=_resize_image, resize_mask=_resize_mask, device=dev),
