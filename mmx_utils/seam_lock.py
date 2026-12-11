@@ -49,6 +49,7 @@ RIM = 4.0                  # px: depth the opt-in rim clean-up works at full str
 MATRIX_SIGMA = 8.0         # frames
 CUT_LEVEL = 0.10
 GHOST = (0.05, 0.12)       # Oklab: how different the old picture must be before it counts as "showing through"
+CUT_DEPTH = (12.0, 20.0)   # px: past this depth a very different old picture is never mixed in, whatever is outside
 HALO = (0.04, 0.08)        # Oklab: how far a rim colour must be from every colour nearby to count as halo
 EDGE_BLUR = 1.5            # px
 EDGE_TIME = 2.5            # frames
@@ -457,10 +458,22 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
         d = f.diff
         if s.strength > 0 and bool(m["known"][i]):
             d = d - s.strength * (correction(f.gen, m, i) + (0.0 if fields[i] is None else fields[i]))
-        out_mean, od = local_mean(d, (f.mask <= 0.02).float(), max(0.7, 0.75 * band * px))
+        outside, sg = (f.mask <= 0.02).float(), max(0.7, 0.75 * band * px)
+        out_mean, sure, left = torch.zeros_like(d), torch.zeros_like(outside), torch.ones_like(outside)
+        while True:                                                      # nearest outside pixels first, then further out,
+            near, od = local_mean(d, outside, sg)                        # so a wide feather is judged to its full depth
+            last = sg >= feather * px
+            conf = left * (od / (od + (0.002 if last else 0.02)))
+            out_mean, sure, left = out_mean + conf[..., None] * near, sure + conf, left - conf
+            if last:
+                break
+            sg = 2 * sg
+        out_mean = out_mean / sure.clamp_min(1e-6)[..., None]
         in_mean, _ = local_mean(d, (f.mask > 0.5).float(), max(0.7, 0.5 * band * px))
         ratio = out_mean.norm(dim=-1) / in_mean.norm(dim=-1).clamp_min(1e-4)
-        agree = (1.0 - smoothstep(ratio, 0.2, 0.6)) * (od / (od + 0.02))
+        agree = (1.0 - smoothstep(ratio, 0.2, 0.6)) * sure
+        # where the model drew past the mask both sides differ and the feather softens the cut - but not deeper than this
+        agree = torch.maximum(agree, smoothstep(f.inside, *CUT_DEPTH))
         ghost = smoothstep(blur(d, max(0.6, 2.0 * px)).norm(dim=-1), *GHOST)
         zone = ((f.inside > 0) & (f.inside <= feather + 4)).float()
         sg = max(0.6, EDGE_BLUR * px)

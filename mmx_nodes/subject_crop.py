@@ -534,7 +534,8 @@ _LOCK_INPUTS = [
                            "shows the OLD subject, so it mixes that into the edge of the new one - the usual cause of a "
                            "dark or coloured rim. This shortens the feather there and keeps it long where the background "
                            "matches. It does not change any colour of the new subject. 0 = always the full feather. Lower "
-                           "it if fine hair looks cut.",
+                           "it if fine hair looks cut. For a replaced subject a feather of 8-16 works best; 32 and "
+                           "more leave more of the old picture near the edge.",
                    extra_dict={"c2c_show_if": {**_LOCK_ON, "protect": ["exact outside mask"]}}),
     io.Float.Input("steady_mask", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                    tooltip="Calms a mask whose edge jumps from frame to frame, following the motion of the original "

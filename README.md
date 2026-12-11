@@ -600,9 +600,16 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   reset at cuts; pixels outside the mask stay bit-exact in the protecting modes and values above 1 survive.
   `hide_old_subject` (on with the lock, `exact outside mask` only) shortens the feather where it would show the OLD
   subject through the new one; it changes no colour. On two real H3 renders (feather 16) that was the main cause of a dark
-  or coloured rim: 47 % and 34 % of the old picture in the edge band, 17 % and 13 % with the lock. The price: a little
-  more of the generated background shows right inside the mask edge (its difference from the plate there goes from 0.9 to
-  1.2 and 0.8 to 1.0, Oklab x100). `rim_colour_cleanup` (off) takes out a thin coloured halo whose colour is found
+  or coloured rim: 47 % and 34 % of the old picture on average 2-14 px inside the mask, 11 % and 7 % with the lock. That is
+  an average: the outermost 2-6 px still hold about 20 % (62-72 % with the long feather), and the first 2 px about half,
+  because the edge itself stays 2 px soft. The price: a little more of the generated background shows right inside the
+  mask edge (its difference from the plate there goes from 0.9 to 1.3 and 0.8 to 1.1, Oklab x100).
+  **Wide feathers.** `feather` is the depth of the blend INSIDE the mask, so 32 or 48 without this control mixes the old
+  subject far into the new one (at 48: 59-60 % of it 18-24 px deep, and an arm or a neck narrower than 2x the feather
+  never becomes fully new). With `hide_old_subject` = 1 that is 2 % or less from 18 px on, but 17-20 % is left 6-12 px
+  deep at 32 and 48 against about 10 % at 16. A wide feather is for hiding a background seam; for a replaced subject 8-16
+  is the better choice. Where H3 drew past the mask (a sleeve, a coat hem) the subject is cut at the mask edge and the
+  old one can still show faintly in the first 12-20 px: grow the mask and render again. `rim_colour_cleanup` (off) takes out a thin coloured halo whose colour is found
   nowhere else near it; a real trim that exists only on the rim fades too. Bounce light still ends at the mask edge:
   outside it the plate stays exact. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
   after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
