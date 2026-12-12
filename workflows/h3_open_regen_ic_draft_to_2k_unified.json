@@ -499,7 +499,7 @@
    "type": "MiniMaxH3_OpenRegenICPrompt",
    "pos": [
     1194,
-    386
+    582
    ],
    "size": [
     324,
@@ -541,7 +541,7 @@
    "type": "MiniMaxH3ReferenceToVideo",
    "pos": [
     1194,
-    550
+    746
    ],
    "size": [
     320,
@@ -658,7 +658,7 @@
    "type": "MiniMaxH3_OpenRegenRefineLatent",
    "pos": [
     1194,
-    1028
+    1224
    ],
    "size": [
     455,
