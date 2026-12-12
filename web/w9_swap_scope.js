@@ -35,6 +35,7 @@ import {
   widgetByName,
 } from "./shared.js";
 import {
+  button,
   mountPanel,
   statusLine,
   installZoomRepaint,
@@ -74,10 +75,12 @@ const SCOPE_GROUPS = {
   body: ["body", "feet", "left_hand", "right_hand"],
   person: ["body", "feet", "left_hand", "right_hand",
            "jaw", "brows", "nose", "eyes", "pupils", "mouth"],
+  lower_face: ["mouth", "jaw"],
 };
 
 const SCOPE_NOTE = {
-  lips: "Mouth and jaw drive it — the chin has to drop for the mouth to open — but only the mouth is regenerated, so a lip-sync never reshapes the chin.",
+  lips: "Only the mouth may change. The chin is locked, so the jaw cannot drop — choose lower_face when the chin must move.",
+  lower_face: "Mouth, chin, jaw and lower cheeks may change (tinted), with room below the chin for the jaw to drop. Eyes and brows stay as filmed.",
   face: "The whole face drives it: jaw for head pose, pupils for gaze, mouth for lip movement. The region is masked too, so the skull can still move toward your reference.",
   head: "As face, with hair and skull inside the mask as well.",
   body: "Body, feet and hands. The face is left to the plate.",
@@ -110,6 +113,49 @@ function facePaths() {
     eyes: [[0.26, 0.40], [0.44, 0.40]],
     mouth: [0.50, 0.73],
   };
+}
+
+/** The part of the schematic the mask lets change, for the two mouth scopes (the others are told in words). */
+function maskOutline(scope, room) {
+  if (scope === "lips") return [[0.34, 0.65], [0.66, 0.65], [0.68, 0.73], [0.66, 0.81], [0.34, 0.81], [0.32, 0.73]];
+  if (scope !== "lower_face") return null;
+  const drop = Math.min(0.14, 0.48 * room);      // eye line to chin is 0.48 of the drawing; more would leave the box
+  return [[0.43, 0.56], [0.57, 0.56], [0.86, 0.50], [0.85, 0.60], [0.76, 0.78 + drop], [0.59, 0.90 + drop],
+          [0.41, 0.90 + drop], [0.24, 0.78 + drop], [0.15, 0.60], [0.14, 0.50]];
+}
+
+// The last run's result per node id, for the node Convert to Subgraph or a workflow tab switch builds anew: ComfyUI sends
+// nothing for a node it reuses from its cache.
+const LAST = new Map();
+const lastKey = (node) => `${(app.rootGraph ?? app.graph)?.id ?? ""}/${node.id}`;
+
+/** What the last run really drew, from the node itself; with a one-click fix when the gate hid frames. */
+function showResult(st, node, s) {
+  if (!s || s.scope === "body") { st.result.style.display = "none"; return; }
+  const of = `${s.frames} frame${s.frames === 1 ? "" : "s"}`;
+  let text;
+  let kind = "ok";
+  if (!s.found) {
+    text = "No face in the pose input, so no face lines were drawn. Check the face finder before this node.";
+    kind = "danger";
+  } else if (s.missed) {
+    text = `Face found in ${s.found} of ${of}, but ${s.missed} have no lines: their points are below the gate (${s.gate.toFixed(2)}).`;
+    kind = s.drawn ? "warn" : "danger";
+    if (!s.drawn) text = `Nothing for H3 to follow. A face was found in ${s.found} of ${of}, but all its points are below the gate (${s.gate.toFixed(2)}).`;
+  } else {
+    text = `Face drawn in ${s.drawn} of ${of}.`;
+    if (!s.drawn) { text = `Face found in ${s.found} of ${of}, but drive_jaw and drive_mouth are off, so nothing is drawn.`; kind = "warn"; }
+    else if (s.drawn < s.frames) kind = "warn";
+    else if (s.scope === "lips" && s.outside >= 0.2) {
+      text += " The jaw line is outside the mask, so the chin stays as filmed. Choose lower_face to let it move.";
+      kind = "warn";
+    }
+  }
+  st.resultText.setText(text, kind);
+  st.fixBtn.style.display = s.found && s.missed ? "" : "none";
+  st.fixGate = s.fix_gate;
+  st.result.style.display = "flex";
+  st.fit?.();
 }
 
 function syncLegend(st, active) {
@@ -160,14 +206,30 @@ function paint(st, node) {
   ctx.fillStyle = "rgba(255,255,255,0.04)";
   ctx.fillRect(0, 0, w, h);
 
-  const size = Math.min(h - 8, w * 0.55);
+  const size = scope === "lower_face" ? Math.min((h - 8) / 1.05, w * 0.55) : Math.min(h - 8, w * 0.55);
   const bx = 12;
-  const by = (h - size) / 2;
+  const by = scope === "lower_face" ? 2 : (h - size) / 2;
   const P = (p) => [bx + p[0] * size, by + p[1] * size];
   const F = facePaths();
 
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+
+  const region = maskOutline(scope, Number(widgetByName(node, "jaw_drop_margin")?.value ?? 0.25));
+  if (region) {
+    ctx.beginPath();
+    region.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.closePath();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = resolveCu(st.root, "--cu-ok", "#7fe0ab");
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = dim;
+    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Tinted: may change", bx + size * 0.98, by + size * 0.62);
+    ctx.fillText("Lines: sent to H3", bx + size * 0.98, by + size * 0.62 + 16);
+  }
 
   const jawOn = active.has("jaw");
   ctx.save();
@@ -240,7 +302,7 @@ function paint(st, node) {
   const jawNote = !facey
     ? " No face group is driven in this scope."
     : jawOn2
-      ? " A strong jaw control pulls face width toward the dupe — lower the ControlNet strength if the head starts taking their shape."
+      ? " Lines give H3 shape only, never skin folds. If the head takes the dupe's shape, lower the ControlNet strength."
       : " drive_jaw is off: the reference actor's skull is unopposed, but a profile will read as a front-on face and the mouth cannot open as far.";
   const mouthNote = mouthToAudio
     ? " drive_mouth is off: the lips are still masked, so they can change, but nothing is drawing them — lock an audio track or they have nothing to follow."
@@ -289,16 +351,32 @@ function build(node) {
   }
 
   const canvasWrap = document.createElement("div");
-  canvasWrap.style.cssText = "position:relative;min-height:160px;";
+  canvasWrap.style.cssText = `position:relative;min-height:${PANEL_H}px;`;
   const canvas = document.createElement("canvas");
-  canvas.style.cssText = "display:block;width:100%;height:160px;border-radius:4px;";
+  canvas.style.cssText = `display:block;width:100%;height:${PANEL_H}px;border-radius:4px;`;
   canvasWrap.appendChild(canvas);
 
   const caption = statusLine();
-  root.append(header, legend, canvasWrap, caption.el);
+  const result = document.createElement("div");
+  result.style.cssText = "display:none;align-items:center;gap:8px;";
+  result.setAttribute("role", "status");
+  const resultText = statusLine();
+  resultText.el.style.flex = "1";
+  const fixBtn = button("Use gate 0.05", { onClick: () => {
+    const w = widgetByName(node, "confidence_gate");
+    if (!w) return;
+    w.value = st.fixGate ?? 0.05;
+    w.callback?.(w.value);
+    resultText.setText(`confidence_gate set to ${Number(w.value).toFixed(2)}. Run again.`, "ok");
+    fixBtn.style.display = "none";
+    node.setDirtyCanvas?.(true, true);
+  } });
+  fixBtn.style.flex = "0 0 auto";
+  result.append(resultText.el, fixBtn);
+  root.append(result, header, legend, canvasWrap, caption.el);
 
   const st = {
-    root, canvasWrap, canvas, pill, caption, legendChips,
+    root, canvasWrap, canvas, pill, caption, legendChips, result, resultText, fixBtn, fixGate: 0.05,
     zoomOff: null, resizeObs: null,
   };
   node[STATE] = st;
@@ -332,7 +410,7 @@ function build(node) {
     st.resizeObs.observe(canvasWrap);
   }
 
-  for (const name of ["swap_scope", "drive_jaw", "drive_mouth"]) {
+  for (const name of ["swap_scope", "drive_jaw", "drive_mouth", "jaw_drop_margin"]) {
     const wdg = widgetByName(node, name);
     if (!wdg) continue;
     const prev = wdg.callback;
@@ -365,10 +443,21 @@ app.registerExtension({
       return r;
     };
 
+    const onExecuted = nodeType.prototype.onExecuted;
+    nodeType.prototype.onExecuted = function (output) {
+      const r = onExecuted?.apply(this, arguments);
+      try {
+        const s = output?.c2c_swap_status?.[0];
+        if (s && this[STATE]) { LAST.set(lastKey(this), s); showResult(this[STATE], this, s); }
+      } catch (_e) { /* display only */ }
+      return r;
+    };
+
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...a) {
       const r = onConfigure?.apply(this, a);
       this[STATE]?.paint?.();
+      try { if (this[STATE] && LAST.has(lastKey(this))) showResult(this[STATE], this, LAST.get(lastKey(this))); } catch (_e) { /* display only */ }
       return r;
     };
   },

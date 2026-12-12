@@ -11,24 +11,14 @@ exactly what comfy/ldm/minimax/controlnet.py builds a 196-column patch from
 canny/depth/hed/mlsd/pose, and inpainting, which upstream runs through its own
 `predict_v2v_control_inpaint.py`.
 
-WHAT GOES WRONG IN COMFYUI, and it is the thing that makes a control-only graph
-behave oddly. comfy_extras/nodes_minimax_h3.py's prepare_control_latent only
-builds the visibility and masked-latent channels `if self.mask is not None`.
-With no mask the hint stays 24 channels, and init_stream zero-PADS it to 196:
-
-    target_rows = patchify_video(control_latent, self.patch_size)
-    if target_rows.shape[1] < patch_dim:
-        target_rows = torch.nn.functional.pad(target_rows, (0, patch_dim - target_rows.shape[1]))
-
-Zero padding is not neutral here. Visibility is built as `1.0 - mask`, so
-
-    visibility 1 = keep this pixel      visibility 0 = this is a hole
-
-and a zero-filled visibility channel tells the ControlNet that THE ENTIRE FRAME
-IS A HOLE, with an all-black masked latent as its context. That is the opposite
-of "no inpainting requested". Every control-video-only graph is running the
-Union model in a whole-frame-inpaint state it was never asked for, which is why
-those graphs need the strength turned down to 0.15-0.6 before they behave.
+THE NEUTRAL VALUE, measured (L9.507, 2026-12-11, real H3 renders, Union 2.0). With a
+control video and no inpainting, the visibility and masked-latent channels must be
+ZEROS, which is also what ComfyUI's own node sends (init_stream zero-pads a short
+hint). This module used to fill visibility with ONES, on the theory that 0 meant
+"the whole frame is a hole". The theory was wrong for this model: ones plus an
+empty masked plate say "everything is visible, and it is blank", and H3 rendered
+exactly that - a flat grey picture with the control drawn on it, for depth, HED
+and landmark lines alike. With zeros the same runs give clean video at strength 1.
 
 THE OTHER TRAP. `mask` here is a PIXEL-space mask - it is upscaled to
 width x height. The mask that feeds SetLatentNoiseMask is a LATENT-space mask
@@ -138,15 +128,14 @@ def assemble_hint(
 ) -> torch.Tensor:
     """The full 49-channel hint. Never short, never zero-padded by accident.
 
-    Any part the caller did not supply is filled with its NEUTRAL value, not
-    with zeros:
+    Any part the caller did not supply is filled with its NEUTRAL value, which is
+    zero for all three (measured, see above):
 
       control latent   zeros  - no structural opinion, which genuinely is zero
-      visibility       ONES   - nothing is a hole. This is the one ComfyUI gets
-                               wrong, and it is the difference between "no
-                               inpainting requested" and "inpaint everything".
-      masked latent    zeros  - only ever paired with visibility 1, where the
-                               model has no hole to fill and no context to want
+      visibility       zeros  - as ComfyUI's own node. Ones here tell the model
+                               "everything is visible and blank": the render
+                               turns into a grey plate (see the top of the file)
+      masked latent    zeros  - no plate
     """
     b = latent_shape[0]
     t, h, w = latent_shape[2:]
@@ -154,7 +143,7 @@ def assemble_hint(
         control_latent = torch.zeros(b, LATENT_CHANNELS, t, h, w,
                                      device=device, dtype=dtype)
     if visibility_latent is None:
-        visibility_latent = torch.ones(b, 1, t, h, w, device=device, dtype=dtype)
+        visibility_latent = torch.zeros(b, 1, t, h, w, device=device, dtype=dtype)
     if masked_latent is None:
         masked_latent = torch.zeros(b, LATENT_CHANNELS, t, h, w,
                                     device=device, dtype=dtype)
@@ -169,8 +158,7 @@ def assemble_hint(
             f"the control hint came to {hint.shape[1]} channels, not "
             f"{CONTROL_IN_DIM}. The ControlNet-Union expects "
             f"{LATENT_CHANNELS} control + 1 visibility + {LATENT_CHANNELS} "
-            "masked latent; a short hint gets zero-padded by the model patch, "
-            "and a zero visibility channel means 'the whole frame is a hole'."
+            "masked latent."
         )
     return hint
 
@@ -185,11 +173,8 @@ def describe_hint(has_control: bool, inpainting: bool,
             "data - the hint, the visibility mask and the masked plate.")
     elif has_control:
         lines.append(
-            "Structural control only. Visibility is filled with ONES, meaning "
-            "nothing is a hole. ComfyUI's own node leaves those channels at "
-            "zero here, which tells the model the entire frame needs "
-            "inpainting - the reason a control-only graph needs its strength "
-            "turned down before it behaves.")
+            "Structural control only: the inpaint channels (visibility and "
+            "masked plate) are zero, as in ComfyUI's own node.")
     elif inpainting:
         lines.append(
             "Inpainting only, no structural hint: the control channels are "

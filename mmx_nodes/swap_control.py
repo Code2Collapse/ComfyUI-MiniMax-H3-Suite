@@ -37,9 +37,45 @@ from mmx_utils.pose_interop import (  # noqa: E402
 )
 from mmx_utils.swap_control import render_swap_control, scope_edges  # noqa: E402
 from mmx_utils.swap_mask import build_swap_mask, describe_mask  # noqa: E402
-from mmx_utils.swap_regions import MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
+from mmx_utils.swap_regions import FACE, JAW_DROP_MARGIN, MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
 
-SCOPES = ["face", "lips", "head", "body", "person"]
+SCOPES = ["face", "lips", "head", "body", "person", "lower_face"]
+FACE_SCOPES = ["face", "lips", "head", "person", "lower_face"]
+
+# L9.507: Face Landmarks scores a good face about 0.2 (the model's own error estimate, not a detector score), under the
+# 0.3 gate, so nothing at all is drawn. The gate the user set is always obeyed; the node says what it hid and offers
+# this value with one click. 0.05 sits just under the lowest score Face Landmarks gives a face it accepts (1 / 17).
+FIX_GATE = 0.05
+
+
+def _face_frames(kps: np.ndarray, gate: float) -> np.ndarray:
+    """[T] bool: at least half of the 68 face points are at or above `gate`."""
+    return (kps[:, FACE[0]:FACE[1], 2] >= gate).sum(1) >= 34
+
+
+def _drawn(kps: np.ndarray, edges, gate: float) -> np.ndarray:
+    """[T] how many of `edges` pass the gate in each frame."""
+    if not edges:
+        return np.zeros(kps.shape[0], dtype=int)
+    ab = np.array([e for e, _ in edges])
+    return ((kps[:, ab[:, 0], 2] >= gate) & (kps[:, ab[:, 1], 2] >= gate)).sum(1)
+
+
+def _lines_outside_mask(kps: np.ndarray, edges, gate: float, masks: np.ndarray) -> float:
+    """0..1: the share of drawn line points where the mask is empty, so the plate is kept there."""
+    if not edges:
+        return 0.0
+    ids = sorted({i for e, _ in edges for i in e})
+    h, w = masks.shape[1:3]
+    out = total = 0
+    for t in range(kps.shape[0]):
+        p = kps[t, ids]
+        p = p[p[:, 2] >= gate]
+        x, y = p[:, 0].round().astype(int), p[:, 1].round().astype(int)
+        seen = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+        total += int(seen.sum())
+        out += int((masks[t, y[seen], x[seen]] <= 0).sum())
+    return out / total if total else 0.0
 
 
 class MiniMaxH3_SwapControl(io.ComfyNode):
@@ -48,6 +84,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3_SwapControl",
+            has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="H3 Swap Control (face / head / body / lips)",
             category="MiniMax H3/Control",
             description=(
@@ -88,7 +125,11 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "is regenerated, so a lip-sync never reshapes the "
                             "chin. head: as face, with hair and skull in the "
                             "mask too. body: body, feet and hands, face left "
-                            "alone. person: all of it."),
+                            "alone. person: all of it. lower_face: mouth and "
+                            "jaw drive it and the mouth, chin, jaw and lower "
+                            "cheeks may all change, with room for the jaw to "
+                            "drop (jaw_drop_margin) - the choice for speech "
+                            "where the chin must move."),
                 io.Int.Input(
                     "width", default=768, min=64, max=8192, step=8,
                     tooltip="Control frame width. Match the generation, or the "
@@ -101,7 +142,9 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                     tooltip="Landmarks below this are not drawn. Raise it if a "
                             "flickery detection is making lines twitch between "
                             "frames; lower it if features drop out during fast "
-                            "motion."),
+                            "motion. If a face was found but this gate hides its "
+                            "lines, the node shows a red warning with a "
+                            "one-click fix (0.05)."),
                 io.Int.Input(
                     "line_width", default=4, min=1, max=32,
                     tooltip="Body line thickness in pixels.", extra_dict={"c2c_section": "Drawing"}),
@@ -111,7 +154,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "which is the useful default: a thick line closes "
                             "the gap between the lips, and the model then "
                             "cannot tell an open mouth from a shut one.",
-                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": ["face", "lips", "head", "person"]}}),
+                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": FACE_SCOPES}}),
                 io.Boolean.Input(
                     "drive_jaw", default=True, optional=True,
                     tooltip="Draw the dupe's jaw contour into the control. ON "
@@ -125,7 +168,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "actor's skull is then unopposed, but a profile "
                             "will read as a front-on face and the mouth cannot "
                             "open as far.",
-                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": ["face", "lips", "head", "person"]}}),
+                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": FACE_SCOPES}}),
                 io.Boolean.Input(
                     "drive_mouth", default=True, optional=True,
                     tooltip="Draw the dupe's lips into the control. Leave it ON "
@@ -137,7 +180,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "locked audio track decides instead. With it off "
                             "and no audio locked, the lips have nothing driving "
                             "them at all.",
-                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": ["face", "lips", "head", "person"]}}),
+                            extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"swap_scope": FACE_SCOPES}}),
                 io.Float.Input(
                     "mask_pad", default=-1.0, min=-1.0, max=2.0, step=0.01,
                     optional=True,
@@ -156,6 +199,13 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                     "person_index", default=0, min=0, max=32, optional=True,
                     tooltip="Which detected person is the dupe, when the frame "
                             "holds more than one.", extra_dict={"c2c_section": "Input"}),
+                io.Float.Input(
+                    "jaw_drop_margin", default=JAW_DROP_MARGIN, min=0.0, max=1.0, step=0.01, optional=True,
+                    tooltip="lower_face only: how far below the chin the mask "
+                            "reaches, so the jaw can drop. A fraction of the "
+                            "distance from the eyes to the chin; 0.25 covers "
+                            "normal speech, raise it for shouting.",
+                            extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
             ],
             outputs=[
                 io.Image.Output(display_name="control_video",
@@ -186,7 +236,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     @classmethod
     def execute(cls, pose_keypoint, swap_scope, width, height, confidence_gate,
                 line_width, face_line_width, drive_jaw=True, drive_mouth=True,
-                mask_pad=-1.0, mask_feather=0, person_index=0):
+                mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN):
         if swap_scope not in SWAP_SCOPES:
             raise ValueError(
                 f"Unknown swap scope {swap_scope!r}. Choose one of: "
@@ -203,6 +253,18 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             kps[..., 0] *= sx
             kps[..., 1] *= sy
 
+        edges = scope_edges(swap_scope, drive_jaw=bool(drive_jaw),
+                            drive_mouth=bool(drive_mouth))
+
+        masks = build_swap_mask(
+            kps, swap_scope, (width, height),
+            confidence_gate=confidence_gate,
+            pad=None if mask_pad < 0 else float(mask_pad),
+            feather=int(mask_feather),
+            jaw_drop=float(jaw_drop_margin),
+        )
+        found = _face_frames(kps, FIX_GATE)
+
         frames = render_swap_control(
             kps, swap_scope, (width, height),
             confidence_gate=confidence_gate,
@@ -212,14 +274,8 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             drive_mouth=bool(drive_mouth),
         )
 
-        edges = scope_edges(swap_scope, drive_jaw=bool(drive_jaw),
-                            drive_mouth=bool(drive_mouth))
         possible = len(edges) * max(1, frames.shape[0])
-        drawn = int(sum(
-            1 for t in range(frames.shape[0])
-            for (a, b), _ in edges
-            if kps[t, a, 2] >= confidence_gate and kps[t, b, 2] >= confidence_gate
-        ))
+        drawn = int(_drawn(kps, edges, confidence_gate).sum())
 
         lines = [
             describe(swap_scope, drive_jaw=bool(drive_jaw),
@@ -228,6 +284,22 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             describe_source(kps, (width, height), confidence_gate),
             f"Drew {drawn} of {possible} possible edges.",
         ]
+        n = frames.shape[0]
+        face_edges = [e for e in edges if FACE[0] <= e[0][0] < FACE[1]]
+        face_drawn = _drawn(kps, face_edges, confidence_gate) > 0
+        missed = int((found & ~face_drawn).sum()) if face_edges else 0
+        outside = _lines_outside_mask(kps, face_edges, confidence_gate, masks)
+        if missed:
+            lines.append(
+                f"WARNING: the face was found in {int(found.sum())} of {n} frame(s), but {missed} of them have no "
+                f"face lines: their points are under confidence_gate {confidence_gate:.2f}. Set confidence_gate to "
+                f"{FIX_GATE:.2f} to draw them, or set strength_pose_confidence_mode to 'detector style' on Face "
+                "Landmarks, which scores good faces about 0.2 by default.")
+        if outside >= 0.2:
+            lines.append(
+                f"NOTE: {100 * outside:.0f}% of the drawn face line points lie outside the mask. H3 keeps the plate "
+                "there, so those lines cannot move anything."
+                + (" Choose swap_scope lower_face if the chin must move." if swap_scope == "lips" and drive_jaw else ""))
         if swap_scope in ("face", "head", "person") and not has_pupils(
                 kps, confidence_gate):
             lines.append(
@@ -235,30 +307,31 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 "eyes still blink and squint from the lid contours, but they "
                 "will not look where the dupe looks. Pupils need an "
                 "OpenPose-family face detection (70 face points, not 68).")
-        if swap_scope in ("face", "head", "lips", "person") and not has_face(
+        if swap_scope in FACE_SCOPES and not has_face(
                 kps, confidence_gate):
             lines.append(
                 "WARNING: this scope needs face landmarks and none passed the "
                 "gate, so nothing will drive the expression. Check the "
                 "detector is whole-body, or lower confidence_gate.")
 
-        masks = build_swap_mask(
-            kps, swap_scope, (width, height),
-            confidence_gate=confidence_gate,
-            pad=None if mask_pad < 0 else float(mask_pad),
-            feather=int(mask_feather),
-        )
         lines.append("")
         lines.append(describe_mask(masks, swap_scope))
         used_pad = MASK_PAD[swap_scope] if mask_pad < 0 else mask_pad
         lines.append(
             f"Mask pad {used_pad:.2f} of the hull, scaled about its "
             "centroid so the boundary does not move relative to the face.")
+        if swap_scope == "lower_face":
+            lines.append(
+                f"Jaw room: the mask reaches {jaw_drop_margin:.2f} of the eye-to-chin distance below the chin.")
+        status = {"scope": swap_scope, "frames": n, "found": int(found.sum()), "drawn": int(face_drawn.sum()),
+                  "missed": missed, "gate": round(float(confidence_gate), 3), "fix_gate": FIX_GATE,
+                  "outside": round(outside, 3)}
 
         return io.NodeOutput(
             torch.from_numpy(np.ascontiguousarray(frames)),
             torch.from_numpy(np.ascontiguousarray(masks)),
-            "\n".join(lines))
+            "\n".join(lines),
+            ui={"c2c_swap_status": [status]})
 
 
 NODE_LIST = [MiniMaxH3_SwapControl]

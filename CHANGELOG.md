@@ -13,6 +13,28 @@
   clip, LoRA output names outside the loras folder, and HDR folders outside the media roots when other machines can
   reach the server. H3 QC Gate no longer counts soft mask edges as outside pixels.
 
+### Fixed (L9.507, 2026-12-11) - this changes results
+- **H3 Mask-Aware ControlNet gave a grey, destroyed picture.** Found with the first real H3 renders of this node. Two faults:
+  1. `control_video` and `source_video` reached the model with width read as colour, so the hint was stripes. It also
+     used over 40 GB of RAM for 22 frames at 768x768. **H3 Region Edit** uses the same code and is fixed too.
+  2. Without inpainting, the visibility channel was filled with ones. H3 then drew a flat grey plate with the control on it.
+     It is now zero, the same as ComfyUI's own node.
+  Depth, HED and landmark lines now give clean video at strength 1. Nodes, inputs and saved workflows are unchanged, but the
+  picture is different (it was broken). If you lowered `strength` to hide the fault, set it back to about 1.
+- Inpaint mode fills the hole with mid-grey for Union 2.0 files, as ComfyUI does (it used black).
+- README: first measured table of what steers a face in H3 (one clip). Face lines bring mouth and jaw, not skin folds.
+
+### Fixed and added (L9.507, 2026-12-10)
+- **H3 Swap Control says when the gate hides a found face.** Face Landmarks scores good faces about 0.2, under the 0.3
+  gate, so the control was black and only a text report said so. The node now shows a red warning with a one-click fix
+  (**Use gate 0.05**), and warns when drawn lines lie outside the mask. Pictures and masks of saved workflows are unchanged.
+- **H3 Swap Control**: new scope `lower_face` (last in the list) and `jaw_drop_margin` (last input): the chin and lower
+  cheeks may change, with room for the jaw to drop. The node shows what the last run drew.
+- **H3 Detail Reinject**: `align` = `none (as before)` / `optical flow` / `landmarks` moves the plate's detail along with
+  the face; an open mouth or a covered area keeps the generated picture. `plate_pose` and `generated_pose` are for
+  `landmarks`. On two finished H3 renders `optical flow` kept the lips clean and raised the fold match
+  of the lower face (0.28 to 0.37, 0.43 to 0.54); `none` could tear the lips.
+
 ### Added (L9.512, 2026-12-11)
 - **H3 Subject Uncrop: colour lock.** New optional inputs at the end: `colour_lock` (off / match / match + edge), `lock_strength`, `hide_old_subject`, `steady_mask`, `check_view`, `time_smooth`, `ring_gap`, `ring_width`,
   `edge_reach`, `rim_colour_cleanup` (off); new last output `check_view`. Off (the default) runs the code from before, bit for bit. The controls
