@@ -446,6 +446,15 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-11: bug hunt (L9.447)
+- 57 checked fixes in audio, sampling, crop / mask, file and QC nodes; each has a test. New refusals: a mask with fewer
+  frames than the clip, LoRA output names outside the loras folder, HDR folders outside the media roots when other
+  machines can reach the server.
+- Six nodes (H3 Director, H3 Director Studio, NG Chunk Sequence, Enhance Prompt, H3 Vision, Detail Match) start with a
+  fixed seed. A seed hidden in a closed section does not change on Queue; its chip says "Seed (paused)".
+- H3 Swap Control no longer grows after undo; example workflows were saved again with measured node sizes.
+- Plain messages instead of raw errors in H3 Remake Prefix, H3 AI Request, NG Chunk Sampling and NG Resume Chunk.
+
 ### Fixed 2026-12-10: panels stay inside their node in Nodes 2.0 (L9.493)
 
 - In Nodes 2.0 the chart and preview panels (Sigma Inspector, HDR Train IC-LoRA, Tone Compensate, Pose Puppeteer,
