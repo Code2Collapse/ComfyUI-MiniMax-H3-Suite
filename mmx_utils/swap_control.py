@@ -25,6 +25,11 @@ from __future__ import annotations
 
 import numpy as np
 
+try:
+    import cv2 as _cv2
+except Exception:  # noqa: BLE001 - optional fast path; pure-numpy fallback stays intact
+    _cv2 = None
+
 from .swap_regions import (
     FACE,
     GROUPS,
@@ -35,6 +40,8 @@ from .swap_regions import (
     scope_groups,
     select,
 )
+
+RENDER_STYLES: tuple[str, ...] = ("openpose_dots", "swap_lines")
 
 _F = FACE[0]
 
@@ -117,8 +124,12 @@ def scope_edges(scope: str, *, drive_jaw: bool = True, drive_mouth: bool = True
 
 def _line(img: np.ndarray, x0: int, y0: int, x1: int, y1: int,
           colour: tuple[float, float, float], width: int) -> None:
-    """Bresenham with a square nib. No SciPy, no cv2 - this must import on a
-    machine with neither, because a control render is not worth a dependency."""
+    """Fast cv2 line with pure-NumPy Bresenham fallback (zero required deps)."""
+    if _cv2 is not None:
+        _cv2.line(img, (int(x0), int(y0)), (int(x1), int(y1)),
+                  (float(colour[0]), float(colour[1]), float(colour[2])),
+                  max(1, int(width)), lineType=_cv2.LINE_AA)
+        return
     h, w = img.shape[:2]
     dx, dy = abs(x1 - x0), -abs(y1 - y0)
     sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
@@ -140,6 +151,25 @@ def _line(img: np.ndarray, x0: int, y0: int, x1: int, y1: int,
             y0 += sy
 
 
+def _dot(img: np.ndarray, x: int, y: int,
+         colour: tuple[float, float, float], radius: int) -> None:
+    """Filled circular dot (OpenPose face-keypoint style) with cv2 fast path."""
+    r = max(1, int(radius))
+    if _cv2 is not None:
+        _cv2.circle(img, (int(x), int(y)), r,
+                    (float(colour[0]), float(colour[1]), float(colour[2])),
+                    thickness=-1, lineType=_cv2.LINE_AA)
+        return
+    h, w = img.shape[:2]
+    lo_y, hi_y = max(0, y - r), min(h, y + r + 1)
+    lo_x, hi_x = max(0, x - r), min(w, x + r + 1)
+    if hi_y <= lo_y or hi_x <= lo_x:
+        return
+    yy, xx = np.ogrid[lo_y:hi_y, lo_x:hi_x]
+    mask = (yy - y) ** 2 + (xx - x) ** 2 <= r * r
+    img[lo_y:hi_y, lo_x:hi_x][mask] = colour
+
+
 def render_swap_control(
     keypoints: np.ndarray,
     scope: str,
@@ -150,6 +180,8 @@ def render_swap_control(
     face_line_width: int | None = None,
     drive_jaw: bool = True,
     drive_mouth: bool = True,
+    render_style: str = "swap_lines",
+    interrupt_cb=None,
 ) -> np.ndarray:
     """[T,133,3] COCO-WholeBody -> [T,H,W,3] float32 control frames in 0..1.
 
@@ -157,7 +189,17 @@ def render_swap_control(
     are suppressed by `select` (their score goes to zero) and then dropped by
     the confidence gate, so an excluded group cannot be drawn even if a caller
     passes its edges by mistake.
+
+    `render_style`:
+      - "openpose_dots": OpenPose-standard discrete white dots for face
+        landmarks (prevents Fun ControlNet-Union 2.0 from reading a connected
+        jaw polyline as a Canny/HED edge and painting a white wire on the jaw).
+        Body, hands, and feet still draw standard skeleton lines.
+      - "swap_lines": legacy per-group coloured polylines.
     """
+    if render_style not in RENDER_STYLES:
+        raise SwapRegionError(
+            f"Unknown render_style {render_style!r}; expected one of {RENDER_STYLES}.")
     arr = np.asarray(keypoints, dtype=np.float32)
     if arr.ndim != 3:
         raise SwapRegionError(
@@ -167,6 +209,7 @@ def render_swap_control(
         raise SwapRegionError(f"Canvas must be positive, got {w}x{h}.")
 
     gated = select(arr, scope, drive_jaw=drive_jaw, drive_mouth=drive_mouth)
+    active_groups = scope_groups(scope, drive_jaw=drive_jaw, drive_mouth=drive_mouth)
     edges = scope_edges(scope, drive_jaw=drive_jaw, drive_mouth=drive_mouth)
     # Face lines default thinner: a 4px mouth on a 768px frame closes the lip
     # gap and the model then cannot tell an open mouth from a shut one.
@@ -174,31 +217,63 @@ def render_swap_control(
     face_groups = {"jaw", "brows", "nose", "eyes", "mouth"}
     face_edge_ids = {e for g in face_groups for e in GROUP_EDGES.get(g, ())}
 
-    draw_pupils = "pupils" in scope_groups(scope, drive_jaw=drive_jaw,
-                                           drive_mouth=drive_mouth)
+    draw_pupils = "pupils" in active_groups
     pupil_colour = GROUP_COLOUR["pupils"]
+    face_dot_indices: list[int] = []
+    if render_style == "openpose_dots":
+        for g in active_groups:
+            if g in face_groups and g in GROUPS:
+                lo, hi = GROUPS[g]
+                face_dot_indices.extend(range(lo, hi))
+        face_dot_indices = sorted(set(face_dot_indices))
 
     out = np.zeros((arr.shape[0], h, w, 3), dtype=np.float32)
+    dot_r = max(2, fw)
     for t in range(arr.shape[0]):
+        if interrupt_cb is not None:
+            interrupt_cb()
         pts = gated[t]
-        if draw_pupils and arr.shape[1] >= N_EXTENDED:
-            # A cross, not a dot: one pixel does not survive the VAE encode.
-            r = max(2, fw + 1)
-            for i in range(*PUPILS):
-                if pts[i, 2] < confidence_gate:
+        if render_style == "openpose_dots":
+            # Non-face skeleton edges (body / hands / feet) render as lines.
+            for edge, colour in edges:
+                if edge in face_edge_ids:
                     continue
-                x, y = int(round(pts[i, 0])), int(round(pts[i, 1]))
-                _line(out[t], x - r, y, x + r, y, pupil_colour, 1)
-                _line(out[t], x, y - r, x, y + r, pupil_colour, 1)
-        for edge, colour in edges:
-            a, b = edge
-            if pts[a, 2] < confidence_gate or pts[b, 2] < confidence_gate:
-                continue
-            width = fw if edge in face_edge_ids else line_width
-            _line(out[t],
-                  int(round(pts[a, 0])), int(round(pts[a, 1])),
-                  int(round(pts[b, 0])), int(round(pts[b, 1])),
-                  colour, width)
+                a, b = edge
+                if pts[a, 2] < confidence_gate or pts[b, 2] < confidence_gate:
+                    continue
+                _line(out[t],
+                      int(round(pts[a, 0])), int(round(pts[a, 1])),
+                      int(round(pts[b, 0])), int(round(pts[b, 1])),
+                      colour, line_width)
+            # Face landmarks render as discrete OpenPose white dots (no jaw wire).
+            for i in face_dot_indices:
+                if i < pts.shape[0] and pts[i, 2] >= confidence_gate:
+                    _dot(out[t], int(round(pts[i, 0])), int(round(pts[i, 1])),
+                         (1.0, 1.0, 1.0), dot_r)
+            if draw_pupils and arr.shape[1] >= N_EXTENDED:
+                for i in range(*PUPILS):
+                    if pts[i, 2] >= confidence_gate:
+                        _dot(out[t], int(round(pts[i, 0])), int(round(pts[i, 1])),
+                             pupil_colour, max(2, dot_r))
+        else:
+            if draw_pupils and arr.shape[1] >= N_EXTENDED:
+                # A cross, not a dot: one pixel does not survive the VAE encode.
+                r = max(2, fw + 1)
+                for i in range(*PUPILS):
+                    if pts[i, 2] < confidence_gate:
+                        continue
+                    x, y = int(round(pts[i, 0])), int(round(pts[i, 1]))
+                    _line(out[t], x - r, y, x + r, y, pupil_colour, 1)
+                    _line(out[t], x, y - r, x, y + r, pupil_colour, 1)
+            for edge, colour in edges:
+                a, b = edge
+                if pts[a, 2] < confidence_gate or pts[b, 2] < confidence_gate:
+                    continue
+                width = fw if edge in face_edge_ids else line_width
+                _line(out[t],
+                      int(round(pts[a, 0])), int(round(pts[a, 1])),
+                      int(round(pts[b, 0])), int(round(pts[b, 1])),
+                      colour, width)
     return out
 
 

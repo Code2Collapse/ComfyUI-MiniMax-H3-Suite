@@ -35,9 +35,14 @@ from mmx_utils.pose_interop import (  # noqa: E402
     has_pupils,
     pose_keypoint_to_wholebody,
 )
-from mmx_utils.swap_control import render_swap_control, scope_edges  # noqa: E402
+from mmx_utils.swap_control import RENDER_STYLES, render_swap_control, scope_edges  # noqa: E402
 from mmx_utils.swap_mask import build_swap_mask, describe_mask  # noqa: E402
 from mmx_utils.swap_regions import FACE, JAW_DROP_MARGIN, MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
+
+try:
+    import comfy.model_management as _mm
+except Exception:  # noqa: BLE001
+    _mm = None
 
 SCOPES = ["face", "lips", "head", "body", "person", "lower_face"]
 FACE_SCOPES = ["face", "lips", "head", "person", "lower_face"]
@@ -206,6 +211,14 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "distance from the eyes to the chin; 0.25 covers "
                             "normal speech, raise it for shouting.",
                             extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
+                io.Combo.Input(
+                    "render_style", options=list(RENDER_STYLES), default="openpose_dots",
+                    optional=True,
+                    tooltip="openpose_dots (recommended): discrete OpenPose white dots for face "
+                            "landmarks — prevents Fun ControlNet-Union 2.0 from reading a connected "
+                            "jaw polyline as a Canny/HED edge and painting a white wire on the jaw. "
+                            "swap_lines: legacy coloured face polylines.",
+                            extra_dict={"c2c_section": "Drawing"}),
             ],
             outputs=[
                 io.Image.Output(display_name="control_video",
@@ -236,11 +249,14 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     @classmethod
     def execute(cls, pose_keypoint, swap_scope, width, height, confidence_gate,
                 line_width, face_line_width, drive_jaw=True, drive_mouth=True,
-                mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN):
+                mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN,
+                render_style="openpose_dots"):
         if swap_scope not in SWAP_SCOPES:
             raise ValueError(
                 f"Unknown swap scope {swap_scope!r}. Choose one of: "
                 + ", ".join(SCOPES) + ".")
+
+        interrupt_cb = _mm.throw_exception_if_processing_interrupted if _mm is not None else None
 
         kps, canvas = pose_keypoint_to_wholebody(
             pose_keypoint, person_index=person_index, canvas=None)
@@ -262,6 +278,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             pad=None if mask_pad < 0 else float(mask_pad),
             feather=int(mask_feather),
             jaw_drop=float(jaw_drop_margin),
+            interrupt_cb=interrupt_cb,
         )
         found = _face_frames(kps, FIX_GATE)
 
@@ -272,6 +289,8 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             face_line_width=int(face_line_width) or None,
             drive_jaw=bool(drive_jaw),
             drive_mouth=bool(drive_mouth),
+            render_style=str(render_style or "openpose_dots"),
+            interrupt_cb=interrupt_cb,
         )
 
         possible = len(edges) * max(1, frames.shape[0])

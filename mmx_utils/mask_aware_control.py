@@ -213,17 +213,33 @@ def describe_gate(gate: torch.Tensor, img_update: torch.Tensor) -> str:
 SCHEDULES = ("constant", "fade out", "fade in", "smooth fade out")
 
 
-def schedule_scale(mode: str, sigma: float, sigma_start: float, sigma_end: float) -> float:
+def schedule_scale(
+    mode: str,
+    sigma: float,
+    sigma_start: float,
+    sigma_end: float,
+    shift: float | None = None,
+) -> float:
     """Multiplier on the control strength at this step, inside the active sigma window.
 
     `fade out` = full strength at the first (noisiest) step of the window, nothing at its last: the control sets the
     layout early and lets go of the detail. `fade in` is the reverse. `smooth fade out` eases both ends (cosine).
     Outside the window the patch is not active at all (core's own window), so this is only read inside it.
+
+    When `shift` > 1.0 (e.g. MiniMax H3's trained shift=12.0), sigmas are inverted via `sigma_to_t(sigma, shift)`
+    before interpolating so `fade out` fades evenly across sampling STEPS instead of staying ~95% until step 25/30.
     """
     if mode == "constant":
         return 1.0
-    span = float(sigma_start) - float(sigma_end)
-    t = 1.0 if span <= 1e-9 else min(1.0, max(0.0, (float(sigma) - float(sigma_end)) / span))
+    s_cur, s_hi, s_lo = float(sigma), float(sigma_start), float(sigma_end)
+    if shift is not None and float(shift) > 1.0:
+        from .sigma_schedule import sigma_to_t
+        sh = float(shift)
+        s_cur = sigma_to_t(s_cur, sh)
+        s_hi = sigma_to_t(s_hi, sh)
+        s_lo = sigma_to_t(s_lo, sh)
+    span = s_hi - s_lo
+    t = 1.0 if span <= 1e-9 else min(1.0, max(0.0, (s_cur - s_lo) / span))
     if mode == "fade out":
         return t
     if mode == "fade in":

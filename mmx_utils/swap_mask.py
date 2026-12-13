@@ -28,6 +28,11 @@ from __future__ import annotations
 
 import numpy as np
 
+try:
+    import cv2 as _cv2
+except Exception:  # noqa: BLE001 - optional fast path; pure-numpy fallback stays intact
+    _cv2 = None
+
 from .swap_regions import CHIN_POINTS, FACE, JAW_DROP_MARGIN, MASK_PAD, SwapRegionError, mask_indices
 
 
@@ -65,9 +70,13 @@ def _expand(hull: np.ndarray, pad: float) -> np.ndarray:
 
 
 def _fill(hull: np.ndarray, w: int, h: int) -> np.ndarray:
-    """Scanline-fill a convex polygon into an [h, w] float32 mask."""
+    """Fill a convex polygon into an [h, w] float32 mask (cv2 fast path + pure-NumPy fallback)."""
     out = np.zeros((h, w), dtype=np.float32)
     if hull.shape[0] < 3:
+        return out
+    if _cv2 is not None:
+        pts = np.round(hull).astype(np.int32).reshape((-1, 1, 2))
+        _cv2.fillConvexPoly(out, pts, 1.0)
         return out
     y0 = max(0, int(np.floor(hull[:, 1].min())))
     y1 = min(h - 1, int(np.ceil(hull[:, 1].max())))
@@ -128,6 +137,7 @@ def build_swap_mask(
     pad: float | None = None,
     feather: int = 0,
     jaw_drop: float = JAW_DROP_MARGIN,
+    interrupt_cb=None,
 ) -> np.ndarray:
     """[T,133or135,3] pixel keypoints -> [T,H,W] float32 mask in 0..1."""
     arr = np.asarray(keypoints, dtype=np.float32)
@@ -146,6 +156,8 @@ def build_swap_mask(
     out = np.zeros((arr.shape[0], h, w), dtype=np.float32)
 
     for t in range(arr.shape[0]):
+        if interrupt_cb is not None:
+            interrupt_cb()
         pts = arr[t, idx]
         good = pts[pts[:, 2] >= confidence_gate][:, :2]
         if good.shape[0] < 3:

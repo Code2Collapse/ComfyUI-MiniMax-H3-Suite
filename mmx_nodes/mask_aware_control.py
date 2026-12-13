@@ -93,12 +93,13 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
     def __init__(self, *args, preserved_strength: float = 0.0,
                  boundary_softness: float = 0.0, affect_text_rows: bool = False,
                  inpaint: bool = False, control_region=None, schedule: str = "constant",
-                 crop_boxes=None, node_id: str = "", **kwargs):
+                 crop_boxes=None, node_id: str = "", shift_video: float | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.node_id = str(node_id or "")
         self.control_region = control_region
         self.schedule = schedule
         self.crop_boxes = crop_boxes
+        self.shift_video = shift_video
         self._region_rows = None
         self._sched = 1.0
         self.inpaint = bool(inpaint)
@@ -231,7 +232,9 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
         self._gate_key = None
         sigmas = transformer_options.get("sigmas")
         sigma = float(sigmas[0]) if sigmas is not None else float(timestep.flatten()[0]) / 1000.0
-        self._sched = schedule_scale(self.schedule, sigma, self.sigma_start, self.sigma_end)
+        self._sched = schedule_scale(
+            self.schedule, sigma, self.sigma_start, self.sigma_end, shift=self.shift_video
+        )
         try:
             return super().diffusion_model_wrapper(
                 executor, x, timestep, context, transformer_options, **kwargs)
@@ -455,6 +458,13 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
         _require_core()
 
         patched = model.clone()
+        shift_video = 12.0
+        try:
+            ms = patched.get_model_object("model_sampling")
+            if ms is not None and hasattr(ms, "shift"):
+                shift_video = float(ms.shift)
+        except Exception:  # noqa: BLE001
+            pass
         # Core's patch works on [frames, channels, height, width]; a ComfyUI IMAGE is channels-last. Passed as it came,
         # the resize treated width as colour: the hint reached H3 as stripes and 22 frames of 768x768 took 40 GB of RAM.
         control_nchw, source_nchw = (None if v is None else v[..., :3].movedim(-1, 1) for v in (control_video, source_video))
@@ -469,6 +479,7 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
             schedule=schedule,
             crop_boxes=boxes_from_bboxes(crop_bboxes),
             node_id=str(getattr(cls.hidden, "unique_id", "") or ""),
+            shift_video=shift_video,
         )
         patch.register(patched)
 

@@ -377,7 +377,7 @@ export function vueSyncNodeWidgets(node) {
 export function vueFitNodeHeight(node) {
   if (!node || !vueNodesActive() || node.__mecVueFitPending) return;
   node.__mecVueFitPending = true;
-  let wait = 60, settle = 3;
+  let wait = 60, settle = 2;
   const done = () => { node.__mecVueFitPending = false; };
   const step = () => {
     const el = vueNodeElement(node);
@@ -385,16 +385,28 @@ export function vueFitNodeHeight(node) {
     if (--settle > 0) { requestAnimationFrame(step); return; }
     if (!el || !node.graph) { done(); return; }
     const width = node.size[0];
-    try { node.setSize([width, 1]); } catch (_e) { done(); return; }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      done();
-      const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
-      const h = (el.isConnected ? el.offsetHeight : 0) - title;
-      try {
-        if (h > 0 && node.graph) node.setSize([width, h]);
+    const before = node.size[1];
+    const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+    let targetH = 0;
+    try {
+      const prevHeight = el.style.height;
+      const prevMinHeight = el.style.minHeight;
+      el.style.height = "auto";
+      el.style.minHeight = "0px";
+      const measured = el.offsetHeight || 0;
+      el.style.height = prevHeight;
+      el.style.minHeight = prevMinHeight;
+      if (measured > title) targetH = measured - title;
+    } catch (_e) { /* keep current height on error */ }
+    done();
+    try {
+      if (!node.graph) return;
+      const nextH = targetH > 0 ? targetH : before;
+      if (Math.abs(nextH - before) >= 1) {
+        node.setSize([width, nextH]);
         node.setDirtyCanvas?.(true, true);
-      } catch (_e) { /* node may be mid-removal */ }
-    }));
+      }
+    } catch (_e) { /* node may be mid-removal */ }
   };
   requestAnimationFrame(step);
 }
