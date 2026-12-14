@@ -130,11 +130,8 @@ def _stage2_video(who: str, stage1_latent, target: torch.Tensor, method: str):
     """L9.524 (experimental): the stage-1 sampled video latent resized onto this canvas, through the H3 Latent Upscale
     (Model) interpolation path. The audio half is NOT taken from stage 1: this node's own held-clean soundtrack wins."""
     from mmx_utils import h3_latent_upscaler as U
-    try:
-        import comfy.model_management as mm
-        mm.throw_exception_if_processing_interrupted()
-    except ImportError:
-        pass
+    from mmx_utils.interrupt_check import check as _check_interrupt
+    _check_interrupt()                       # Stop button; no-op without ComfyUI (shared helper, 80c7290)
     if method not in _UPSCALE_METHODS:
         raise ValueError(f"{who}: stage2_method {method!r} is not one of {', '.join(_UPSCALE_METHODS)}.")
     samples = stage1_latent.get("samples") if isinstance(stage1_latent, dict) else None
