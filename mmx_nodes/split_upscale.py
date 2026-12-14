@@ -15,9 +15,12 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-import comfy.model_management
-import comfy.sample
-import comfy.samplers
+try:
+    import comfy.model_management
+    import comfy.sample
+    import comfy.samplers
+except Exception:  # noqa: BLE001
+    pass
 import comfy.utils
 import latent_preview
 from comfy_api.latest import io

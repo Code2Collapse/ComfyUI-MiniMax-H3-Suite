@@ -35,9 +35,12 @@ import re
 
 import torch
 
-import comfy.model_management
-import comfy.patcher_extension
-import comfy.sampler_helpers
+try:
+    import comfy.model_management
+    import comfy.patcher_extension
+    import comfy.sampler_helpers
+except Exception:  # noqa: BLE001
+    pass
 import comfy.samplers
 import comfy.utils
 from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE

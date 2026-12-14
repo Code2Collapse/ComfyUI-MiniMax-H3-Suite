@@ -27,7 +27,7 @@ from mmx_utils.promptor.utils import log_error
 
 try:
     import comfy.model_management as model_management
-except ImportError:
+except Exception:  # noqa: BLE001
     model_management = None
 
 _PROMPT_CATEGORY = "MiniMax H3/Prompt"

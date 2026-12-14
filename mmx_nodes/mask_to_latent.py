@@ -10,7 +10,10 @@ import math
 import torch
 import torch.nn.functional as F
 
-from comfy import model_management
+try:
+    from comfy import model_management
+except Exception:  # noqa: BLE001
+    model_management = None  # type: ignore[assignment]
 from comfy_api.latest import io
 
 CATEGORY = "MiniMax H3/Mask"

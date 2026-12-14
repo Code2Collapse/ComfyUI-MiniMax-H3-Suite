@@ -14,9 +14,12 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-import comfy.model_management
-import comfy.nested_tensor
-import comfy.utils
+try:
+    import comfy.model_management
+    import comfy.nested_tensor
+    import comfy.utils
+except Exception:  # noqa: BLE001
+    pass
 import folder_paths
 
 from ..core.media_ref import MediaRef

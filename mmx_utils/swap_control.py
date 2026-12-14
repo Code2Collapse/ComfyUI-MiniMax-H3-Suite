@@ -41,7 +41,13 @@ from .swap_regions import (
     select,
 )
 
-RENDER_STYLES: tuple[str, ...] = ("openpose_dots", "swap_lines")
+RENDER_STYLES: tuple[str, ...] = (
+    "openpose_dots",
+    "swap_lines",
+    "dense_620_mesh",
+    "dense_620_plus_micro_texture",
+    "speaking_micro_texture",
+)
 
 _F = FACE[0]
 
@@ -177,6 +183,11 @@ def render_swap_control(
     drive_jaw: bool = True,
     drive_mouth: bool = True,
     render_style: str = "swap_lines",
+    dense_620: list | None = None,
+    source_video: np.ndarray | None = None,
+    region_masks: np.ndarray | None = None,
+    micro_texture_strength: float = 0.75,
+    micro_texture_scale: str = "speaking folds",
     interrupt_cb=None,
 ) -> np.ndarray:
     """[T,133,3] COCO-WholeBody -> [T,H,W,3] float32 control frames in 0..1.
@@ -251,6 +262,72 @@ def render_swap_control(
                     if pts[i, 2] >= confidence_gate:
                         _dot(out[t], int(round(pts[i, 0])), int(round(pts[i, 1])),
                              pupil_colour, max(2, dot_r))
+        elif render_style in ("dense_620_mesh", "dense_620_plus_micro_texture", "speaking_micro_texture"):
+            from .face_expression import extract_speaking_micro_textures, render_dense_620_mesh
+            canvas_bgr = np.zeros((h, w, 3), dtype=np.uint8)
+            # Non-face skeleton edges (body / hands / feet) when scope includes them
+            for edge, colour in edges:
+                if edge in face_edge_ids:
+                    continue
+                a, b = edge
+                if pts[a, 2] < confidence_gate or pts[b, 2] < confidence_gate:
+                    continue
+                _line(out[t], int(round(pts[a, 0])), int(round(pts[a, 1])),
+                      int(round(pts[b, 0])), int(round(pts[b, 1])), colour, line_width)
+
+            p68_xy = pts[FACE[0]:FACE[1], :2].astype(np.float64)
+            p68_ok = pts[FACE[0]:FACE[1], 2] >= min(confidence_gate, 0.05)
+            p68_xy = np.where(p68_ok[:, None], p68_xy, np.nan)
+            iris_xy = None
+            if arr.shape[1] >= N_EXTENDED:
+                ir = pts[PUPILS[0]:PUPILS[1]]
+                valid_ir = ir[ir[:, 2] >= min(confidence_gate, 0.05), :2]
+                if len(valid_ir):
+                    iris_xy = valid_ir.astype(np.float64)
+
+            d620 = dense_620[t] if (dense_620 and t < len(dense_620)) else None
+            # 1) Speaking micro-textures strictly masked inside the face region
+            if render_style in ("dense_620_plus_micro_texture", "speaking_micro_texture") and source_video is not None:
+                sf = source_video[min(t, source_video.shape[0] - 1)]
+                if sf.shape[:2] != (h, w) and _cv2 is not None:
+                    sf = _cv2.resize(sf, (w, h), interpolation=_cv2.INTER_LINEAR)
+                bgr_f = np.round(np.clip(sf[..., :3] * 255.0, 0, 255)).astype(np.uint8)[:, :, ::-1]
+                fm_u8 = None
+                if region_masks is not None and t < region_masks.shape[0]:
+                    fm_u8 = np.round(np.clip(region_masks[t] * 255.0, 0, 255)).astype(np.uint8)
+                tex = extract_speaking_micro_textures(
+                    bgr_f, fm_u8, p68=p68_xy,
+                    pts620=(d620["points"] if d620 is not None else None),
+                    strength=float(micro_texture_strength),
+                    detail_scale=str(micro_texture_scale or "speaking folds"),
+                )
+                gain = 0.80 if render_style == "dense_620_plus_micro_texture" else 1.0
+                canvas_bgr = np.maximum(canvas_bgr, np.round(tex.astype(np.float32) * gain).astype(np.uint8))
+
+            # 2) Full 620-point dense Delaunay expression mesh + jaw + lids + upper/lower teeth + pupils
+            if render_style in ("dense_620_mesh", "dense_620_plus_micro_texture"):
+                if d620 is not None:
+                    render_dense_620_mesh(
+                        canvas_bgr, d620["points"], d620["classes"],
+                        p68=p68_xy, iris=iris_xy, line_w=max(1, fw),
+                        include_jaw=bool(drive_jaw), include_mouth=bool(drive_mouth),
+                        include_teeth=bool(drive_mouth), include_skin_mesh=True,
+                        mesh_opacity=0.60 if render_style == "dense_620_plus_micro_texture" else 0.72,
+                    )
+                else:
+                    # Clean fallback when only 68+2 pose_keypoint (without 620 payload) is wired
+                    valid_p68 = p68_xy[np.isfinite(p68_xy).all(axis=1)]
+                    if len(valid_p68) >= 6:
+                        cls68 = np.array(["lmk"] * len(valid_p68))
+                        render_dense_620_mesh(
+                            canvas_bgr, valid_p68, cls68,
+                            p68=p68_xy, iris=iris_xy, line_w=max(1, fw),
+                            include_jaw=bool(drive_jaw), include_mouth=bool(drive_mouth),
+                            include_teeth=False, include_skin_mesh=True,
+                            mesh_opacity=0.55,
+                        )
+            rgb_f = canvas_bgr[:, :, ::-1].astype(np.float32) / 255.0
+            out[t] = np.maximum(out[t], rgb_f)
         else:
             if draw_pupils and arr.shape[1] >= N_EXTENDED:
                 # A cross, not a dot: one pixel does not survive the VAE encode.

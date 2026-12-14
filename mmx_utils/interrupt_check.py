@@ -5,13 +5,18 @@
 """
 from __future__ import annotations
 
-try:
-    from comfy.model_management import throw_exception_if_processing_interrupted as _throw
-except ImportError:  # comfy absent: stand-alone tests / tools
-    def _throw() -> None:
-        return None
+_throw = None
 
 
 def check() -> None:
     """Raise InterruptProcessingException if processing was interrupted; no-op without ComfyUI."""
+    global _throw
+    if _throw is None:
+        try:
+            from comfy.model_management import throw_exception_if_processing_interrupted as fn
+            _throw = fn
+        except Exception:  # noqa: BLE001 - comfy absent or CUDA unavailable at import/CPU-only
+            def _noop() -> None:
+                return None
+            _throw = _noop
     _throw()

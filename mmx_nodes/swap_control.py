@@ -31,10 +31,12 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.pose_interop import (  # noqa: E402
     describe_source,
+    extract_dense_facepoints_620,
     has_face,
     has_pupils,
     pose_keypoint_to_wholebody,
 )
+from mmx_utils.face_expression import MICRO_TEXTURE_SCALES  # noqa: E402
 from mmx_utils.swap_control import RENDER_STYLES, render_swap_control, scope_edges  # noqa: E402
 from mmx_utils.swap_mask import build_swap_mask, describe_mask  # noqa: E402
 from mmx_utils.swap_regions import FACE, JAW_DROP_MARGIN, MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
@@ -214,10 +216,26 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 io.Combo.Input(
                     "render_style", options=list(RENDER_STYLES), default="swap_lines",
                     optional=True,
-                    tooltip="swap_lines (default, unchanged output for saved workflows): coloured face polylines. openpose_dots: discrete OpenPose white dots for face "
-                            "landmarks — prevents Fun ControlNet-Union 2.0 from reading a connected "
-                            "jaw polyline as a Canny/HED edge and painting a white wire on the jaw.",
+                    tooltip="swap_lines (default): coloured face polylines. openpose_dots: discrete white dots (no jaw wire). "
+                            "dense_620_mesh: full 620-pt Delaunay facial mesh + jaw + eyelids + upper/lower teeth + pupils "
+                            "(reads c2c_facepoints_620 from Face Landmarks). dense_620_plus_micro_texture: fuses 620-pt mesh "
+                            "with face-masked speaking creases from source_video. speaking_micro_texture: pure face-masked "
+                            "dynamic creases/folds from source_video (zero wireframe lines).",
                             extra_dict={"c2c_section": "Drawing"}),
+                io.Image.Input(
+                    "source_video", optional=True,
+                    tooltip="Optional plate frames for dense_620_plus_micro_texture / speaking_micro_texture styles: "
+                            "extracts dynamic speaking folds (nasolabial, brow furrows, lip/chin creases) strictly inside "
+                            "the face region mask so background never leaks into the ControlNet."),
+                io.Float.Input(
+                    "micro_texture_strength", default=0.75, min=0.0, max=2.0, step=0.05, optional=True,
+                    tooltip="Intensity of dynamic speaking micro-textures extracted from source_video.",
+                    extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"render_style": ["dense_620_plus_micro_texture", "speaking_micro_texture"]}}),
+                io.Combo.Input(
+                    "micro_texture_scale", options=list(MICRO_TEXTURE_SCALES), default=MICRO_TEXTURE_SCALES[0],
+                    optional=True,
+                    tooltip="Detail scale for speaking micro-textures: speaking folds (VFX DI default), fine pores + creases, or broad expression.",
+                    extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"render_style": ["dense_620_plus_micro_texture", "speaking_micro_texture"]}}),
             ],
             outputs=[
                 io.Image.Output(display_name="control_video",
@@ -249,7 +267,8 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     def execute(cls, pose_keypoint, swap_scope, width, height, confidence_gate,
                 line_width, face_line_width, drive_jaw=True, drive_mouth=True,
                 mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN,
-                render_style="swap_lines"):
+                render_style="swap_lines", source_video=None, micro_texture_strength=0.75,
+                micro_texture_scale="speaking folds"):
         if swap_scope not in SWAP_SCOPES:
             raise ValueError(
                 f"Unknown swap scope {swap_scope!r}. Choose one of: "
@@ -259,6 +278,9 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
 
         kps, canvas = pose_keypoint_to_wholebody(
             pose_keypoint, person_index=person_index, canvas=None)
+        dense_620 = extract_dense_facepoints_620(
+            pose_keypoint, person_index=person_index, src_canvas=canvas, dst_canvas=(width, height),
+        )
 
         # The detector's canvas is rarely the generation size; rescale rather
         # than render a skeleton that sits in a corner of the frame.
@@ -271,9 +293,14 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         edges = scope_edges(swap_scope, drive_jaw=bool(drive_jaw),
                             drive_mouth=bool(drive_mouth))
 
+        # When Face Landmarks embedded 620 dense points with detector-calibrated confidence, use FIX_GATE floor for mask
+        # if the sparse 68-pt scores are in Face Landmarks' strict ~0.2 model-error scale.
+        has_dense = any(d is not None for d in dense_620)
+        eff_gate = FIX_GATE if (has_dense and not has_face(kps, confidence_gate) and has_face(kps, FIX_GATE)) else confidence_gate
+
         masks = build_swap_mask(
             kps, swap_scope, (width, height),
-            confidence_gate=confidence_gate,
+            confidence_gate=eff_gate,
             pad=None if mask_pad < 0 else float(mask_pad),
             feather=int(mask_feather),
             jaw_drop=float(jaw_drop_margin),
@@ -281,14 +308,24 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         )
         found = _face_frames(kps, FIX_GATE)
 
+        src_np = None
+        if source_video is not None:
+            sv = source_video if source_video.ndim == 4 else source_video.unsqueeze(0)
+            src_np = sv[..., :3].detach().float().cpu().numpy()
+
         frames = render_swap_control(
             kps, swap_scope, (width, height),
-            confidence_gate=confidence_gate,
+            confidence_gate=eff_gate,
             line_width=int(line_width),
             face_line_width=int(face_line_width) or None,
             drive_jaw=bool(drive_jaw),
             drive_mouth=bool(drive_mouth),
             render_style=str(render_style or "swap_lines"),
+            dense_620=dense_620 if has_dense else None,
+            source_video=src_np,
+            region_masks=masks,
+            micro_texture_strength=float(micro_texture_strength),
+            micro_texture_scale=str(micro_texture_scale or "speaking folds"),
             interrupt_cb=interrupt_cb,
         )
 

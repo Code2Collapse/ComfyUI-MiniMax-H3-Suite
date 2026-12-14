@@ -49,9 +49,12 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
                 H3TransformType.Input("transform", tooltip="H3_TRANSFORM from H3 Track + Crop. Its per-frame boxes "
                                                            "crop the plate-space hints to the H3 canvas, matching "
                                                            "the crops exactly."),
-                io.Combo.Input("hint_type", options=["canny", "passthrough"], default="canny",
+                io.Combo.Input("hint_type", options=["canny", "passthrough", "face_micro_texture", "canny_plus_face_detail"], default="canny",
                                tooltip="canny: torch Canny edges of the plate, then cropped. passthrough: crop the "
-                                       "wired plate_hints (any plate-space depth/pose/HED/MLSD image) instead."),
+                                       "wired plate_hints (depth/pose/HED/MLSD) instead. face_micro_texture: extract "
+                                       "dynamic speaking creases & skin folds strictly inside face_mask (zero background "
+                                       "clutter). canny_plus_face_detail: combine Canny structure with fine speaking "
+                                       "creases inside face_mask."),
                 io.Image.Input(
                     "plate_hints",
                     optional=True,
@@ -61,15 +64,26 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
                                tooltip="canny: hysteresis low threshold on gradient magnitude normalised to each "
                                        "frame's maximum (0-1). Weak edges above it are kept only when connected "
                                        "to a strong edge.",
-                               extra_dict={"c2c_show_if": {"hint_type": ["canny"]}}),
+                               extra_dict={"c2c_show_if": {"hint_type": ["canny", "canny_plus_face_detail"]}}),
                 io.Float.Input("high_threshold", default=0.2, min=0.0, max=1.0, step=0.01,
                                tooltip="canny: hysteresis high threshold (same 0-1 per-frame normalised "
                                        "magnitude). Edges above it are always kept; higher = fewer edges.",
-                               extra_dict={"c2c_show_if": {"hint_type": ["canny"]}}),
+                               extra_dict={"c2c_show_if": {"hint_type": ["canny", "canny_plus_face_detail"]}}),
                 io.Float.Input("blur_sigma", default=1.4, min=0.1, max=8.0, step=0.1,
                                tooltip="canny: Gaussian blur sigma in plate pixels applied to the grey image before "
                                        "gradients. Higher = fewer fine/noise edges.",
-                               extra_dict={"c2c_show_if": {"hint_type": ["canny"]}}),
+                               extra_dict={"c2c_show_if": {"hint_type": ["canny", "canny_plus_face_detail"]}}),
+                io.Mask.Input(
+                    "face_mask",
+                    optional=True,
+                    tooltip="Optional plate-space face mask for face_micro_texture / canny_plus_face_detail modes "
+                            "(e.g. from Face Landmarks or MaskOpsMEC) so dynamic speaking creases stay strictly inside the face.",
+                ),
+                io.Float.Input(
+                    "micro_texture_strength", default=0.75, min=0.0, max=2.0, step=0.05, optional=True,
+                    tooltip="Intensity of face_micro_texture / canny_plus_face_detail speaking creases.",
+                    extra_dict={"c2c_show_if": {"hint_type": ["face_micro_texture", "canny_plus_face_detail"]}},
+                ),
             ],
             outputs=[
                 io.Image.Output("hints", tooltip="IMAGE batch at the crop canvas size, one per frame: white edges on "
@@ -90,6 +104,8 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
         low_threshold=0.1,
         high_threshold=0.2,
         blur_sigma=1.4,
+        face_mask=None,
+        micro_texture_strength=0.75,
     ):
         if plate.ndim == 3:
             plate = plate.unsqueeze(0)
@@ -133,6 +149,36 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
                         raise ValueError(f"plate_hints has {int(src.shape[0])} frames but the plate has {b}. Make the "
                                          "hints from the same frames as the plate (or give one frame for a still).")
                     src = fit_hints_to_plate(src if src.shape[0] == 1 else src[c0:c1], chunk_plate, "plate_hints").to(dev)
+                elif hint_type in ("face_micro_texture", "canny_plus_face_detail"):
+                    import numpy as np
+                    from mmx_utils.face_expression import extract_speaking_micro_textures
+
+                    fm_batch = None
+                    if face_mask is not None:
+                        fm_batch = face_mask if face_mask.ndim == 3 else face_mask.unsqueeze(0)
+                    tex_frames = []
+                    cp_np = chunk_plate[..., :3].detach().float().cpu().numpy()
+                    for k_i in range(cp_np.shape[0]):
+                        bgr_f = np.round(np.clip(cp_np[k_i] * 255.0, 0, 255)).astype(np.uint8)[:, :, ::-1]
+                        fm_u8 = None
+                        if fm_batch is not None:
+                            fi = min(c0 + k_i, int(fm_batch.shape[0]) - 1)
+                            fm_u8 = np.round(np.clip(fm_batch[fi].detach().float().cpu().numpy() * 255.0, 0, 255)).astype(np.uint8)
+                        tex_bgr = extract_speaking_micro_textures(
+                            bgr_f, fm_u8, strength=float(micro_texture_strength), detail_scale="speaking folds",
+                        )
+                        tex_frames.append(torch.from_numpy(tex_bgr[:, :, ::-1].copy()).float() / 255.0)
+                    tex_t = torch.stack(tex_frames, dim=0).to(dev)
+                    if hint_type == "canny_plus_face_detail":
+                        c_t = canny_torch(
+                            chunk_plate,
+                            low_threshold=float(low_threshold),
+                            high_threshold=float(high_threshold),
+                            blur_sigma=float(blur_sigma),
+                        )
+                        src = torch.maximum(c_t, tex_t)
+                    else:
+                        src = tex_t
                 else:
                     src = canny_torch(
                         chunk_plate,

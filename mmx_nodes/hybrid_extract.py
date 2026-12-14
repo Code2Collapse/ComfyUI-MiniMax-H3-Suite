@@ -24,7 +24,7 @@ except Exception:  # noqa: BLE001
 
 def _checkpoint_names() -> list[str]:
     if folder_paths is None:
-        return []
+        return ["<no checkpoints>"]
     names: list[str] = []
     for folder in ("diffusion_models", "unet"):
         try:

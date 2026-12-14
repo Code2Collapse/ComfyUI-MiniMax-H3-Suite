@@ -9,9 +9,12 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-import comfy.model_management
-import comfy.model_sampling
-import comfy.nested_tensor
+try:
+    import comfy.model_management
+    import comfy.model_sampling
+    import comfy.nested_tensor
+except Exception:  # noqa: BLE001
+    pass
 import comfy.samplers
 import node_helpers
 import torch

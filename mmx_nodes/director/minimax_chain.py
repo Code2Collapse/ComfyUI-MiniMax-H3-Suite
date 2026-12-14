@@ -45,8 +45,11 @@ import logging
 
 import torch
 
-import comfy.model_management
-import comfy.utils
+try:
+    import comfy.model_management
+    import comfy.utils
+except Exception:  # noqa: BLE001
+    pass
 from comfy_api.latest import io
 
 from . import minimax_director as director

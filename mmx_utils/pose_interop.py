@@ -71,9 +71,17 @@ def person_to_wholebody(person: dict, canvas: tuple[int, int]) -> np.ndarray:
 
     face = person.get("face_keypoints_2d")
     if face:
-        f = _triples(face, _N_OP_FACE, "face_keypoints_2d")
-        out[FACE[0]:FACE[1]] = f[:68]
-        out[PUPILS[0]:PUPILS[1]] = f[68:70]   # eye direction
+        arr_f = np.asarray(face, dtype=np.float32).reshape(-1, 3)
+        if arr_f.shape[0] == _N_OP_FACE:
+            out[FACE[0]:FACE[1]] = arr_f[:68]
+            out[PUPILS[0]:PUPILS[1]] = arr_f[68:70]   # eye direction
+        elif arr_f.shape[0] == 68:
+            # ViTPose / DWPose variants without pupils emit 68 face points — accept cleanly instead of crashing.
+            out[FACE[0]:FACE[1]] = arr_f[:68]
+        else:
+            raise PoseInteropError(
+                f"face_keypoints_2d has {arr_f.shape[0]} points, expected 70 (or 68). This "
+                "does not look like OpenPose JSON from a whole-body detector.")
 
     for key, group in (("hand_left_keypoints_2d", "left_hand"),
                        ("hand_right_keypoints_2d", "right_hand")):
@@ -116,15 +124,50 @@ def pose_keypoint_to_wholebody(
     frames = []
     for i, frame in enumerate(pose_keypoint):
         people = frame.get("people") or []
-        if not people:
+        if not people or person_index >= len(people):
             frames.append(np.zeros((N_EXTENDED, 3), dtype=np.float32))
             continue
-        if person_index >= len(people):
-            raise PoseInteropError(
-                f"Frame {i} has {len(people)} person(s); person_index "
-                f"{person_index} is out of range.")
         frames.append(person_to_wholebody(people[person_index], canvas))
     return np.stack(frames), canvas
+
+
+def extract_dense_facepoints_620(
+    pose_keypoint, *, person_index: int = 0, src_canvas: tuple[int, int] | None = None,
+    dst_canvas: tuple[int, int] | None = None,
+) -> list[dict | None]:
+    """Extract optional per-frame 620-point GNM dense face landmarks embedded by FacepointsLandmarksC2C.
+
+    Returns a list of length T where each item is either None or {"points": [N,2] float64 in dst_canvas px,
+    "conf": [N] float64, "classes": np.ndarray[str]}.
+    """
+    if isinstance(pose_keypoint, dict):
+        pose_keypoint = [pose_keypoint]
+    if not isinstance(pose_keypoint, (list, tuple)):
+        return []
+    sx = sy = 1.0
+    if src_canvas and dst_canvas and src_canvas[0] > 0 and src_canvas[1] > 0:
+        sx = float(dst_canvas[0]) / float(src_canvas[0])
+        sy = float(dst_canvas[1]) / float(src_canvas[1])
+    out: list[dict | None] = []
+    for frame in pose_keypoint:
+        people = (frame or {}).get("people") or []
+        if not people or person_index >= len(people):
+            out.append(None)
+            continue
+        payload = people[person_index].get("c2c_facepoints_620")
+        if not isinstance(payload, dict) or not payload.get("points") or not payload.get("classes"):
+            out.append(None)
+            continue
+        arr = np.asarray(payload["points"], dtype=np.float64).reshape(-1, 3)
+        pts = arr[:, :2].copy()
+        pts[:, 0] *= sx
+        pts[:, 1] *= sy
+        out.append({
+            "points": pts,
+            "conf": arr[:, 2].copy(),
+            "classes": np.asarray(payload["classes"]),
+        })
+    return out
 
 
 def has_pupils(keypoints: np.ndarray, gate: float = 0.3) -> bool:

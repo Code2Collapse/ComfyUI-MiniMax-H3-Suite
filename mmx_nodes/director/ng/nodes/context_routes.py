@@ -7,7 +7,10 @@ from server import PromptServer
 
 from ...minimax_media import _route  # deferred registration (Suite): import works with the server down
 
-import comfy.model_management
+try:
+    import comfy.model_management
+except Exception:  # noqa: BLE001
+    pass
 
 from ..adapters import control_files, example_media, keys, lyrics_timing, model_files, models, presets, preview_media, waveform
 from ..core import providers
