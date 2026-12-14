@@ -446,6 +446,11 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-14: saved workflows after the Remake / Swap Control update
+- H3 Swap Control: new `render_style` (Drawing section) defaults to `swap_lines`, so saved workflows draw the same
+  pixels as before; choose `openpose_dots` for dot face landmarks.
+- H3 Remake Replace: `short_edge` default stays 480; values up to 2048 are allowed.
+
 ### Fixed 2026-12-11: bug hunt (L9.447)
 - 57 checked fixes in audio, sampling, crop / mask, file and QC nodes; each has a test. New refusals: a mask with fewer
   frames than the clip, LoRA output names outside the loras folder, HDR folders outside the media roots when other
