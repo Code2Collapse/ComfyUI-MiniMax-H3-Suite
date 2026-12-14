@@ -1380,6 +1380,12 @@ again, and the video continues from them. This uses the same mechanism as the pr
 **Status:** UNIT TESTED on a tiny real H3 on the CPU. The frozen tokens come out within 5e-07 of the encoded latent in
 windows, own_tile tiles, sync tiles and a single pass. NOT VERIFIED with real weights or on a GPU.
 
+**Added 2026-12-14: `tile_shift`** (V2V, last input, experimental, `tile_carry` = sync only). `off` (default, unchanged):
+tile overlaps are feather-averaged every step. `spot` (SpotDiffusion, arXiv 2407.15507): each step every pixel comes
+from exactly one tile, and the seam moves across the overlap from step to step. No extra model calls.
+**Status:** UNIT TESTED on CPU (weights sum to 1 on every cell; `off` is bit-identical to the default). Seam quality
+NOT VERIFIED: no GPU A/B has been run yet.
+
 ## Regenerate STD (Open-H3): a draft to 1080p / 2K / 4K (ported 2026-11-16)
 
 Ported from [rdh9616/ComfyUI-Open-H3-Regenerate](https://github.com/rdh9616/ComfyUI-Open-H3-Regenerate) @ `46ff778`
