@@ -57,10 +57,19 @@ def _model_names() -> list[str]:
         names = U.list_models(folder_paths.get_filename_list(U.FOLDER))
     except Exception:  # noqa: BLE001
         names = [U.NO_MODEL]
-    extra = _temporal_names()                 # appended after the existing list: the default choice is unchanged
-    if extra:
-        names = [n for n in names if n != U.NO_MODEL] + extra
-    return names
+    # appended after the existing list: the default choice is unchanged. The NO_MODEL placeholder stays first when no
+    # LBH file is installed, so the default (and saved workflows holding it) do not switch to a temporal checkpoint.
+    return names + _temporal_names()
+
+
+def _spatial_model_names() -> list[str]:
+    """LBH spatial checkpoints only (models/latent_upscale_models): the pre-L9.533 list, for nodes whose default must
+    never fall onto a temporal (non-commercial) checkpoint."""
+    try:
+        import folder_paths
+        return U.list_models(folder_paths.get_filename_list(U.FOLDER))
+    except Exception:  # noqa: BLE001
+        return [U.NO_MODEL]
 
 
 def _resolve(model_name):
@@ -195,6 +204,8 @@ def upscale(latent, method="model", model_name=U.NO_MODEL, width=1280, height=70
                         f"{len(ranges)} temporal chunks, cross-faded (approximate: the network's GroupNorm and 3x3x3 "
                         "convolutions see the whole clip)"))
         if getattr(model, "has_temporal", False):
+            lines.append("EXPERIMENTAL: a temporal checkpoint used as a spatial upscaler; image quality not A/B "
+                         "verified.")
             lines.append(f"checkpoint type: {model.kind} (native_4x {int(model.native_4x)}, max_t_embed "
                          f"{model.max_t_embed:g}); used here as a spatial upscaler at the same step count, so the "
                          "phase embeddings and the de-ghost bridge are loaded but not applied (they act only when "
@@ -380,7 +391,9 @@ class MiniMaxH3_LatentUpscaleModel(io.ComfyNode):
                 io.Combo.Input("model_name", options=_model_names(),
                                tooltip=f"Checkpoint in models/latent_upscale_models. Download "
                                        f"minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors from {U.WEIGHTS_URL}. "
-                                       "Pickle files (.pth) are refused.",
+                                       "Pickle files (.pth) are refused. Files in models/h3_temporal_models (H3 temporal 4x V1/V2, CC BY-NC "
+                                       "4.0) are listed after them: EXPERIMENTAL, run as a spatial upscaler, quality "
+                                       "not A/B verified.",
                                        extra_dict={"c2c_section": "Model setup", "c2c_show_if": {"method": ["model"]}}),
                 io.Int.Input("width", default=1280, min=64, max=8192, step=32,
                              tooltip="Target width in pixels (32 px grid).",

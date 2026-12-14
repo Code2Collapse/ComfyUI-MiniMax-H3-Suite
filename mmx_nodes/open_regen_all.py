@@ -246,7 +246,7 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         loras = _lora_list()
         tables = OR._files("diffusion_models")
-        upscalers = LU._model_names()
+        upscalers = LU._spatial_model_names()
         vaes = OR._files("vae") or ["(put fast_h3_vae_noncausal_24l.safetensors in models/vae)"]
         pick = OR._pick
         regen_inputs = [

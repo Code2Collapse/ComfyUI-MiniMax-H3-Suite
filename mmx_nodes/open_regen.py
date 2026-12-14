@@ -709,7 +709,7 @@ def upscale_latent(latent, model_name, resolution, precision="bf16", device="aut
 class MiniMaxH3_OpenRegenUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
-        models = LU._model_names()
+        models = LU._spatial_model_names()
         return io.Schema(
             node_id="MiniMaxH3_OpenRegenUpscale",
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache

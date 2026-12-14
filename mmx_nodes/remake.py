@@ -87,6 +87,10 @@ _MID_PIN_NOTE = ("lock_anchor_frame: the pin is not at frame 0, so it is NOT wri
                  "pin-to-pin lock of a mid-clip frame.")
 
 
+_NO_PIN_NOTE = ("lock_anchor_frame: no pins are set, so there is no anchor picture to lock into latent frame 0; "
+                "set pins (e.g. '0') to lock picture 1.")
+
+
 def _need_comfy(who: str) -> None:
     if _IMPORT_ERROR is not None:
         raise RuntimeError(f"{who} needs ComfyUI's MiniMax H3 support, which could not be imported ({_IMPORT_ERROR}).")
@@ -349,6 +353,13 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
             pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note,
                                             rse)
+            if stage1_latent is not None:
+                video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
+                video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
+                lat = _nested(video, za, vmask)
+                rep += " " + stage_note
+            # L9.532 fix: the anchor lock runs AFTER the stage-2 swap, which replaces the whole video latent and
+            # would otherwise overwrite the locked frame 0 while the report still claimed "Anchor locked".
             if lock:
                 if 0 in pin_list:
                     i0 = pin_list.index(0)
@@ -357,13 +368,10 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                         r0 = _resize(r0, w, h) if i0 == 0 else _cover(r0, w, h)
                     lat = _lock_lat(lat, vae.encode(r0), lock_s, who)
                     rep += f" Anchor locked: picture {i0 + 1} in latent frame 0 (mask {1.0 - lock_s:g})."
+                elif not pin_list:
+                    rep += " " + _NO_PIN_NOTE
                 else:
                     rep += " " + _MID_PIN_NOTE
-            if stage1_latent is not None:
-                video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
-                video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
-                lat = _nested(video, za, vmask)
-                rep += " " + stage_note
             return io.NodeOutput([pos], [lat], [rep])
 
         if stage1_latent is not None:

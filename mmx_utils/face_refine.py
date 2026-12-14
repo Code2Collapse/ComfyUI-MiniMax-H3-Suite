@@ -300,6 +300,8 @@ def track_face_crop(
     fw = np.zeros(b)
     valid = np.zeros(b, dtype=bool)
     via_body = np.zeros(b, dtype=bool)
+    rejected = np.zeros(b, dtype=bool)   # identity said "not the performer": landmarks may not revive the frame
+    n_faces = np.zeros(b, dtype=np.int64)  # detector faces per frame (landmark lock checks the person when > 1)
 
     ref_emb, app = None, None
     n_ident, n_cont, n_conflict, n_rejected = 0, 0, 0, 0
@@ -343,6 +345,7 @@ def track_face_crop(
         frame_bgr = to_bgr_u8(images[i])
         res = model.predict(frame_bgr, conf=confidence, verbose=False)[0]
         boxes = res.boxes.xyxy.tolist() if len(res.boxes) else []
+        n_faces[i] = len(boxes)
         if not boxes:
             continue
 
@@ -356,6 +359,7 @@ def track_face_crop(
                 k, score = best_match(near, ref_emb)
                 if k is not None and score < identity_threshold:
                     n_rejected += 1
+                    rejected[i] = True
                     continue
             box = boxes[0]
             n_cont += 1
@@ -368,6 +372,7 @@ def track_face_crop(
                     n_ident += 1
                 elif k is not None:
                     n_rejected += 1                  # faces read, none is the performer: not picked by size
+                    rejected[i] = True
                     continue
             if box is None:
                 if select == "most_central":
@@ -418,6 +423,12 @@ def track_face_crop(
             x0, y0, x1, y1 = (float(v) for v in lb)
             if x1 - x0 < 2.0 or y1 - y0 < 2.0:
                 continue
+            if rejected[i]:
+                continue      # identity rejected this frame's face: the landmarks (person 0) may be someone else
+            if valid[i] and n_faces[i] > 1:
+                lx, ly = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if abs(lx - cx[i]) > fw[i] / 2.0 or abs(ly - cy[i]) > sz[i] / 2.0:
+                    continue  # landmarks centre outside the tracked face box: another person, keep the track
             cx[i], cy[i] = (x0 + x1) / 2.0, (y0 + y1) / 2.0
             sz[i], fw[i] = y1 - y0, x1 - x0
             valid[i] = True
@@ -803,6 +814,8 @@ def stitch_refined_faces(
         res = (1.0 - mm_) * base + mm_ * patch
         if linear_light:
             res = _linear_to_srgb(res)
+            # outside the paste region keep the frame exactly (no clamp / round-trip error there)
+            res = torch.where(mm_ > 0, res, out[c0:c1].to(device).float())
         out[c0:c1] = res.to(out.device, dt)
 
     return out
