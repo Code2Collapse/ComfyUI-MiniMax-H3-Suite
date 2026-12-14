@@ -446,6 +446,13 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-14: saved workflows after the bidirectional keyframe update
+- H3 Bidirectional Keyframe Split (deprecated) is registered again, so a workflow saved with the split / join pair of
+  that morning still loads and runs; H3 Bidirectional Join also accepts that pair's `backward_out`, `forward_out`,
+  `split_meta` inputs. New work: `keyframe_mode = bidirectional` on H3 Remake Replace / Conditioning.
+- H3 Swap Control: `swap_lines` and `openpose_dots` keep the wired `confidence_gate` when Face Landmarks also sends
+  its 620 dense points, so saved workflows draw and mask the same pixels; only the new dense styles lower the gate.
+
 ### Fixed 2026-12-14: saved workflows after the Remake / Swap Control update
 - H3 Swap Control: new `render_style` (Drawing section) defaults to `swap_lines`, so saved workflows draw the same
   pixels as before; choose `openpose_dots` for dot face landmarks.

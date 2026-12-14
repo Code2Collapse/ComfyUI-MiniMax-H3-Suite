@@ -265,6 +265,7 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.remake", "MiniMaxH3_RemakePrefix"),
     (".mmx_nodes.remake", "MiniMaxH3_RemakeReplace"),
     (".mmx_nodes.remake", "MiniMaxH3_BidirectionalJoin"),
+    (".mmx_nodes.remake", "MiniMaxH3_BidirectionalSplit"),     # deprecated alias: d792371 saved workflows
 )
 
 

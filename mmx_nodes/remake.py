@@ -706,6 +706,54 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         return io.NodeOutput(*outs)
 
 
+class MiniMaxH3_BidirectionalSplit(io.ComfyNode):
+    """Saved-workflow alias: d792371 shipped this node on main for seven minutes before 9ec088a folded the split into
+    keyframe_mode = bidirectional. Same id, inputs, defaults and outputs as then; hidden from search (deprecated)."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="MiniMaxH3_BidirectionalSplit",
+            display_name="H3 Bidirectional Keyframe Split (Viggle, deprecated)",
+            category=CATEGORY,
+            is_deprecated=True,
+            description="Deprecated: use keyframe_mode = bidirectional on H3 Remake Replace / H3 Remake Conditioning. "
+                        "Kept so workflows saved with it still load. Splits a clip at anchor_frame into backward "
+                        "([anchor..0] reversed) and forward ([anchor..end]) branches, each tail-padded to 17n+5.",
+            inputs=[
+                io.Image.Input("images", tooltip="Full clip frames [N, H, W, C] in original order."),
+                io.Int.Input("anchor_frame", default=0, min=0, max=100000,
+                             tooltip="0-based frame index of your edited keyframe in 'images'."),
+                io.Int.Input("min_frames", default=90, min=5, max=345, step=17,
+                             tooltip="Minimum padded 17n+5 length per branch."),
+                io.Mask.Input("mask", optional=True, tooltip="Optional matching mask [N, H, W] split & padded identically."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="backward_window", tooltip="[anchor..0] reversed + tail-padded."),
+                io.Image.Output(display_name="forward_window", tooltip="[anchor..end] + tail-padded."),
+                io.Mask.Output(display_name="backward_mask", tooltip="Reversed + tail-padded mask for the backward pass."),
+                io.Mask.Output(display_name="forward_mask", tooltip="Tail-padded mask for the forward pass."),
+                io.String.Output(display_name="split_meta", tooltip="JSON metadata for H3 Bidirectional Join."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, images, anchor_frame=0, min_frames=90, mask=None) -> io.NodeOutput:
+        who = "H3 Bidirectional Keyframe Split"
+        try:
+            b_img, f_img, b_m, f_m, meta = R.bidirectional_split_tensors(
+                images, int(anchor_frame), mask=mask, min_frames=int(min_frames),
+            )
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        return io.NodeOutput(b_img, f_img, b_m, f_m, json.dumps(meta))
+
+
+def _first(v):
+    """One value from an is_input_list input (a list of one for a plain link)."""
+    return v[0] if isinstance(v, (list, tuple)) and v else v
+
+
 class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -719,9 +767,10 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                         "blends the shared anchor frame, and restores the exact original frame count and order. "
                         "In keyframe_mode='standard', passes frames (and audio) straight through untouched.",
             inputs=[
-                io.Image.Input("images", tooltip="Connect VAEDecode output. Automatically collects both passes in "
-                                                 "bidirectional mode, or passes through unchanged in standard mode."),
-                io.String.Input("report", force_input=True,
+                io.Image.Input("images", optional=True,
+                               tooltip="Connect VAEDecode output. Automatically collects both passes in "
+                                       "bidirectional mode, or passes through unchanged in standard mode."),
+                io.String.Input("report", force_input=True, optional=True,
                                 tooltip="Connect the `report` output of H3 Remake Replace or H3 Remake Conditioning."),
                 io.Combo.Input("seam_blend", options=["average_keyframe", "use_forward", "use_backward"],
                                default="average_keyframe",
@@ -729,6 +778,13 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                 io.Audio.Input("audio", optional=True,
                                tooltip="Optional VAEDecodeAudio output; un-reverses and joins both passes into one "
                                        "clean soundtrack so downstream nodes execute once."),
+                # Saved-workflow inputs of the d792371 join (with the deprecated H3 Bidirectional Keyframe Split).
+                io.Image.Input("backward_out", optional=True,
+                               tooltip="Old split/join wiring only: decoded backward branch. Leave empty."),
+                io.Image.Input("forward_out", optional=True,
+                               tooltip="Old split/join wiring only: decoded forward branch. Leave empty."),
+                io.String.Input("split_meta", force_input=True, optional=True,
+                                tooltip="Old split/join wiring only: split_meta of the deprecated split node."),
             ],
             outputs=[
                 io.Image.Output(display_name="images",
@@ -739,11 +795,25 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, report, seam_blend=None, audio=None) -> io.NodeOutput:
+    def execute(cls, images=None, report=None, seam_blend=None, audio=None, backward_out=None, forward_out=None,
+                split_meta=None) -> io.NodeOutput:
         who = "H3 Bidirectional Join"
+        blend_val = seam_blend[0] if isinstance(seam_blend, (list, tuple)) and seam_blend else (seam_blend or "average_keyframe")
+        if images is None and backward_out is not None and forward_out is not None and split_meta is not None:
+            # A workflow saved with the d792371 split/join pair: its wiring, its result (plus a silent soundtrack).
+            try:
+                meta = json.loads(str(_first(split_meta)))
+                out_img = R.bidirectional_join_tensors(_first(backward_out), _first(forward_out), meta,
+                                                       seam_blend=str(blend_val))
+                out_aud = R.bidirectional_join_audio(None, meta)
+            except (ValueError, KeyError, R.RemakeError) as exc:
+                raise _err(who, exc) from exc
+            return io.NodeOutput(out_img, out_aud)
+        if images is None or report is None:
+            raise ValueError(f"{who}: connect `images` (the VAE Decode of the passes) and `report` (from H3 Remake "
+                             "Replace / H3 Remake Conditioning).")
         img_list = list(images) if isinstance(images, (list, tuple)) else [images]
         rep_val = report[0] if isinstance(report, (list, tuple)) and report else report
-        blend_val = seam_blend[0] if isinstance(seam_blend, (list, tuple)) and seam_blend else (seam_blend or "average_keyframe")
         aud_list = (list(audio) if isinstance(audio, (list, tuple)) else [audio]) if audio is not None else None
         try:
             meta = R.parse_bidirectional_meta(rep_val)
@@ -761,4 +831,5 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3_RemakePrefix": MiniMaxH3_RemakePrefix,
     "MiniMaxH3_RemakeReplace": MiniMaxH3_RemakeReplace,
     "MiniMaxH3_BidirectionalJoin": MiniMaxH3_BidirectionalJoin,
+    "MiniMaxH3_BidirectionalSplit": MiniMaxH3_BidirectionalSplit,
 }

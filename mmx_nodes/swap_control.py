@@ -295,8 +295,12 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
 
         # When Face Landmarks embedded 620 dense points with detector-calibrated confidence, use FIX_GATE floor for mask
         # if the sparse 68-pt scores are in Face Landmarks' strict ~0.2 model-error scale.
+        # Only the new dense / micro-texture styles: swap_lines and openpose_dots keep the wired gate, so a saved
+        # workflow whose Face Landmarks now also embeds the 620 points renders and masks bit-identically.
         has_dense = any(d is not None for d in dense_620)
-        eff_gate = FIX_GATE if (has_dense and not has_face(kps, confidence_gate) and has_face(kps, FIX_GATE)) else confidence_gate
+        dense_style = str(render_style or "swap_lines") not in ("swap_lines", "openpose_dots")
+        eff_gate = FIX_GATE if (dense_style and has_dense and not has_face(kps, confidence_gate)
+                                and has_face(kps, FIX_GATE)) else confidence_gate
 
         masks = build_swap_mask(
             kps, swap_scope, (width, height),
