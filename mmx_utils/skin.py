@@ -11,7 +11,8 @@ bands 4-32 px come out 8-13 % stronger than the plate. So, per frame, inside the
    new actor: gain b1-b3 so their energy matches the plate's skin region,
 4. colour (optional): move the generated skin mean to the plate's, the R-G change clamped to +-3 code values,
 5. fresh grain last: what the plate's luma-dependent noise level has and the result lacks, new seed per frame,
-6. mix the change by strength.
+6. mix the change by strength,
+7. settle b0-b3 to the energy the strength asks for (mixing unaligned textures lost ~8 % in b0-b1).
 
 "Off" is not handled here: the caller does not call this module at all, so Off is the old output bit for bit.
 """
@@ -135,9 +136,34 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
     return result[..., :3].float() + g * k * region[..., None], need
 
 
+def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
+                  strength: float, levels: tuple[int, ...] = (0, 1, 2, 3)) -> torch.Tensor:
+    """Step 7: mixing by strength blends two textures that do not line up, so the energies add in quadrature and
+    bands 0-1 ended ~8 % below the plate at strength 0.8 (measured on the 32 NASA frames, 2026-12-14). Gain b0-b3
+    of the mixed result (b0 only when grain is on) to the energy the strength asks for
+    (H3 -> plate, linear in RMS), only where pasted."""
+    if strength <= 0:
+        return res
+    w = alpha.float().clamp(0, 1)[..., None]
+    for _ in range(3):                    # bands leak into each other on re-split: a few passes converge
+        bands = _bands(_luma(res))
+        corr = []
+        new = [b.clone() for b in bands]
+        for lvl in levels:
+            want = info["bands_before"][lvl] * (1 - strength) + info["bands_plate"][lvl] * strength
+            have = _band_rms(bands[lvl], region)
+            k = 1.0 if have < 1e-6 else min(max(want / have, GAIN_MIN), GAIN_MAX)
+            corr.append(round(k, 4))
+            new[lvl] = new[lvl] * k
+        info.setdefault("settle_gains", []).append(corr)
+        dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bands)[0, 0]
+        res = res + dy[..., None] * w
+    return res
+
+
 def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode: str, *, strength: float = 0.8,
                colour: bool = True, protect_mouth_eyes: bool = True, grain: bool = True, seed: int = 0,
-               flow_fn: FlowFn | None = None) -> tuple[torch.Tensor, dict]:
+               flow_fn: FlowFn | None = None, settle: bool = True) -> tuple[torch.Tensor, dict]:
     """One frame: gen / plate [H,W,C] float 0-1 at the same size, alpha [H,W] = the paste weight. Returns the new
     gen (outside alpha > 0 unchanged) and a measured info dict."""
     if mode not in SKIN_MODES[1:]:
@@ -199,6 +225,8 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
 
     a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted
     res = g + (out - g) * a
+    if settle:
+        res = _settle_bands(res, region, alpha, info, float(strength), (0, 1, 2, 3) if grain else (1, 2, 3))
     info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
     if gen.shape[-1] > 3:
         res = torch.cat([res, gen[..., 3:].float()], dim=-1)
