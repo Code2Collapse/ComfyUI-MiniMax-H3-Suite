@@ -26,6 +26,9 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import hdr_a29_io as HIO  # noqa: E402
 from mmx_utils import hdr_math as HM  # noqa: E402
+from mmx_utils import hdr_tonemap_preview as _TMP  # noqa: E402
+
+_TMP.register_routes()      # POST /c2c/hdr/tonemap_preview (local only); no-op without a server
 
 LOG = logging.getLogger("MiniMaxSuite.hdr_a29")
 CATEGORY = "MiniMax H3/HDR"

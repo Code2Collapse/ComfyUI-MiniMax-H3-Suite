@@ -883,6 +883,14 @@ head / face, item). Audit and design: `docs/PLAN_h3_replacement_quality.md`. **N
 image quality is NOT VERIFIED** - score it against the spine with `tools/h3_replace_bench.py` (now also re-entry
 identity drop and multi-shot spread).
 
+**2-stage upscale on H3 Remake Conditioning (experimental, 2026-12-14).** Two optional inputs at the end:
+`stage1_latent` (the sampled latent of a first, lower `short_edge` pass with the same frames) and `stage2_method`
+(bilinear / bicubic / area / nearest-exact). Connected, the latent output is that video resized onto this node's
+canvas (noise mask 1, soundtrack still held clean) for a second sampler at denoise < 1. `keyframe_mode = standard`
+only. Not connected, the outputs are bit-identical to before. Image quality is NOT VERIFIED (no A/B yet). In
+bidirectional mode the nodes now report each pass (backward, forward, seam join) to ComfyUI's progress bar and as a
+`mmx.remake.stage` event, and Stop is checked between passes.
+
 Fixed on the way (identity side): H3 Image + Reference to Video can use every image of a reference batch
 (`image_batches`); H3 Subject Memory now carries the approved anchor; Identity Fusion keeps a one-frame head entry;
 the Tracker refuses a pick made after frame 0; Face Track + Crop no longer jumps to a lone extra when an identity
@@ -1062,6 +1070,11 @@ example workflows in [`workflows/hdr/`](workflows/hdr/README_hdr.md); changes: [
   training run, so picture quality is not verified.
 
 ## Real HDR from H3 (experimental, 2026-11-11)
+
+HDR preview route (2026-12-14): `POST /c2c/hdr/tonemap_preview` turns a float EXR from ComfyUI's `input/` or
+`output/` folder into an 8-bit PNG (exposure, gamma, view transform sRGB / Rec709 / ACES-filmic / none) with the
+source min / max and the clipped-pixel percentage in response headers. It answers the ComfyUI page on this machine
+only; paths outside those two folders are refused.
 
 H3 was trained on SDR video, so it emits SDR. Pushing that through an inverse log curve gives a valid 16-bit file
 with the highlights still clipped. The proven route to real HDR is a LoRA that teaches the model to work in a log

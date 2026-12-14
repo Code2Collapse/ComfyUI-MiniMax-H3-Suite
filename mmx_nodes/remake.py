@@ -123,6 +123,62 @@ def _apply_prefix(vae, video: torch.Tensor, vmask: torch.Tensor, px: torch.Tenso
     return video, vmask
 
 
+_UPSCALE_METHODS = ("bilinear", "bicubic", "area", "nearest-exact")
+STAGE_EVENT = "mmx.remake.stage"
+_BIDI_ORDER = ("backward", "forward", "seam_join")
+
+
+def _stage2_video(who: str, stage1_latent, target: torch.Tensor, method: str):
+    """L9.524 (experimental): the stage-1 sampled video latent resized onto this canvas, through the H3 Latent Upscale
+    (Model) interpolation path. The audio half is NOT taken from stage 1: this node's own held-clean soundtrack wins."""
+    from mmx_utils import h3_latent_upscaler as U
+    from mmx_utils import interrupt_check
+    interrupt_check.check()
+    if method not in _UPSCALE_METHODS:
+        raise ValueError(f"{who}: stage2_method {method!r} is not one of {', '.join(_UPSCALE_METHODS)}.")
+    samples = stage1_latent.get("samples") if isinstance(stage1_latent, dict) else None
+    if samples is None:
+        raise ValueError(f"{who}: stage1_latent has no samples.")
+    v1 = samples.unbind()[0] if getattr(samples, "is_nested", False) else samples
+    if v1.ndim != 5 or int(v1.shape[1]) != int(target.shape[1]):
+        raise ValueError(f"{who}: stage1_latent is not an H3 video latent (shape {tuple(v1.shape)}).")
+    if int(v1.shape[2]) != int(target.shape[2]):
+        raise ValueError(f"{who}: stage1_latent has {int(v1.shape[2])} latent frames, this pass needs "
+                         f"{int(target.shape[2])} (same frames in both stages).")
+    h_out, w_out = int(target.shape[3]), int(target.shape[4])
+    up = U.interpolate_video(v1.float(), h_out, w_out, method).to(target.dtype)
+    interrupt_check.check()
+    note = (f"2-stage upscale (experimental, quality not A/B verified): stage-1 latent {int(v1.shape[4])}x"
+            f"{int(v1.shape[3])} -> {w_out}x{h_out} cells ({method}); run the sampler at denoise < 1.")
+    return up, note
+
+
+def _emit_stage(node_id, stage: str, pass_name: str) -> None:
+    """Progress of the bidirectional passes (Backward -> Forward -> Seam Join) for the UI: comfy's ProgressBar plus a
+    PromptServer event ``mmx.remake.stage`` {node, stage, pass, i, n}. Silent outside ComfyUI."""
+    n = len(_BIDI_ORDER)
+    i = _BIDI_ORDER.index(pass_name) + 1 if pass_name in _BIDI_ORDER else 0
+    try:
+        comfy.utils.ProgressBar(n, node_id=node_id).update_absolute(i, n)
+    except Exception:  # noqa: BLE001 - comfy absent (offline tests) or no executing prompt
+        pass
+    try:
+        import server
+        inst = getattr(server.PromptServer, "instance", None)
+        if inst is not None:
+            inst.send_sync(STAGE_EVENT, {"node": None if node_id is None else str(node_id), "stage": stage,
+                                         "pass": pass_name, "i": i, "n": n}, getattr(inst, "client_id", None))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _node_id(cls):
+    try:
+        return cls.hidden.unique_id
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ── H3 Remake Conditioning (Viggle) ──────────────────────────────────────────────────────────────────────────────
 
 class MiniMaxH3_RemakeConditioning(io.ComfyNode):
@@ -174,6 +230,16 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                        "the first pin in `pins` into backward ([pin..0] reversed) and forward "
                                        "([pin..end]) passes so the keyframe sits at frame 0 (H3's 1-frame VAE token) "
                                        "in BOTH passes; connect VAEDecode + report to H3 Bidirectional Join (Viggle)."),
+                # L9.524 (appended last, optional; not connected = the old output, bit for bit)
+                io.Latent.Input("stage1_latent", optional=True,
+                                tooltip="EXPERIMENTAL 2-stage upscale (image quality not A/B verified; standard "
+                                        "keyframe_mode only): connect the SAMPLED latent of a first, lower short_edge "
+                                        "Remake pass with the same frames. The latent output is then that video "
+                                        "upscaled onto this node's canvas (noise mask 1) for a second sampler at "
+                                        "denoise < 1; the soundtrack stays held clean. Not connected = unchanged."),
+                io.Combo.Input("stage2_method", options=list(_UPSCALE_METHODS), default="bilinear", optional=True,
+                               tooltip="EXPERIMENTAL, only with stage1_latent: how the stage-1 video latent is "
+                                       "resized (H3 Latent Upscale (Model) interpolation path, no model)."),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -187,6 +253,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                       tooltip="One line: frames, canvas and crop, picture count, pins, "
                                               "soundtrack held or silence. In bidirectional mode also carries "
                                               "join metadata for H3 Bidirectional Join (Viggle).")],
+            hidden=[io.Hidden.unique_id],
         )
 
     @classmethod
@@ -208,7 +275,8 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
-                ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0]) -> io.NodeOutput:
+                ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
+                stage2_method="bilinear") -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         nf, se = int(frames), int(short_edge)
@@ -235,7 +303,16 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             if int(source.shape[0]) != nf:
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
             pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note)
+            if stage1_latent is not None:
+                video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
+                video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
+                lat = _nested(video, za, vmask)
+                rep += " " + stage_note
             return io.NodeOutput([pos], [lat], [rep])
+
+        if stage1_latent is not None:
+            raise ValueError(f"{who}: stage1_latent (2-stage upscale) works with keyframe_mode 'standard' only; "
+                             "disconnect it or switch keyframe_mode.")
 
         # Bidirectional mode: split at the first pin so the edited keyframe sits at frame 0 in both passes.
         n_total = int(source.shape[0])
@@ -256,6 +333,9 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         positives, latents, reports = [], [], []
         meta_line = json.dumps({"bidirectional": meta})
         for pass_name in meta["passes"]:
+            from mmx_utils import interrupt_check
+            interrupt_check.check()
+            _emit_stage(_node_id(cls), "conditioning", pass_name)
             if pass_name == "backward":
                 p_src, p_aud, p_nf = back_img, back_aud, int(meta["back_padded"])
                 p_refs, p_pins = [], []
@@ -582,6 +662,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                       tooltip="JSON: mode, frames, canvas and window size, pinned frame, prefix "
                                               "frames, picture count, notes, and (in bidirectional mode) join "
                                               "metadata for H3 Bidirectional Join (Viggle).")],
+            hidden=[io.Hidden.unique_id],
         )
 
     @classmethod
@@ -690,6 +771,9 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
 
         outs: list[list] = [[], [], [], [], [], []]
         for pass_name in meta["passes"]:
+            from mmx_utils import interrupt_check
+            interrupt_check.check()
+            _emit_stage(_node_id(cls), "replace", pass_name)
             if pass_name == "backward":
                 p_win, p_mask, p_aud = back_win, (back_m if mask is not None else None), back_aud
             else:
@@ -736,6 +820,7 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                 io.Audio.Output(display_name="audio",
                                 tooltip="Reassembled soundtrack in the exact original order (silence if unconnected)."),
             ],
+            hidden=[io.Hidden.unique_id],
         )
 
     @classmethod
@@ -747,6 +832,8 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
         aud_list = (list(audio) if isinstance(audio, (list, tuple)) else [audio]) if audio is not None else None
         try:
             meta = R.parse_bidirectional_meta(rep_val)
+            if meta:
+                _emit_stage(_node_id(cls), "join", "seam_join")
             out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
             out_aud = R.bidirectional_join_audio(aud_list, meta)
         except (ValueError, KeyError, R.RemakeError) as exc:
