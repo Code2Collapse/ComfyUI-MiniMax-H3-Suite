@@ -367,6 +367,12 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "Best fix: pad the plate with H3 Frame Handles."),
                 io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
                 io.Combo.Input("ref_rope_phase", options=list(h3_rope_phase.MODES), default="off", tooltip=ROPE_PHASE_TIP),
+                io.Combo.Input("tile_shift", options=["off", "spot"], default="off",
+                               tooltip="Experimental, tile_carry = sync only. off (default): tile overlaps are "
+                                       "feather-averaged every step. spot: SpotDiffusion (arXiv 2407.15507): each step "
+                                       "every pixel comes from one tile, and the seam moves across the overlap from step "
+                                       "to step, so it never stays in one place. No extra model calls. Not yet A/B "
+                                       "tested on GPU."),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -377,7 +383,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                 tile_width, tile_height, tiles_across, tiles_down, tile_overlap, crop_ref_images_per_tile, color_match,
                 clip=None, plate=None, vae=None, start_frames=None, start_audio=None, audio_vae=None, start_fit="center",
                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact_windows=False,
-                ref_rope_phase="off") -> io.NodeOutput:
+                ref_rope_phase="off", tile_shift="off") -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 V2V")
         if carry_mode == "prefix":
             if temporal_windows and carry_prefix_frames >= window_frames:
@@ -395,7 +401,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                  tile_counts=(tiles_across, tiles_down) if spatial_tiles and tile_mode == "tile_count" else None,
                                  carry_frames=carry, carry_mode=mode, start=start, start_fit=start_fit,
                                  plate_fit=plate_fit, allow_plate_offset=allow_plate_offset, ref_tail=ref_tail,
-                                 av_exact=av_exact_windows)
+                                 av_exact=av_exact_windows, tile_shift=tile_shift)
         return io.NodeOutput(h3_rope_phase.apply(apply(model, wrapper), ref_rope_phase),
                              recording_clip(clip) if clip is not None else None)
 

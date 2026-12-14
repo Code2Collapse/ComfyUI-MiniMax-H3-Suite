@@ -177,6 +177,37 @@ def tile_weight(ys, xs, yi, xi):
     return wy.view(-1, 1) * wx.view(1, -1)
 
 
+def spot_seams(spans, k):
+    """C2C 2026-12-14 (plan S9, SpotDiffusion arXiv 2407.15507, experimental): seam positions between neighbouring
+    tiles for sampling step k. Each seam lies inside its overlap band on the 2-latent grid and moves with k, so seams
+    never stay put; seams are kept in order so every cell has exactly one owning tile whose span contains it."""
+    seams, prev = [], 0
+    for i in range(len(spans) - 1):
+        a, b = spans[i + 1][0], spans[i][1]
+        choices = list(range(a, b + 1, 2)) or [a]
+        s = max(prev, choices[k % len(choices)])
+        seams.append(s)
+        prev = s
+    return seams
+
+
+def spot_weights(ys, xs, k):
+    """0/1 weights per tile (tile order: row-major over ys, xs) for step k: every latent cell is owned by exactly one
+    tile, so the weights sum to 1 everywhere; deterministic in k."""
+    def owners(spans):
+        idx = torch.arange(spans[-1][1])
+        own = torch.zeros_like(idx)
+        for s in spot_seams(spans, k):
+            own += (idx >= s).long()
+        return own
+    oy, ox = owners(ys), owners(xs)
+    out = []
+    for yi, (y0, y1) in enumerate(ys):
+        for xi, (x0, x1) in enumerate(xs):
+            out.append(((oy[y0:y1] == yi).float().view(-1, 1) * (ox[x0:x1] == xi).float().view(1, -1)))
+    return out
+
+
 def dc_offset(pairs, clamp=COLOR_CLAMP, min_samples=64):
     """Per-channel median of (new - old) over the given region pairs, clamped; None if there is too little to measure."""
     pairs = [(a, b) for a, b in pairs if a.numel() > 0 and a.numel() // a.shape[1] >= min_samples]
@@ -607,7 +638,7 @@ class WindowsWrapper:
                  min_final_frames=0, tile_audio="generate_once", color_match=False, tile_carry="own_tile",
                  plate=None, vae=None, plate_scale=1.0, schedule=None, image_policy="own_window", continuous=True,
                  tile_counts=None, carry_frames=0, carry_mode="guide", start=None, start_fit="center",
-                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact=False):
+                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact=False, tile_shift="off"):
         # C2C 2026-11-26: start = (images, vae, audio, audio_vae): frames (and soundtrack) frozen at the very start of
         # the video, like the prefix carry of window 1 -> extend a previous clip, or pin an exact first frame
         self.start = start
@@ -622,6 +653,7 @@ class WindowsWrapper:
         self.start_fit = start_fit
         self.ref_tail = ref_tail
         self.av_exact = av_exact
+        self.tile_shift = tile_shift  # S9: off = feathered overlap average (unchanged); spot = rotating hard seams
         self.plate = (plate, vae, plate_scale, plate_fit, allow_plate_offset) if plate is not None and vae is not None else None
         self.last_report = ""
         self.tile_carry = tile_carry
@@ -750,7 +782,7 @@ class WindowsWrapper:
         return comfy.utils.pack_latents([lat_w, lat_a])[0], comfy.utils.pack_latents([mask_w, mask_a])[0]
 
     def sample_window_sync(self, executor, guider, tile_conds, tile_shapes, boxes, weights, p_noise, p_lat, p_mask,
-                           shapes, sampler, sigmas, disable_pbar, seed):
+                           shapes, sampler, sigmas, disable_pbar, seed, spot=None):
         """Sample one window over the whole frame, with every model call split into the tiles: each tile is
         predicted with its own conditioning, and the tiles' predictions are feather-blended after every step,
         so neighbouring tiles agree on what is where (no ghosting where a moving subject crosses a seam).
@@ -785,7 +817,15 @@ class WindowsWrapper:
                 xv, xa = comfy.utils.unpack_latents(x, full)[:2]
                 acc = torch.zeros(xv.shape, device=xv.device, dtype=torch.float32)
                 out_a = None
-                for c, ts, w, (y0, y1, x0, x1) in zip(state["conds"], tile_shapes, state["w"], boxes):
+                step_w, wsum = state["w"], state["wsum"]
+                if spot is not None:
+                    key = float(timestep.flatten()[0])
+                    if state.get("t") != key:
+                        state["t"] = key
+                        state["k"] = state.get("k", -1) + 1
+                    step_w = [w.to(x.device) for w in spot_weights(spot[0], spot[1], state["k"])]
+                    wsum = 1.0
+                for c, ts, w, (y0, y1, x0, x1) in zip(state["conds"], tile_shapes, step_w, boxes):
                     model.latent_shapes = ts
                     xt = comfy.utils.pack_latents([xv[..., y0:y1, x0:x1].contiguous(), xa])[0]
                     guider.conds = c
@@ -794,7 +834,7 @@ class WindowsWrapper:
                     acc[..., y0:y1, x0:x1] += ov.float() * w
                     if out_a is None:
                         out_a = oa  # one soundtrack: the first tile's
-                return comfy.utils.pack_latents([(acc / state["wsum"]).to(xv.dtype), out_a.reshape(xa.shape)])[0]
+                return comfy.utils.pack_latents([(acc / wsum).to(xv.dtype), out_a.reshape(xa.shape)])[0]
             finally:
                 model.latent_shapes = full
                 guider.conds = run_conds
@@ -1036,7 +1076,8 @@ class WindowsWrapper:
                     win_v, win_a = self.sample_window_sync(
                         executor, guider, sync_conds, sync_shapes, boxes, [tile_weight(ys, xs, yi, xi) for yi, xi in tiles],
                         comfy.utils.pack_latents([noise_v[vs], noise_a[..., a0:a1]])[0],
-                        p_lat, p_mask, shapes, sampler, sigmas, disable_pbar, seed)
+                        p_lat, p_mask, shapes, sampler, sigmas, disable_pbar, seed,
+                        spot=(ys, xs) if self.tile_shift == "spot" else None)
                 else:
                     win_v /= weight
                 prev_tiles = cur_tiles
