@@ -123,6 +123,36 @@ def _apply_prefix(vae, video: torch.Tensor, vmask: torch.Tensor, px: torch.Tenso
     return video, vmask
 
 
+_UPSCALE_METHODS = ("bilinear", "bicubic", "area", "nearest-exact")
+
+
+def _stage2_video(who: str, stage1_latent, target: torch.Tensor, method: str):
+    """L9.524 (experimental): the stage-1 sampled video latent resized onto this canvas, through the H3 Latent Upscale
+    (Model) interpolation path. The audio half is NOT taken from stage 1: this node's own held-clean soundtrack wins."""
+    from mmx_utils import h3_latent_upscaler as U
+    try:
+        import comfy.model_management as mm
+        mm.throw_exception_if_processing_interrupted()
+    except ImportError:
+        pass
+    if method not in _UPSCALE_METHODS:
+        raise ValueError(f"{who}: stage2_method {method!r} is not one of {', '.join(_UPSCALE_METHODS)}.")
+    samples = stage1_latent.get("samples") if isinstance(stage1_latent, dict) else None
+    if samples is None:
+        raise ValueError(f"{who}: stage1_latent has no samples.")
+    v1 = samples.unbind()[0] if getattr(samples, "is_nested", False) else samples
+    if v1.ndim != 5 or int(v1.shape[1]) != int(target.shape[1]):
+        raise ValueError(f"{who}: stage1_latent is not an H3 video latent (shape {tuple(v1.shape)}).")
+    if int(v1.shape[2]) != int(target.shape[2]):
+        raise ValueError(f"{who}: stage1_latent has {int(v1.shape[2])} latent frames, this pass needs "
+                         f"{int(target.shape[2])} (same frames in both stages).")
+    h_out, w_out = int(target.shape[3]), int(target.shape[4])
+    up = U.interpolate_video(v1.float(), h_out, w_out, method).to(target.dtype)
+    note = (f"2-stage upscale (experimental, quality not A/B verified): stage-1 latent {int(v1.shape[4])}x"
+            f"{int(v1.shape[3])} -> {w_out}x{h_out} cells ({method}); run the sampler at denoise < 1.")
+    return up, note
+
+
 # ── H3 Remake Conditioning (Viggle) ──────────────────────────────────────────────────────────────────────────────
 
 class MiniMaxH3_RemakeConditioning(io.ComfyNode):
@@ -174,6 +204,16 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                        "the first pin in `pins` into backward ([pin..0] reversed) and forward "
                                        "([pin..end]) passes so the keyframe sits at frame 0 (H3's 1-frame VAE token) "
                                        "in BOTH passes; connect VAEDecode + report to H3 Bidirectional Join (Viggle)."),
+                # L9.524 (appended last, optional; not connected = the old output, bit for bit)
+                io.Latent.Input("stage1_latent", optional=True,
+                                tooltip="EXPERIMENTAL 2-stage upscale (image quality not A/B verified): connect the "
+                                        "SAMPLED latent of a first, lower short_edge Remake pass with the same frames. "
+                                        "The latent output is then that video upscaled onto this node's canvas "
+                                        "(noise mask 1) for a second sampler at denoise < 1 to regenerate detail; "
+                                        "the soundtrack stays held clean. Not connected = unchanged."),
+                io.Combo.Input("stage2_method", options=list(_UPSCALE_METHODS), default="bilinear", optional=True,
+                               tooltip="EXPERIMENTAL, only with stage1_latent: how the stage-1 video latent is "
+                                       "resized (H3 Latent Upscale (Model) interpolation path, no model)."),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -190,7 +230,8 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         )
 
     @classmethod
-    def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note):
+    def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note,
+                    stage1_latent=None, stage2_method="bilinear"):
         h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
         positive = _text(clip, nf, len(refs), prompt)
         blocks = _ref_blocks(vae, source_pass, refs, se)
@@ -204,11 +245,15 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         video = torch.zeros(1, 24, R.target_latent_t(nf), h // 16, w // 16)
         report = (f"H3 Remake Conditioning: {nf} frames on {w}x{h} ({note}); {len(refs)} picture(s); "
                   f"pins {pin_list or 'none'}; soundtrack {'held clean' if audio_pass is not None else 'silence'}.")
+        if stage1_latent is not None:                                  # L9.524 experimental 2-stage upscale
+            video, stage_note = _stage2_video("H3 Remake Conditioning", stage1_latent, video, str(stage2_method))
+            report += " " + stage_note
         return positive, _nested(video, za, torch.ones_like(video)), report
 
     @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
-                ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0]) -> io.NodeOutput:
+                ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
+                stage2_method="bilinear") -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         nf, se = int(frames), int(short_edge)
@@ -234,9 +279,13 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             source = source[:nf]
             if int(source.shape[0]) != nf:
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
-            pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note)
+            pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note,
+                                            stage1_latent=stage1_latent, stage2_method=stage2_method)
             return io.NodeOutput([pos], [lat], [rep])
 
+        if stage1_latent is not None:
+            raise ValueError(f"{who}: stage1_latent (experimental 2-stage upscale) works with keyframe_mode "
+                             "'standard' only.")
         # Bidirectional mode: split at the first pin so the edited keyframe sits at frame 0 in both passes.
         n_total = int(source.shape[0])
         try:
