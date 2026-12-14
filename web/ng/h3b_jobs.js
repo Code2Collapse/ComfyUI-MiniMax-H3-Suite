@@ -39,30 +39,32 @@ export function boardJobs({ S, node, app, api, pictures, change, render, flash, 
 
   // --- Context cards for the Director: the sheet and panels used as first/last frames ----------------------------------
   const same = (a, b) => String(a || "").replace(/\\/g, "/") === String(b || "").replace(/\\/g, "/");
+  const G = () => node.graph || app.canvas?.graph || app.graph;
   function cardOf(file) {
-    return app.graph._nodes.find((n) => n.comfyClass === "NGContextImage" && same(n.widgets?.find((w) => w.name === "image")?.value, file)) || null;
+    return (G()?._nodes || []).find((n) => n.comfyClass === "NGContextImage" && same(n.widgets?.find((w) => w.name === "image")?.value, file)) || null;
   }
   // A card with this file, made and connected to the Context Connector unless one exists; returns [card, connected].
   function ensureCard(file, { name, usage, description }, offset = 0) {
     const found = cardOf(file);
     if (found) return [found, true];
+    const g = G();
     const card = window.LiteGraph.createNode("NGContextImage");
     card.pos = [node.pos[0] + node.size[0] + 40, node.pos[1] + offset];
-    app.graph.add(card);
+    g.add(card);
     const set = (key, value) => { const w = card.widgets?.find((x) => x.name === key); if (w) { w.value = value; w.callback?.(value); } };
     // The card's file list was read when ComfyUI loaded, and on Windows it spells folders with "\": the file goes in with
     // the list's spelling, else the frontend flags the card as missing and the server refuses the value as not in the list.
     const listed = card.widgets?.find((x) => x.name === "image")?.options?.values || [];
     const spelled = listed.find((v) => same(v, file)) || (listed.some((v) => v.includes("\\")) ? file.replace(/\//g, "\\") : file);
     if (!listed.includes(spelled)) listed.push(spelled);
-    const others = app.graph._nodes.filter((n) => n !== card && isContextNode(n)).map(values);
+    const others = (g?._nodes || []).filter((n) => n !== card && isContextNode(n)).map(values);
     set("image", spelled); set("name", ownIdentity({ name }, others).name || name); set("description", description);
     set("content", "composition"); set("usage", usage);
     set("content_roles", JSON.stringify(["composition"])); set("usage_roles", JSON.stringify([usage]));
     if (!card.widgets?.find((x) => x.name === "context_id")?.value) set("context_id", newId("ctx_sb_"));
     const target = connector(), slot = target?.inputs?.findIndex((input) => input.name.startsWith("context_image.") && input.link == null);
     if (target && slot >= 0) card.connect(0, target, slot);
-    app.graph.setDirtyCanvas(true, true);
+    g.setDirtyCanvas?.(true, true);
     return [card, Boolean(target && slot >= 0)];
   }
   const cardId = (card) => String(card.widgets?.find((w) => w.name === "context_id")?.value || "");
@@ -82,7 +84,7 @@ export function boardJobs({ S, node, app, api, pictures, change, render, flash, 
 
   // The Director that shares this node's Context Connector (or the only one in the graph).
   function director() {
-    const directors = app.graph._nodes.filter((n) => n.comfyClass === "NGH3Director");
+    const directors = (G()?._nodes || []).filter((n) => n.comfyClass === "NGH3Director");
     const source = connector();
     return directors.find((d) => source && upstreamNode(d.graph, d.inputs?.find((i) => i.name === "context")) === source)
       || (directors.length === 1 ? directors[0] : null);
@@ -90,7 +92,7 @@ export function boardJobs({ S, node, app, api, pictures, change, render, flash, 
   function sheetCardId() {
     const suffix = `${S.board.id}_${node.id}_sheet.png`;
     const last = S.lastFiles ? (() => { try { return JSON.parse(S.lastFiles).sheet; } catch { return ""; } })() : "";
-    const found = (last && cardOf(last)) || app.graph._nodes.find((n) => n.comfyClass === "NGContextImage"
+    const found = (last && cardOf(last)) || (G()?._nodes || []).find((n) => n.comfyClass === "NGContextImage"
       && String(n.widgets?.find((w) => w.name === "image")?.value || "").replace(/\\/g, "/").endsWith(suffix));
     return found ? cardId(found) : "";
   }

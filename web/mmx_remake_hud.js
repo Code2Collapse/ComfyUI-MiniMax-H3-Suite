@@ -12,6 +12,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { isExecIdOf } from "./shared.js";
 
 const EXT_NAME = "MiniMaxH3.RemakeHUD";
 const STYLE_ID = "mmx-remake-hud-v1";
@@ -200,12 +201,11 @@ function wireEvents() {
     api.addEventListener("mmx.remake.stage", (ev) => {
         const d = ev?.detail;
         if (!d || !d.pass) return;
-        const targetId = d.node != null ? String(d.node).split(":").pop() : null;
+        const hasNode = d.node != null && d.node !== "";
         for (const h of LIVE_HUDS) {
             if (!h.node?.graph) continue;
-            const nid = String(h.node.id);
             const isJoin = (h.node.comfyClass || h.node.type) === "MiniMaxH3_BidirectionalJoin";
-            if (targetId === nid || (d.pass === "seam_join" && isJoin) || (!targetId)) {
+            if ((hasNode && isExecIdOf(h.node, d.node)) || (d.pass === "seam_join" && isJoin) || (!hasNode)) {
                 h.setStage(d.pass, Number(d.i || 1), Number(d.n || 3));
             }
         }

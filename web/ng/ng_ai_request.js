@@ -74,7 +74,8 @@ const ENDPOINTS = { direct: "/ng/direct", write: "/ng/write_part", build: "/ng/b
 
 export async function aiAction(app,api,action,payload,signal) {
   if(payload.provider.source==="clip") {
-    const loader=app.graph.getNodeById(payload.provider.loader_node_id),before=loader&&nativeAIFingerprint(loader);
+    const lid=payload.provider.loader_node_id;
+    const loader=(app.canvas?.graph?.getNodeById?.(lid) ?? app.graph?.getNodeById?.(lid)),before=loader&&nativeAIFingerprint(loader);
     const result=await nativeAction(app,api,action,payload,signal);
     if(loader&&before===nativeAIFingerprint(loader)) {
       loader.properties.ng_ai_test={fingerprint:before,action,media:payload.media||"project"};
