@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import math
 from typing import Any, Callable
 
@@ -541,6 +542,7 @@ def restore_frames(
 
     # Pass 2: apply corrections and composite
     for i, fd in enumerate(frame_data):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = fd["x"], fd["y"], fd["w"], fd["h"]
         rec = fd["rec"]
         if streaming:

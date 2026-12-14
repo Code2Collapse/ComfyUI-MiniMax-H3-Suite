@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import json
 from dataclasses import dataclass
 
@@ -117,6 +118,7 @@ def measure_exterior_drift(
 
     ss = max(1, int(supersample))
     for i in range(t):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         pair = torch.stack([original[i], edited[i]], dim=0).to(dev)
         if ss > 1:
             # Upscale BOTH frames identically, so a sub-pixel shift becomes a

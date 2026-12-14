@@ -8,6 +8,7 @@ the seams, optional seam-local optical-flow warp + blend, flash-frame repair; re
 (Upstream docstring, translated: two-level architecture - colour / exposure alignment from statistics or MKL, then a
 seam-local optical-flow warp and blend. Shot detection by PySceneDetect, CPU only.)"""
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import gc  # noqa: F401
 import os
 import tempfile
@@ -94,6 +95,7 @@ def _frame_stats(images, device):
     n = images.shape[0]
     rows = []
     for s in range(0, n, _STAT_BLOCK):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         e = min(s + _STAT_BLOCK, n)
         small = _downsample_rgb(images[s:e].to(device), _STAT_LONG_SIDE)
         k = small.shape[0]
@@ -523,6 +525,7 @@ def _frame_histograms(images, device):
     n = int(images.shape[0])
     hists = []
     for s in range(0, n, _STAT_BLOCK):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         e = min(s + _STAT_BLOCK, n)
         small = _downsample_rgb(images[s:e].to(device), _STAT_LONG_SIDE).cpu()
         for t in range(small.shape[0]):

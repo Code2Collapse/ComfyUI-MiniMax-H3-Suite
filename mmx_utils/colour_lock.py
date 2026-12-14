@@ -11,6 +11,7 @@ is clamped here: values outside 0..1 are kept for whoever saves the frames (HDR-
 """
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import torch
 import torch.nn.functional as F
 
@@ -61,6 +62,7 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
     T, H, W = out.shape[0], out.shape[1], out.shape[2]
     result = torch.empty((T, H, W, out.shape[3]), dtype=torch.float32, device=out.device)
     for a in range(0, T, CHUNK):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         b = min(T, a + CHUNK)
         o = out[a:b, :, :, :3].to(device, torch.float32).movedim(-1, 1)
         idx = torch.clamp(torch.arange(a, b), max=reference.shape[0] - 1)

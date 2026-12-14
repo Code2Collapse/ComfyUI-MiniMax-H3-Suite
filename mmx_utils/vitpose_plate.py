@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import logging
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,7 @@ def detect_keypoints_plate(
     kp2ds: list[np.ndarray] = []
     input_resolution = (256, 192)
     for i in range(b):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         img = imgs[i]
         bbox_use = np.array([0, 0, w, h, 1.0], dtype=np.float32)
         if yolo is not None:

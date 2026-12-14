@@ -25,6 +25,7 @@ handling, the membrane and the edge work here are our own.
 """
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import math
 from dataclasses import dataclass
 
@@ -170,6 +171,7 @@ def steady_masks(masks: list[torch.Tensor], plate: torch.Tensor, rects: list[tup
 
     out = []
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = rects[i]
         if min(w, h) < 32:
             out.append(masks[i])
@@ -481,6 +483,7 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
     sig = 0.2 + EDGE_TIME * s.time_smooth
     out: list[torch.Tensor | None] = []
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         if parts[i] is None:
             out.append(None)
             continue
@@ -607,6 +610,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
 
     out, ledger, views, err, drift, past = originals.clone(), [], [], [], [], []
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = rects[i]
         plate, gen, m, margins = load(i)
         region = out[i, y:y + h, x:x + w, :]

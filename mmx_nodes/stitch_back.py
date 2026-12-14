@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import hashlib
 import sys
 from pathlib import Path
@@ -171,6 +172,7 @@ class MiniMaxH3_StitchBack(io.ComfyNode):
             composite_masks = torch.zeros((b, h, w), dtype=torch.float32, device=dev)
 
             for c0 in range(0, b, 8):
+                _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
                 c1 = min(c0 + 8, b)
                 n = c1 - c0
                 bh_mid = float(boxes[(c0 + c1 - 1) // 2][3])
