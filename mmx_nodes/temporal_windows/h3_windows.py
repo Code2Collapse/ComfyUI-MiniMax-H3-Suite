@@ -1200,6 +1200,13 @@ class WindowsWrapper:
                 if split_space and self.tile_audio == "keep_input":
                     win_a = lat_a[..., a0:a1].float().cpu()
 
+                # C2C 2026-12-14 (L9.434 S11): prefix rows are frozen (mask 0), so they must leave this window exactly
+                # as they went in. The core sampler's step arithmetic (only the model output is re-masked, not the
+                # final x) and the crossfade over equal values each moved them by about 1 ULP (measured 2.4e-7..4.8e-7
+                # on CPU, tests/run_h3tw_prefix_bitexact.py); put the carried values back.
+                frozen = None
+                if prefix_mode and carry_t:
+                    frozen = (out_v[:, :, t0:t0 + carry_t].clone(), out_a[..., c_a0:c_a1].clone() if c_a1 > c_a0 else None)
                 ov_t = max(0, done_t - t0)
                 if ov_t > 0 and self.color_match:
                     dc = dc_offset([(win_v[:, :, :ov_t], out_v[:, :, t0:done_t])])
@@ -1214,6 +1221,10 @@ class WindowsWrapper:
                     fade = ease_in_out(ov_a)
                     out_a[..., a0:a0 + ov_a] = out_a[..., a0:a0 + ov_a] * (1 - fade) + win_a[..., :ov_a] * fade
                 out_a[..., a0 + ov_a:a1] = win_a[..., ov_a:]
+                if frozen is not None:
+                    out_v[:, :, t0:t0 + carry_t] = frozen[0]
+                    if frozen[1] is not None:
+                        out_a[..., c_a0:c_a1] = frozen[1]
                 done_t, done_a = max(done_t, t0 + tn), max(done_a, a1)
                 logging.info("MiniMax H3 windows: window {}/{} done (frames {}-{}, {} frames carried in).".format(
                     wi + 1, len(windows), frames_for_tokens(t0), frames_for_tokens(t0 + tn) - 1,
