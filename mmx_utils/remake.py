@@ -277,12 +277,47 @@ def bidirectional_split_tensors(
     return back_img, fwd_img, back_m, fwd_m, meta
 
 
+BACKWARD_AUDIO_MODES = ("reversed", "silence")
+
+
+def lock_anchor_latent(video: torch.Tensor, vmask: torch.Tensor, anchor_latent: torch.Tensor,
+                       strength: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """L9.532: write the anchor's 1-frame latent into latent frame 0 (H3's dedicated 1-frame causal token) and set its
+    noise mask to 1 - strength (1.0 = held clean, pin to pin). Latent frames k > 0 are never touched. Returns clones."""
+    s = float(strength)
+    if not 0.0 <= s <= 1.0:
+        raise RemakeError(f"anchor_lock_strength {s} is outside [0, 1].")
+    a = anchor_latent[:, :, :1]
+    if tuple(a.shape[-2:]) != tuple(video.shape[-2:]) or int(a.shape[1]) != int(video.shape[1]):
+        raise RemakeError(f"anchor latent {tuple(a.shape)} does not fit the video latent {tuple(video.shape)}.")
+    video, vmask = video.clone(), vmask.clone()
+    video[:, :, :1] = a.to(video)
+    vmask[:, :, :1] = 1.0 - s
+    return video, vmask
+
+
+def fit_audio(audio: dict | None, total_frames: int) -> dict | None:
+    """The original soundtrack cut / zero-padded to exactly total_frames at 24 fps (L9.532 re-attach)."""
+    if audio is None:
+        return None
+    sr = int(audio["sample_rate"])
+    wf = audio["waveform"]
+    n = round(int(total_frames) / FPS * sr)
+    wf = wf[..., :n] if wf.shape[-1] >= n else torch.nn.functional.pad(wf, (0, n - wf.shape[-1]))
+    return {"waveform": wf.contiguous(), "sample_rate": sr}
+
+
 def bidirectional_split_audio(
     audio: dict | None,
     anchor_frame: int,
     total_frames: int,
+    backward_mode: str = "reversed",
 ) -> tuple[dict | None, dict | None]:
-    """Slice and reverse/offset audio [B, C, S] to match backward ([anchor..0]) and forward ([anchor..N-1]) passes."""
+    """Slice and reverse/offset audio [B, C, S] to match backward ([anchor..0]) and forward ([anchor..N-1]) passes.
+    backward_mode 'silence' (L9.532): the backward pass gets zeros of the same length (reversed speech never drives the
+    lips); the forward pass always keeps the real audio."""
+    if backward_mode not in BACKWARD_AUDIO_MODES:
+        raise RemakeError(f"unknown backward_audio_mode {backward_mode!r}.")
     if audio is None:
         return None, None
     wf = audio["waveform"]
@@ -296,6 +331,8 @@ def bidirectional_split_audio(
     if total_s < s_total_end:
         wf = torch.nn.functional.pad(wf, (0, s_total_end - total_s))
     back_wf = torch.flip(wf[..., :s_back_end], dims=[-1]).contiguous()
+    if backward_mode == "silence":
+        back_wf = torch.zeros_like(back_wf)
     fwd_wf = wf[..., s_anchor_start:s_total_end].contiguous()
     return {"waveform": back_wf, "sample_rate": sr}, {"waveform": fwd_wf, "sample_rate": sr}
 

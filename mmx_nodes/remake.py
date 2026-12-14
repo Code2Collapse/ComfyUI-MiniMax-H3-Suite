@@ -49,6 +49,44 @@ CATEGORY = "MiniMax H3/Replace"
 WRAPPER_KEY = "mmx_remake_keyframe_until"
 
 
+def _l9532_inputs() -> list:
+    """L9.532 (appended last, optional; defaults = the old output, bit for bit)."""
+    return [
+        io.Boolean.Input("lock_anchor_frame", default=False, optional=True,
+                         tooltip="Pin the anchor / ref_1 into latent frame 0 (H3's 1-frame token) with noise mask "
+                                 "1 - anchor_lock_strength. bidirectional: both passes (anchor at frame 0). standard: "
+                                 "only when the anchor / a pin is at frame 0; a mid-clip pin is NOT written to frame 0 "
+                                 "(the report recommends keyframe_mode='bidirectional'). Off = unchanged."),
+        io.Float.Input("anchor_lock_strength", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                       tooltip="With lock_anchor_frame: 1.0 = hard pin-to-pin (frame-0 mask 0); 0.85 = lets "
+                               "lighting / grain adapt a little."),
+        io.Combo.Input("backward_audio_mode", options=list(R.BACKWARD_AUDIO_MODES), default="reversed", optional=True,
+                       tooltip="bidirectional only: 'reversed' = the backward pass hears the reversed soundtrack (old "
+                               "behaviour); 'silence' = it hears silence so reversed speech never drives the lips. "
+                               "The forward pass always keeps the real audio. For the final soundtrack connect the "
+                               "original audio to H3 Bidirectional Join's original_audio."),
+        io.Int.Input("ref_short_edge", default=0, min=0, max=2048, step=32, optional=True,
+                     tooltip="0 = the pictures at short_edge (unchanged). > 0 = <Picture N> encoded at this short "
+                             "edge (e.g. 2048) to keep skin / micro texture while the video canvas stays smaller. "
+                             "Image quality not A/B verified."),
+    ]
+
+
+def _lock_lat(lat: dict, anchor_latent: torch.Tensor, strength: float, who: str) -> dict:
+    video, za = lat["samples"].unbind()
+    vmask = lat["noise_mask"].unbind()[0]
+    try:
+        video, vmask = R.lock_anchor_latent(video, vmask, anchor_latent, strength)
+    except R.RemakeError as exc:
+        raise _err(who, exc) from exc
+    return _nested(video, za, vmask)
+
+
+_MID_PIN_NOTE = ("lock_anchor_frame: the pin is not at frame 0, so it is NOT written into latent frame 0 (that would "
+                 "move it in time); standard keyframe conditioning kept - use keyframe_mode='bidirectional' for a true "
+                 "pin-to-pin lock of a mid-clip frame.")
+
+
 def _need_comfy(who: str) -> None:
     if _IMPORT_ERROR is not None:
         raise RuntimeError(f"{who} needs ComfyUI's MiniMax H3 support, which could not be imported ({_IMPORT_ERROR}).")
@@ -82,15 +120,16 @@ def _text(clip, nf: int, n_refs: int, prompt: str):
     return clip.encode_from_tokens_scheduled(tokens)
 
 
-def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int) -> list[dict]:
-    """The source on the canvas as the video reference, then the images at their own short edge (rounded to 32)."""
+def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int, ref_se: int = 0) -> list[dict]:
+    """The source on the canvas as the video reference, then the images at their own short edge (rounded to 32).
+    ref_se > 0 (L9.532): the pictures at that short edge instead of the video's (e.g. 2048 keeps skin texture)."""
     h, w = int(source.shape[1]), int(source.shape[2])
     z = vae.encode(source)
     blocks = [{"kind": "video", "latent_t": z.shape[2], "latent_h": h // 16, "latent_w": w // 16,
                "ref_audio_t": 0, "latent": z, "audio_latent": None}]
     for r in refs:
         rh, rw = int(r.shape[1]), int(r.shape[2])
-        tw, th = R.ref_canvas(rh, rw, se)
+        tw, th = R.ref_canvas(rh, rw, int(ref_se) if int(ref_se) > 0 else se)
         r = r if (rh, rw) == (th, tw) else _resize(r, tw, th)
         blocks.append({"kind": "image", "latent_h": th // 16, "latent_w": tw // 16, "latent": vae.encode(r)})
     return blocks
@@ -240,6 +279,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                 io.Combo.Input("stage2_method", options=list(_UPSCALE_METHODS), default="bilinear", optional=True,
                                tooltip="EXPERIMENTAL, only with stage1_latent: how the stage-1 video latent is "
                                        "resized (H3 Latent Upscale (Model) interpolation path, no model)."),
+                *_l9532_inputs(),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -257,10 +297,11 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         )
 
     @classmethod
-    def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note):
+    def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note,
+                    ref_se=0):
         h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
         positive = _text(clip, nf, len(refs), prompt)
-        blocks = _ref_blocks(vae, source_pass, refs, se)
+        blocks = _ref_blocks(vae, source_pass, refs, se, ref_se)
         keyframes = []
         for i, (r, p) in enumerate(zip(refs, pin_list)):
             if (r.shape[1], r.shape[2]) != (h, w):
@@ -276,9 +317,13 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
     @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
                 ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
-                stage2_method="bilinear") -> io.NodeOutput:
+                stage2_method="bilinear", lock_anchor_frame=False, anchor_lock_strength=1.0,
+                backward_audio_mode="reversed", ref_short_edge=0) -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
+        lock, lock_s, rse = bool(lock_anchor_frame), float(anchor_lock_strength), int(ref_short_edge)
+        if backward_audio_mode not in R.BACKWARD_AUDIO_MODES:
+            raise ValueError(f"{who}: unknown backward_audio_mode {backward_audio_mode!r}.")
         nf, se = int(frames), int(short_edge)
         refs = [r[:1, ..., :3] for r in (ref_1, ref_2, ref_3, ref_4) if r is not None]
         source = source[..., :3]
@@ -302,7 +347,18 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             source = source[:nf]
             if int(source.shape[0]) != nf:
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
-            pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note)
+            pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note,
+                                            rse)
+            if lock:
+                if 0 in pin_list:
+                    i0 = pin_list.index(0)
+                    r0 = refs[i0]
+                    if (r0.shape[1], r0.shape[2]) != (h, w):
+                        r0 = _resize(r0, w, h) if i0 == 0 else _cover(r0, w, h)
+                    lat = _lock_lat(lat, vae.encode(r0), lock_s, who)
+                    rep += f" Anchor locked: picture {i0 + 1} in latent frame 0 (mask {1.0 - lock_s:g})."
+                else:
+                    rep += " " + _MID_PIN_NOTE
             if stage1_latent is not None:
                 video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
                 video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
@@ -328,7 +384,9 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             back_img, fwd_img, _, _, meta = R.bidirectional_split_tensors(source, af, mask=None, min_frames=5)
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
-        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, n_total)
+        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, n_total, str(backward_audio_mode))
+        if backward_audio_mode != "reversed":
+            meta["backward_audio_mode"] = str(backward_audio_mode)
 
         positives, latents, reports = [], [], []
         meta_line = json.dumps({"bidirectional": meta})
@@ -352,7 +410,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                         p_pins.append(p - af)
             pos, lat, rep = cls._build_pass(
                 clip, vae, audio_vae, p_src, prompt, refs, [], p_nf, se, p_aud,
-                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)",
+                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)", rse,
             )
             # Re-attach keyframes mapped to this pass's frame indices (anchor at frame 0)
             keyframes = []
@@ -360,6 +418,9 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                 rk = r if (r.shape[1], r.shape[2]) == (h, w) else (_resize(r, w, h) if i == 0 else _cover(r, w, h))
                 keyframes.append({"resolved_frame_index": p, "latent": vae.encode(rk)})
             pos = node_helpers.conditioning_set_values(pos, {"minimax_keyframes": keyframes})
+            if lock:                                    # ref_1 is p_refs[0] (its pin is the anchor) -> frame 0
+                lat = _lock_lat(lat, keyframes[0]["latent"], lock_s, who)
+                rep += f" Anchor locked: ref_1 in latent frame 0 (mask {1.0 - lock_s:g})."
             positives.append(pos)
             latents.append(lat)
             reports.append(f"{rep}\n{meta_line}")
@@ -642,6 +703,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                        "([anchor..end]) passes so the edited keyframe sits at frame 0 (H3's 1-frame "
                                        "VAE token) in BOTH passes, tail-padded to 17k+5; connect VAEDecode + `report` "
                                        "to H3 Bidirectional Join (Viggle) to restore exact original order."),
+                *_l9532_inputs(),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The prompt (written for the mode when empty) with the window "
@@ -668,7 +730,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
     @classmethod
     def _build_pass(cls, clip, vae, audio_vae, win_pass, anchor_raw, how_anchor, mode, prompt, subject, se,
                     mask_pass, references, context_images, audio_pass, bboxes, af_pass, hold_outside_mask,
-                    who, extra_report=None):
+                    who, extra_report=None, lock=False, lock_s=1.0, ref_se=0):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, se)
@@ -693,7 +755,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                              "window the anchor is pinned at that frame.")
         text = str(prompt or "").strip() or build_six_section_prompt(R.default_sections(mode, subject, int(af_pass)))
         positive = _text(clip, nf, len(pics), text)
-        blocks = _ref_blocks(vae, source, pics, se)
+        blocks = _ref_blocks(vae, source, pics, se, ref_se)
         keyframes = [] if use_prefix else [{"resolved_frame_index": int(af_pass), "latent": vae.encode(anchor_c)}]
         positive = _condition(positive, blocks, keyframes)
         za = _audio_latent(audio_vae, audio_pass, nf)
@@ -715,6 +777,17 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                          "clean; the anchor is <Picture 1>, not pinned")
         else:
             notes.append(f"first window: the anchor is <Picture 1> and pinned at frame {int(af_pass)}")
+        if lock:
+            if use_prefix:
+                notes.append("lock_anchor_frame: skipped - this window opens with held context, not the anchor")
+            elif int(af_pass) == 0:
+                try:
+                    video, vmask = R.lock_anchor_latent(video, vmask, keyframes[0]["latent"], lock_s)
+                except R.RemakeError as exc:
+                    raise _err(who, exc) from exc
+                notes.append(f"anchor locked in latent frame 0 (noise mask {1.0 - lock_s:g})")
+            else:
+                notes.append(_MID_PIN_NOTE)
         notes.append(f"{len(pics)} picture(s); mode {mode}; mask "
                      + (f"coverage {float(edit.mean()):.1%}" if mask_pass is not None else "none (whole window)")
                      + f"; soundtrack {'held clean' if audio_pass is not None else 'silence'}")
@@ -729,9 +802,13 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
     @classmethod
     def execute(cls, clip, vae, audio_vae, window, anchor, mode=R.MODES[0], prompt="", subject="the new character",
                 short_edge=480, mask=None, references=None, context_images=None, audio=None, bboxes=None,
-                anchor_frame=0, hold_outside_mask=False, keyframe_mode=R.KEYFRAME_MODES[0]) -> io.NodeOutput:
+                anchor_frame=0, hold_outside_mask=False, keyframe_mode=R.KEYFRAME_MODES[0], lock_anchor_frame=False,
+                anchor_lock_strength=1.0, backward_audio_mode="reversed", ref_short_edge=0) -> io.NodeOutput:
         who = "H3 Remake Replace"
         _need_comfy(who)
+        lk = {"lock": bool(lock_anchor_frame), "lock_s": float(anchor_lock_strength), "ref_se": int(ref_short_edge)}
+        if backward_audio_mode not in R.BACKWARD_AUDIO_MODES:
+            raise ValueError(f"{who}: unknown backward_audio_mode {backward_audio_mode!r}.")
         window = window if window.ndim == 4 else window[None]
         nf, se = int(window.shape[0]), int(short_edge)
         if mode not in R.MODES:
@@ -750,7 +827,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
             res = cls._build_pass(
                 clip, vae, audio_vae, window, anchor_raw, how, mode, prompt, subject, se,
-                mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who,
+                mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who, **lk,
             )
             return io.NodeOutput(*([item] for item in res))
 
@@ -767,7 +844,9 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             back_win, fwd_win, back_m, fwd_m, meta = R.bidirectional_split_tensors(window, af, mask=mask, min_frames=5)
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
-        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, nf)
+        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, nf, str(backward_audio_mode))
+        if backward_audio_mode != "reversed":
+            meta["backward_audio_mode"] = str(backward_audio_mode)
 
         outs: list[list] = [[], [], [], [], [], []]
         for pass_name in meta["passes"]:
@@ -783,7 +862,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 clip, vae, audio_vae, p_win, anchor_raw,
                 f"{how}; bidirectional {pass_name} pass (source anchor {af} pinned at frame 0)",
                 mode, prompt, subject, se, p_mask, references, None, p_aud, None, 0, hold_outside_mask,
-                who, extra_report=extra,
+                who, extra_report=extra, **lk,
             )
             for idx, item in enumerate(res):
                 outs[idx].append(item)
@@ -813,6 +892,11 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                 io.Audio.Input("audio", optional=True,
                                tooltip="Optional VAEDecodeAudio output; un-reverses and joins both passes into one "
                                        "clean soundtrack so downstream nodes execute once."),
+                io.Audio.Input("original_audio", optional=True,
+                               tooltip="L9.532, optional: the original, unmodified soundtrack. When connected the "
+                                       "audio output is this track cut to the joined frame count (use it with "
+                                       "backward_audio_mode='silence', whose backward pass decodes silence). "
+                                       "Not connected = unchanged."),
             ],
             outputs=[
                 io.Image.Output(display_name="images",
@@ -824,7 +908,7 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, report, seam_blend=None, audio=None) -> io.NodeOutput:
+    def execute(cls, images, report, seam_blend=None, audio=None, original_audio=None) -> io.NodeOutput:
         who = "H3 Bidirectional Join"
         img_list = list(images) if isinstance(images, (list, tuple)) else [images]
         rep_val = report[0] if isinstance(report, (list, tuple)) and report else report
@@ -836,6 +920,9 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                 _emit_stage(_node_id(cls), "join", "seam_join")
             out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
             out_aud = R.bidirectional_join_audio(aud_list, meta)
+            orig = original_audio[0] if isinstance(original_audio, (list, tuple)) and original_audio else original_audio
+            if orig is not None:
+                out_aud = R.fit_audio(orig, int(out_img.shape[0]))
         except (ValueError, KeyError, R.RemakeError) as exc:
             raise _err(who, exc) from exc
         return io.NodeOutput(out_img, out_aud)
