@@ -446,6 +446,14 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Added 2026-12-14 (experimental): 2-stage upscale on H3 Remake Conditioning (L9.524)
+- Two new optional inputs at the end: `stage1_latent` and `stage2_method` (bilinear, bicubic, area, nearest-exact).
+- Connect the sampled latent of a first, lower `short_edge` Remake pass with the same frames. The latent output is
+  then that video resized onto this node's canvas, for a second sampler at denoise < 1. The soundtrack stays held clean.
+- Works with `keyframe_mode` = standard only.
+- **Experimental:** image quality is not A/B tested. Not connected, the node gives the same output as before, bit for
+  bit (tested on CPU).
+
 ### Fixed 2026-12-14: file routes stay inside the input folder (L9.111 audit)
 - Director routes `/minimax_director_get_audio`, `/minimax_director/probe_video` and `/minimax_director_check_file`
   answer the ComfyUI page on this machine only (other machines: open ComfyUI through an SSH tunnel). A file name that
