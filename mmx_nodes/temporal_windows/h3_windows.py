@@ -5,6 +5,8 @@
 # Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6, S8 + audit D1-D5): pre-flight report, float
 # resizes, start_fit, exact plate pieces (h3_plate), ref_tail, av_exact_windows, sync calls the guider's own
 # predict_noise, start frames = the LAST frames (+ tail audio padded to whole ticks), audio guides kept per window.
+# Modified by Code2Collapse, 2026-12-14 (L9.434 S9, S12): tile_shift=spot; guide_resample=pixels (opt-in re-encode of
+# guide / reference crops through the plate's vae instead of a latent bilinear resample).
 """Minimax H3 V2V Temporal Window & Spatial Tiles (mo-akkakk): temporal windows (stage 1 + 2) and spatial tiles (stage 2), as one model patch.
 
 The patch wraps the guider's sampling run (OUTER_SAMPLE), so it works with KSampler,
@@ -245,6 +247,93 @@ def exact_crop(lat, ys, xs, lat_h, lat_w):
     return out.reshape(tuple(lead) + (oh, ow)).to(lat.dtype)
 
 
+# C2C 2026-12-14 (L9.434 zero-offset plan S12, latent-resample avoidance, opt-in): a guide or reference latent on
+# another grid than the canvas is bilinear-resampled IN LATENT SPACE by exact_crop / resize_keyframes. With
+# guide_resample = pixels (and the plate's vae connected) it is instead decoded, resampled in float pixels (Lanczos,
+# unclamped, same float box) and encoded again. Off (default) = the latent path, bit-identical.
+RESAMPLE_PATHS = ("latent", "pixels")
+
+
+def _needs_resample(lat, ys, xs, lat_h, lat_w):
+    rh, rw = lat.shape[-2], lat.shape[-1]
+    f = (ys[0] * rh / lat_h, ys[1] * rh / lat_h, xs[0] * rw / lat_w, xs[1] * rw / lat_w)
+    oh, ow = max(2, int(round((f[1] - f[0]) / 2)) * 2), max(2, int(round((f[3] - f[2]) / 2)) * 2)
+    return not (all(abs(v - round(v)) < 1e-6 for v in f) and round(f[1] - f[0]) == oh and round(f[3] - f[2]) == ow)
+
+
+def _repix_cached(cache, lat, key, make):
+    """cache: key -> (source tensor, result). Keyed on the memory the latent views (window slices are new view objects
+    of the same storage each call); the source is held, so that memory cannot be freed and reused by another tensor."""
+    k = (key, lat.data_ptr(), tuple(lat.shape), tuple(lat.stride()), str(lat.dtype), str(lat.device))
+    hit = cache.get(k)
+    if hit is not None:
+        return hit[1]
+    out = make()
+    cache[k] = (lat, out)
+    return out
+
+
+def _decode_pixels(vae, lat):
+    """[B, C, T, h, w] (or [B, C, h, w]) -> [N, H, W, C] float32, unclamped."""
+    pix = vae.decode(lat)
+    if pix.ndim == 5:
+        pix = pix.reshape(-1, *pix.shape[-3:])
+    return pix.float()
+
+
+def repix_crop(lat, ys, xs, lat_h, lat_w, vae, cache, warned):
+    """exact_crop through pixels: same float box and output size as exact_crop, but decoded, Lanczos-resampled and
+    encoded. Falls back to exact_crop (logged once) when the VAE gives back another latent shape."""
+    if not _needs_resample(lat, ys, xs, lat_h, lat_w):
+        return exact_crop(lat, ys, xs, lat_h, lat_w)
+    rh, rw = lat.shape[-2], lat.shape[-1]
+    fy0, fy1 = ys[0] * rh / lat_h, ys[1] * rh / lat_h
+    fx0, fx1 = xs[0] * rw / lat_w, xs[1] * rw / lat_w
+    oh = max(2, int(round((fy1 - fy0) / 2)) * 2)
+    ow = max(2, int(round((fx1 - fx0) / 2)) * 2)
+
+    def make():
+        pix = _decode_pixels(vae, lat)
+        sy, sx = pix.shape[1] / rh, pix.shape[2] / rw
+        piece = h3_plate.resample_box(pix[..., :3], (fy0 * sy, fy1 * sy, fx0 * sx, fx1 * sx),
+                                      int(round(ow * sx)), int(round(oh * sy)))
+        z = vae.encode(piece)
+        if tuple(z.shape[-2:]) != (oh, ow) or (lat.ndim == 5 and z.shape[2] != lat.shape[2]):
+            if "repix_shape" not in warned:
+                warned.add("repix_shape")
+                logging.warning("MiniMax H3 windows: guide_resample=pixels got latent {} back for {}; the latent "
+                                "bilinear crop is used.".format(tuple(z.shape), tuple(lat.shape)))
+            return exact_crop(lat, ys, xs, lat_h, lat_w)
+        if "repix_crop" not in warned:
+            warned.add("repix_crop")
+            logging.info("MiniMax H3 windows: guide_resample=pixels: reference latent {}x{} cropped through pixels "
+                         "(float box y {:.3f}-{:.3f}, x {:.3f}-{:.3f} latent px) instead of a latent bilinear "
+                         "resample.".format(rw, rh, fy0, fy1, fx0, fx1))
+        return z.to(device=lat.device, dtype=lat.dtype)
+    return _repix_cached(cache, lat, ("crop", ys, xs, lat_h, lat_w), make)
+
+
+def repix_resize(lat, lat_h, lat_w, vae, cache, warned):
+    """resize_keyframes' bilinear stretch through pixels (float Lanczos stretch to the canvas)."""
+    def make():
+        pix = _decode_pixels(vae, lat)
+        out = h3_plate.float_resize(pix[..., :3], lat_w * 16, lat_h * 16, "disabled")
+        z = vae.encode(out)
+        if tuple(z.shape[-2:]) != (lat_h, lat_w) or z.shape[2] != lat.shape[2]:
+            if "repix_shape" not in warned:
+                warned.add("repix_shape")
+                logging.warning("MiniMax H3 windows: guide_resample=pixels got latent {} back for {}; the latent "
+                                "bilinear resize is used.".format(tuple(z.shape), tuple(lat.shape)))
+            return None
+        if "repix_resize" not in warned:
+            warned.add("repix_resize")
+            logging.info("MiniMax H3 windows: guide_resample=pixels: guide latent {}x{} resized to the canvas {}x{} "
+                         "through pixels instead of a latent bilinear resample.".format(
+                             lat.shape[-1], lat.shape[-2], lat_w, lat_h))
+        return z.to(device=lat.device, dtype=lat.dtype)
+    return _repix_cached(cache, lat, ("resize", lat_h, lat_w), make)
+
+
 REF_SHORT_EDGE, REF_MAX_PIXELS = 768, 768 * 1344
 
 
@@ -347,14 +436,17 @@ def window_refs(refs, k0, k1, tail="keep"):
     return out
 
 
-def tile_refs(refs, ys, xs, lat_h, lat_w, crop_images):
+def tile_refs(refs, ys, xs, lat_h, lat_w, crop_images, repix=None, skip=None):
+    """repix = (vae, cache, warned) for guide_resample = pixels (S12), else None (latent bilinear, unchanged).
+    skip = index of the block plate_refs replaces anyway (kept on the cheap latent path)."""
     out = []
-    for blk in refs:
+    for bi, blk in enumerate(refs):
         if blk["kind"] not in ("video", "video_audio") and not (crop_images and blk["kind"] == "image"):
             out.append(blk)
             continue
         new = dict(blk)
-        new["latent"] = exact_crop(blk["latent"], ys, xs, lat_h, lat_w)
+        new["latent"] = (exact_crop(blk["latent"], ys, xs, lat_h, lat_w) if repix is None or bi == skip
+                         else repix_crop(blk["latent"], ys, xs, lat_h, lat_w, repix[0], repix[1], repix[2]))
         new["latent_h"], new["latent_w"] = new["latent"].shape[-2], new["latent"].shape[-1]
         out.append(new)
     return out
@@ -411,11 +503,19 @@ def window_keyframes(keyframes, k0, k1, warned):
     return out
 
 
-def resize_keyframes(keyframes, lat_h, lat_w, warned):
-    """Bilinear-resize guide latents encoded at another resolution to the canvas, so tiles crop the right area."""
+def resize_keyframes(keyframes, lat_h, lat_w, warned, repix=None):
+    """Bilinear-resize guide latents encoded at another resolution to the canvas, so tiles crop the right area.
+    repix = (vae, cache): guide_resample = pixels (S12), through decode / float Lanczos / encode instead."""
     out = []
     for kf in keyframes:
         lat = kf.get("latent")
+        if lat is not None and tuple(lat.shape[-2:]) != (lat_h, lat_w) and repix is not None and lat.ndim == 5:
+            z = repix_resize(lat, lat_h, lat_w, repix[0], repix[1], warned)
+            if z is not None:
+                kf = dict(kf)
+                kf["latent"] = z
+                out.append(kf)
+                continue
         if lat is not None and tuple(lat.shape[-2:]) != (lat_h, lat_w):
             if "guide_resize" not in warned:
                 warned.add("guide_resize")
@@ -508,6 +608,13 @@ def plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, cache, t
     return refs
 
 
+def _repix(plate, warned):
+    """(vae, cache, warned) when the plate tuple carries guide_resample = pixels (its 6th item, a cache dict)."""
+    if plate is None or len(plate) < 6 or plate[5] is None:
+        return None
+    return plate[1], plate[5], warned
+
+
 def piece_conds(conds, k0, k1, ys, xs, lat_h, lat_w, crop_images, carry, warned, text_cache, plate=None, gen=None,
                 text=True, ref_tail="keep"):
     out = {}
@@ -521,13 +628,16 @@ def piece_conds(conds, k0, k1, ys, xs, lat_h, lat_w, crop_images, carry, warned,
             if refs:
                 orig = refs
                 refs = window_refs(refs, k0, k1, ref_tail)
-                refs = tile_refs(refs, ys, xs, lat_h, lat_w, crop_images) if split_space else refs
+                skip = next((i for i, b in enumerate(orig) if b["kind"] in ("video", "video_audio")), None)
+                refs = tile_refs(refs, ys, xs, lat_h, lat_w, crop_images, _repix(plate, warned),
+                                 skip) if split_space else refs
                 if split_space and plate is not None:
                     refs = plate_refs(orig, refs, k0, k1, ys, xs, lat_h, lat_w, plate, warned, text_cache, ref_tail)
                 c["minimax_refs"] = refs
             kfs = window_keyframes(c.get("minimax_keyframes") or [], k0, k1, warned)
             if split_space:
-                kfs = tile_keyframes(resize_keyframes(kfs, lat_h, lat_w, warned), ys, xs)
+                rp = _repix(plate, warned)
+                kfs = tile_keyframes(resize_keyframes(kfs, lat_h, lat_w, warned, rp[:2] if rp else None), ys, xs)
             if carry is not None and kind == "positive":
                 kfs = kfs + [carry]
             if kfs or "minimax_keyframes" in c:
@@ -638,7 +748,8 @@ class WindowsWrapper:
                  min_final_frames=0, tile_audio="generate_once", color_match=False, tile_carry="own_tile",
                  plate=None, vae=None, plate_scale=1.0, schedule=None, image_policy="own_window", continuous=True,
                  tile_counts=None, carry_frames=0, carry_mode="guide", start=None, start_fit="center",
-                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact=False, tile_shift="off"):
+                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact=False, tile_shift="off",
+                 guide_resample="latent"):
         # C2C 2026-11-26: start = (images, vae, audio, audio_vae): frames (and soundtrack) frozen at the very start of
         # the video, like the prefix carry of window 1 -> extend a previous clip, or pin an exact first frame
         self.start = start
@@ -654,7 +765,12 @@ class WindowsWrapper:
         self.ref_tail = ref_tail
         self.av_exact = av_exact
         self.tile_shift = tile_shift  # S9: off = feathered overlap average (unchanged); spot = rotating hard seams
+        if guide_resample not in RESAMPLE_PATHS:
+            raise ValueError("guide_resample must be one of {}, got {!r}".format(RESAMPLE_PATHS, guide_resample))
+        self.guide_resample = guide_resample  # S12: pixels = re-encode guide/ref crops through the plate's vae
         self.plate = (plate, vae, plate_scale, plate_fit, allow_plate_offset) if plate is not None and vae is not None else None
+        if self.plate is not None and guide_resample == "pixels":
+            self.plate = self.plate + ({},)
         self.last_report = ""
         self.tile_carry = tile_carry
         self.tile_audio = tile_audio

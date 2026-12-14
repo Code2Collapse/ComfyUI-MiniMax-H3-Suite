@@ -5,6 +5,7 @@
 # extension entry point left out (the Suite registers the classes itself).
 # Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6 + audit D4): appended inputs start_fit, plate_fit,
 # allow_plate_offset, ref_tail, av_exact_windows; ref_video_size option "exact"; plate_scale / start tooltips corrected.
+# Modified by Code2Collapse, 2026-12-14 (L9.434 S12): appended guide_resample (latent / pixels) on the V2V node.
 # Modified by Code2Collapse, 2026-12-05 (S6b, L9.434): appended ref_rope_phase (experimental, default off) on V2V
 # Windows and Long Generation.
 """MiniMax H3 temporal windows / spatial tiles, prefix carry, Multi Guide, Reference to Video HiRes (mo-akkakk)."""
@@ -373,6 +374,13 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "every pixel comes from one tile, and the seam moves across the overlap from step "
                                        "to step, so it never stays in one place. No extra model calls. Not yet A/B "
                                        "tested on GPU."),
+                io.Combo.Input("guide_resample", options=["latent", "pixels"], default="latent",
+                               tooltip="Experimental, only with spatial tiles and plate + vae connected. How guide "
+                                       "latents (frame guides) and reference latents on another grid than the canvas "
+                                       "reach each tile. latent (default): bilinear resample of the latent, unchanged. "
+                                       "pixels: decoded with the vae, resampled in float pixels (Lanczos, no clamp) "
+                                       "and encoded again; slower (one decode + encode per guide and tile). The first "
+                                       "reference video is taken from the plate either way. Not yet A/B tested on GPU."),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -383,7 +391,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                 tile_width, tile_height, tiles_across, tiles_down, tile_overlap, crop_ref_images_per_tile, color_match,
                 clip=None, plate=None, vae=None, start_frames=None, start_audio=None, audio_vae=None, start_fit="center",
                 plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact_windows=False,
-                ref_rope_phase="off", tile_shift="off") -> io.NodeOutput:
+                ref_rope_phase="off", tile_shift="off", guide_resample="latent") -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 V2V")
         if carry_mode == "prefix":
             if temporal_windows and carry_prefix_frames >= window_frames:
@@ -401,7 +409,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                  tile_counts=(tiles_across, tiles_down) if spatial_tiles and tile_mode == "tile_count" else None,
                                  carry_frames=carry, carry_mode=mode, start=start, start_fit=start_fit,
                                  plate_fit=plate_fit, allow_plate_offset=allow_plate_offset, ref_tail=ref_tail,
-                                 av_exact=av_exact_windows, tile_shift=tile_shift)
+                                 av_exact=av_exact_windows, tile_shift=tile_shift, guide_resample=guide_resample)
         return io.NodeOutput(h3_rope_phase.apply(apply(model, wrapper), ref_rope_phase),
                              recording_clip(clip) if clip is not None else None)
 
