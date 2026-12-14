@@ -194,6 +194,115 @@ def full_boxes(n: int, w: int, h: int) -> list[list[dict]]:
     return [[{"x": 0, "y": 0, "width": int(w), "height": int(h)}] for _ in range(int(n))]
 
 
+# ── bidirectional keyframe split / join (anchor at frame 0 in both branches) ─────────────────────────────────────
+
+def next_h3_frames(n: int, min_frames: int = 5) -> int:
+    """Smallest valid H3 frame count (17k + 5) >= max(n, min_frames)."""
+    target = max(int(n), int(min_frames), 5)
+    rem = (target - 5) % 17
+    return target if rem == 0 else target + (17 - rem)
+
+
+def _pad_tail(t: torch.Tensor, target_len: int) -> torch.Tensor:
+    cur = int(t.shape[0])
+    if cur >= target_len:
+        return t[:target_len]
+    pad_n = target_len - cur
+    tail = t[-1:].repeat(pad_n, *([1] * (t.ndim - 1)))
+    return torch.cat([t, tail], dim=0)
+
+
+def bidirectional_split_tensors(
+    images: torch.Tensor,
+    anchor_frame: int,
+    mask: torch.Tensor | None = None,
+    min_frames: int = 90,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, int]]:
+    """Split [N, H, W, C] at anchor_frame into two frame-0-anchored branches:
+      - backward: [anchor, anchor-1, ..., 0] + tail-pad to 17k+5 (anchor is frame 0)
+      - forward:  [anchor, anchor+1, ..., N-1] + tail-pad to 17k+5 (anchor is frame 0)
+    Both branches put the edited keyframe at frame 0 (H3's dedicated 1-frame VAE token).
+    """
+    n = int(images.shape[0])
+    af = int(anchor_frame)
+    if n < 1:
+        raise RemakeError("empty image batch.")
+    if not 0 <= af < n:
+        raise RemakeError(f"anchor_frame {af} is outside [0, {n}).")
+
+    back_raw = torch.flip(images[:af + 1], dims=[0])     # [anchor .. 0]
+    fwd_raw = images[af:]                                # [anchor .. N-1]
+    back_real = int(back_raw.shape[0])
+    fwd_real = int(fwd_raw.shape[0])
+    back_padded = next_h3_frames(back_real, min_frames)
+    fwd_padded = next_h3_frames(fwd_real, min_frames)
+
+    back_img = _pad_tail(back_raw, back_padded)
+    fwd_img = _pad_tail(fwd_raw, fwd_padded)
+
+    if mask is None:
+        h, w = int(images.shape[1]), int(images.shape[2])
+        back_m = torch.ones((back_padded, h, w), dtype=torch.float32, device=images.device)
+        fwd_m = torch.ones((fwd_padded, h, w), dtype=torch.float32, device=images.device)
+    else:
+        m = mask if mask.ndim == 3 else mask[None]
+        if int(m.shape[0]) == 1:
+            m = m.expand(n, -1, -1)
+        if int(m.shape[0]) != n:
+            raise RemakeError(f"mask has {int(m.shape[0])} frames, images has {n}.")
+        back_m = _pad_tail(torch.flip(m[:af + 1], dims=[0]), back_padded)
+        fwd_m = _pad_tail(m[af:], fwd_padded)
+
+    meta = {
+        "total_frames": n,
+        "anchor_frame": af,
+        "back_real": back_real,
+        "back_padded": back_padded,
+        "fwd_real": fwd_real,
+        "fwd_padded": fwd_padded,
+    }
+    return back_img, fwd_img, back_m, fwd_m, meta
+
+
+def bidirectional_join_tensors(
+    backward_out: torch.Tensor,
+    forward_out: torch.Tensor,
+    meta: dict[str, int],
+    seam_blend: str = "average_keyframe",
+) -> torch.Tensor:
+    """Reassemble backward + forward Viggle outputs back into the exact original [0 .. N-1] order."""
+    total = int(meta["total_frames"])
+    af = int(meta["anchor_frame"])
+    back_real = int(meta["back_real"])
+    fwd_real = int(meta["fwd_real"])
+
+    if int(backward_out.shape[0]) < back_real:
+        raise RemakeError(f"backward_out has {int(backward_out.shape[0])} frames, need >= {back_real}.")
+    if int(forward_out.shape[0]) < fwd_real:
+        raise RemakeError(f"forward_out has {int(forward_out.shape[0])} frames, need >= {fwd_real}.")
+
+    # Un-pad and reverse backward branch back to chronological [0 .. anchor]
+    back_chrono = torch.flip(backward_out[:back_real], dims=[0])   # [0 .. anchor]
+    fwd_chrono = forward_out[:fwd_real]                             # [anchor .. N-1]
+
+    if af == 0:
+        out = fwd_chrono
+    elif af == total - 1:
+        out = back_chrono
+    else:
+        if seam_blend == "use_forward":
+            seam = fwd_chrono[0:1]
+        elif seam_blend == "use_backward":
+            seam = back_chrono[-1:]
+        else:
+            seam = 0.5 * (back_chrono[-1:] + fwd_chrono[0:1])
+        out = torch.cat([back_chrono[:-1], seam, fwd_chrono[1:]], dim=0)
+
+    if int(out.shape[0]) != total:
+        raise RemakeError(f"joined frame count {int(out.shape[0])} != original {total}.")
+    return out
+
+
 # ── default prompts (six sections, docs/PLAN_h3_replacement_quality.md s3) ────────────────────────────────────────
 
 MODES = ("character", "face / head", "item / prop")

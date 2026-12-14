@@ -583,10 +583,85 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                              R.full_boxes(nf, ww, wh), report)
 
 
+class MiniMaxH3_BidirectionalSplit(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="MiniMaxH3_BidirectionalSplit",
+            display_name="H3 Bidirectional Keyframe Split (Viggle)",
+            category=CATEGORY,
+            description="Split a clip at anchor_frame into backward ([anchor..0] reversed) and forward ([anchor..end]) "
+                        "branches so the edited keyframe sits at frame 0 (H3's 1-frame VAE token) in BOTH passes. "
+                        "Each branch is tail-padded to a valid 17n+5 length. Rejoin with H3 Bidirectional Keyframe Join.",
+            inputs=[
+                io.Image.Input("images", tooltip="Full clip frames [N, H, W, C] in original order."),
+                io.Int.Input("anchor_frame", default=0, min=0, max=100000,
+                             tooltip="0-based frame index of your edited keyframe in 'images' (e.g. 69 for VFX 1070)."),
+                io.Int.Input("min_frames", default=90, min=5, max=345, step=17,
+                             tooltip="Minimum padded 17n+5 length per branch (90 matches Viggle Remake's trained minimum; "
+                                     "use 73 or 56 for shorter clips if desired)."),
+                io.Mask.Input("mask", optional=True, tooltip="Optional matching mask [N, H, W] split & padded identically."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="backward_window", tooltip="[anchor..0] reversed + tail-padded (anchor at frame 0)."),
+                io.Image.Output(display_name="forward_window", tooltip="[anchor..end] + tail-padded (anchor at frame 0)."),
+                io.Mask.Output(display_name="backward_mask", tooltip="Reversed + tail-padded mask for the backward pass."),
+                io.Mask.Output(display_name="forward_mask", tooltip="Tail-padded mask for the forward pass."),
+                io.String.Output(display_name="split_meta", tooltip="JSON metadata passed to H3 Bidirectional Keyframe Join."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, images, anchor_frame=0, min_frames=90, mask=None) -> io.NodeOutput:
+        who = "H3 Bidirectional Keyframe Split"
+        try:
+            b_img, f_img, b_m, f_m, meta = R.bidirectional_split_tensors(
+                images, int(anchor_frame), mask=mask, min_frames=int(min_frames),
+            )
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        return io.NodeOutput(b_img, f_img, b_m, f_m, json.dumps(meta))
+
+
+class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="MiniMaxH3_BidirectionalJoin",
+            display_name="H3 Bidirectional Keyframe Join (Viggle)",
+            category=CATEGORY,
+            description="Un-pad, un-reverse the backward pass, blend the shared keyframe seam, and output the exact "
+                        "original frame count in the exact original chronological order.",
+            inputs=[
+                io.Image.Input("backward_out", tooltip="Decoded output of the backward branch ([anchor..0] + pad)."),
+                io.Image.Input("forward_out", tooltip="Decoded output of the forward branch ([anchor..end] + pad)."),
+                io.String.Input("split_meta", force_input=True, tooltip="split_meta JSON from H3 Bidirectional Keyframe Split."),
+                io.Combo.Input("seam_blend", options=["average_keyframe", "use_forward", "use_backward"],
+                               default="average_keyframe",
+                               tooltip="How to combine the duplicate anchor_frame produced at frame 0 of both branches."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="images", tooltip="Reassembled clip [N, H, W, C] in exact original order."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, backward_out, forward_out, split_meta, seam_blend="average_keyframe") -> io.NodeOutput:
+        who = "H3 Bidirectional Keyframe Join"
+        try:
+            meta = json.loads(str(split_meta))
+            out = R.bidirectional_join_tensors(backward_out, forward_out, meta, seam_blend=str(seam_blend))
+        except (ValueError, KeyError, R.RemakeError) as exc:
+            raise _err(who, exc) from exc
+        return io.NodeOutput(out)
+
+
 NODE_CLASS_MAPPINGS = {
     "MiniMaxH3_RemakeConditioning": MiniMaxH3_RemakeConditioning,
     "MiniMaxH3_RemakeKeyframeUntil": MiniMaxH3_RemakeKeyframeUntil,
     "MiniMaxH3_RemakeNoise": MiniMaxH3_RemakeNoise,
     "MiniMaxH3_RemakePrefix": MiniMaxH3_RemakePrefix,
     "MiniMaxH3_RemakeReplace": MiniMaxH3_RemakeReplace,
+    "MiniMaxH3_BidirectionalSplit": MiniMaxH3_BidirectionalSplit,
+    "MiniMaxH3_BidirectionalJoin": MiniMaxH3_BidirectionalJoin,
 }
