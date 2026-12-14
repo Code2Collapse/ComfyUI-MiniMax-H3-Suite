@@ -264,7 +264,6 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.remake", "MiniMaxH3_RemakeNoise"),
     (".mmx_nodes.remake", "MiniMaxH3_RemakePrefix"),
     (".mmx_nodes.remake", "MiniMaxH3_RemakeReplace"),
-    (".mmx_nodes.remake", "MiniMaxH3_BidirectionalSplit"),
     (".mmx_nodes.remake", "MiniMaxH3_BidirectionalJoin"),
 )
 

@@ -196,8 +196,11 @@ def full_boxes(n: int, w: int, h: int) -> list[list[dict]]:
 
 # ── bidirectional keyframe split / join (anchor at frame 0 in both branches) ─────────────────────────────────────
 
+KEYFRAME_MODES = ("standard", "bidirectional")
+
+
 def next_h3_frames(n: int, min_frames: int = 5) -> int:
-    """Smallest valid H3 frame count (17k + 5) >= max(n, min_frames)."""
+    """Smallest valid H3 frame count (17k + 5) >= max(n, min_frames, 5)."""
     target = max(int(n), int(min_frames), 5)
     rem = (target - 5) % 17
     return target if rem == 0 else target + (17 - rem)
@@ -216,12 +219,13 @@ def bidirectional_split_tensors(
     images: torch.Tensor,
     anchor_frame: int,
     mask: torch.Tensor | None = None,
-    min_frames: int = 90,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, int]]:
+    min_frames: int = 5,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
     """Split [N, H, W, C] at anchor_frame into two frame-0-anchored branches:
       - backward: [anchor, anchor-1, ..., 0] + tail-pad to 17k+5 (anchor is frame 0)
       - forward:  [anchor, anchor+1, ..., N-1] + tail-pad to 17k+5 (anchor is frame 0)
     Both branches put the edited keyframe at frame 0 (H3's dedicated 1-frame VAE token).
+    When anchor_frame is 0 or N-1, meta['passes'] lists only the needed branch so GPU work isn't doubled.
     """
     n = int(images.shape[0])
     af = int(anchor_frame)
@@ -253,9 +257,18 @@ def bidirectional_split_tensors(
         back_m = _pad_tail(torch.flip(m[:af + 1], dims=[0]), back_padded)
         fwd_m = _pad_tail(m[af:], fwd_padded)
 
-    meta = {
+    if n == 1 or af == 0:
+        passes = ["forward"]
+    elif af == n - 1:
+        passes = ["backward"]
+    else:
+        passes = ["backward", "forward"]
+
+    meta: dict[str, Any] = {
+        "bidirectional": True,
         "total_frames": n,
         "anchor_frame": af,
+        "passes": passes,
         "back_real": back_real,
         "back_padded": back_padded,
         "fwd_real": fwd_real,
@@ -264,10 +277,33 @@ def bidirectional_split_tensors(
     return back_img, fwd_img, back_m, fwd_m, meta
 
 
+def bidirectional_split_audio(
+    audio: dict | None,
+    anchor_frame: int,
+    total_frames: int,
+) -> tuple[dict | None, dict | None]:
+    """Slice and reverse/offset audio [B, C, S] to match backward ([anchor..0]) and forward ([anchor..N-1]) passes."""
+    if audio is None:
+        return None, None
+    wf = audio["waveform"]
+    sr = int(audio["sample_rate"])
+    af = int(anchor_frame)
+    n = int(total_frames)
+    s_anchor_start = round(af / FPS * sr)
+    s_back_end = round((af + 1) / FPS * sr)
+    s_total_end = round(n / FPS * sr)
+    total_s = int(wf.shape[-1])
+    if total_s < s_total_end:
+        wf = torch.nn.functional.pad(wf, (0, s_total_end - total_s))
+    back_wf = torch.flip(wf[..., :s_back_end], dims=[-1]).contiguous()
+    fwd_wf = wf[..., s_anchor_start:s_total_end].contiguous()
+    return {"waveform": back_wf, "sample_rate": sr}, {"waveform": fwd_wf, "sample_rate": sr}
+
+
 def bidirectional_join_tensors(
     backward_out: torch.Tensor,
     forward_out: torch.Tensor,
-    meta: dict[str, int],
+    meta: dict[str, Any],
     seam_blend: str = "average_keyframe",
 ) -> torch.Tensor:
     """Reassemble backward + forward Viggle outputs back into the exact original [0 .. N-1] order."""
@@ -301,6 +337,113 @@ def bidirectional_join_tensors(
     if int(out.shape[0]) != total:
         raise RemakeError(f"joined frame count {int(out.shape[0])} != original {total}.")
     return out
+
+
+def bidirectional_join_list(
+    images_list: list[torch.Tensor],
+    meta: dict[str, Any] | None,
+    seam_blend: str = "average_keyframe",
+) -> torch.Tensor:
+    """Join a ComfyUI list of pass outputs using meta['passes']; passes through cleanly in standard mode."""
+    if not images_list:
+        raise RemakeError("no image batches received.")
+    if not meta or not meta.get("bidirectional"):
+        if len(images_list) == 1:
+            return images_list[0]
+        raise RemakeError(f"received {len(images_list)} image passes but report has no bidirectional metadata - "
+                          "connect the `report` output of H3 Remake Replace / Conditioning.")
+    passes = list(meta.get("passes", ["backward", "forward"]))
+    if len(images_list) != len(passes):
+        raise RemakeError(f"expected {len(passes)} pass(es) ({passes}), got {len(images_list)}.")
+    if passes == ["forward"]:
+        fwd_real = int(meta["fwd_real"])
+        if int(images_list[0].shape[0]) < fwd_real:
+            raise RemakeError(f"forward_out has {int(images_list[0].shape[0])} frames, need >= {fwd_real}.")
+        return images_list[0][:fwd_real]
+    if passes == ["backward"]:
+        back_real = int(meta["back_real"])
+        if int(images_list[0].shape[0]) < back_real:
+            raise RemakeError(f"backward_out has {int(images_list[0].shape[0])} frames, need >= {back_real}.")
+        return torch.flip(images_list[0][:back_real], dims=[0])
+    if passes == ["backward", "forward"]:
+        return bidirectional_join_tensors(images_list[0], images_list[1], meta, seam_blend=seam_blend)
+    raise RemakeError(f"unsupported bidirectional passes {passes!r}.")
+
+
+def bidirectional_join_audio(
+    audio_list: list[dict] | None,
+    meta: dict[str, Any] | None,
+) -> dict:
+    """Reassemble a ComfyUI list of decoded audio passes back into original chronological order."""
+    if not audio_list or all(a is None for a in audio_list):
+        n = int(meta["total_frames"]) if (meta and "total_frames" in meta) else 1
+        return {"waveform": torch.zeros(1, 2, max(1, round(n / FPS * AUDIO_SR))), "sample_rate": AUDIO_SR}
+    items = [a for a in audio_list if a is not None]
+    if not meta or not meta.get("bidirectional"):
+        return items[0]
+    passes = list(meta.get("passes", ["backward", "forward"]))
+    if len(items) != len(passes):
+        return items[0]
+    sr = int(items[0]["sample_rate"])
+    af = int(meta["anchor_frame"])
+    total = int(meta["total_frames"])
+    back_real = int(meta["back_real"])
+    fwd_real = int(meta["fwd_real"])
+
+    def _fit(wf: torch.Tensor, samples: int) -> torch.Tensor:
+        if wf.shape[-1] >= samples:
+            return wf[..., :samples]
+        return torch.nn.functional.pad(wf, (0, samples - wf.shape[-1]))
+
+    if passes == ["forward"]:
+        return {"waveform": _fit(items[0]["waveform"], round(fwd_real / FPS * sr)).contiguous(), "sample_rate": sr}
+    if passes == ["backward"]:
+        b = torch.flip(_fit(items[0]["waveform"], round(back_real / FPS * sr)), dims=[-1])
+        return {"waveform": b.contiguous(), "sample_rate": sr}
+    # ["backward", "forward"]: keep [0 .. anchor) from un-reversed backward + [anchor .. N) from forward
+    b_full = torch.flip(_fit(items[0]["waveform"], round(back_real / FPS * sr)), dims=[-1])
+    b_head = b_full[..., :round(af / FPS * sr)]
+    f_tail = _fit(items[1]["waveform"], round(fwd_real / FPS * sr))
+    joined = torch.cat([b_head, f_tail], dim=-1)
+    return {"waveform": _fit(joined, round(total / FPS * sr)).contiguous(), "sample_rate": sr}
+
+
+def parse_bidirectional_meta(report_text: str | None) -> dict[str, Any] | None:
+    """Extract the bidirectional metadata dict from H3 Remake Replace's JSON report or Remake Conditioning's report."""
+    import json
+
+    if not report_text:
+        return None
+    s = str(report_text).strip()
+    if not s:
+        return None
+    # Direct JSON (H3 Remake Replace report or raw split_meta)
+    try:
+        data = json.loads(s)
+        if isinstance(data, dict):
+            if isinstance(data.get("bidirectional"), dict):
+                return data["bidirectional"]
+            if data.get("bidirectional") is True and "total_frames" in data and "anchor_frame" in data:
+                return data
+            if "total_frames" in data and "anchor_frame" in data and "back_real" in data:
+                return {**data, "bidirectional": True}
+            return None
+    except ValueError:
+        pass
+    # Embedded JSON line at end of H3 Remake Conditioning's text report
+    for line in reversed(s.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+                if isinstance(data, dict):
+                    if isinstance(data.get("bidirectional"), dict):
+                        return data["bidirectional"]
+                    if data.get("bidirectional") is True:
+                        return data
+            except ValueError:
+                continue
+    return None
 
 
 # ── default prompts (six sections, docs/PLAN_h3_replacement_quality.md s3) ────────────────────────────────────────

@@ -168,32 +168,51 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                tooltip="<Picture 4>: optional extra reference image (first frame of the batch "
                                        "used), resized to its own aspect at short_edge. Needs a pin when pins "
                                        "are given."),
+                io.Combo.Input("keyframe_mode", options=list(R.KEYFRAME_MODES), default=R.KEYFRAME_MODES[0],
+                               optional=True,
+                               tooltip="standard: single pass over `frames` frames. bidirectional: splits source at "
+                                       "the first pin in `pins` into backward ([pin..0] reversed) and forward "
+                                       "([pin..end]) passes so the keyframe sits at frame 0 (H3's 1-frame VAE token) "
+                                       "in BOTH passes; connect VAEDecode + report to H3 Bidirectional Join (Viggle)."),
             ],
-            outputs=[io.Conditioning.Output(display_name="positive",
+            outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
                                                     "pictures and any pinned keyframes attached. Wire to H3 "
                                                     "Remake Noise and the sampler's guider."),
-                     io.Latent.Output(display_name="latent",
+                     io.Latent.Output(display_name="latent", is_output_list=True,
                                       tooltip="Empty H3 audio + video latent of `frames` frames (5k+2 latent "
                                               "frames) on the canvas; video noise mask 1 (generated), audio "
                                               "latent of the soundtrack with mask 0 (held clean)."),
-                     io.String.Output(display_name="report",
+                     io.String.Output(display_name="report", is_output_list=True,
                                       tooltip="One line: frames, canvas and crop, picture count, pins, "
-                                              "soundtrack held or silence.")],
+                                              "soundtrack held or silence. In bidirectional mode also carries "
+                                              "join metadata for H3 Bidirectional Join (Viggle).")],
         )
 
     @classmethod
+    def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note):
+        h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
+        positive = _text(clip, nf, len(refs), prompt)
+        blocks = _ref_blocks(vae, source_pass, refs, se)
+        keyframes = []
+        for i, (r, p) in enumerate(zip(refs, pin_list)):
+            if (r.shape[1], r.shape[2]) != (h, w):
+                r = _resize(r, w, h) if i == 0 else _cover(r, w, h)      # the first stretched, the rest cover-cropped
+            keyframes.append({"resolved_frame_index": p, "latent": vae.encode(r)})
+        positive = _condition(positive, blocks, keyframes)
+        za = _audio_latent(audio_vae, audio_pass, nf)
+        video = torch.zeros(1, 24, R.target_latent_t(nf), h // 16, w // 16)
+        report = (f"H3 Remake Conditioning: {nf} frames on {w}x{h} ({note}); {len(refs)} picture(s); "
+                  f"pins {pin_list or 'none'}; soundtrack {'held clean' if audio_pass is not None else 'silence'}.")
+        return positive, _nested(video, za, torch.ones_like(video)), report
+
+    @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
-                ref_3=None, ref_4=None) -> io.NodeOutput:
+                ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0]) -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         nf, se = int(frames), int(short_edge)
         refs = [r[:1, ..., :3] for r in (ref_1, ref_2, ref_3, ref_4) if r is not None]
-        try:
-            R.check_frames(nf)
-            pin_list = R.parse_pins(pins, len(refs), nf)
-        except R.RemakeError as exc:
-            raise _err(who, exc) from exc
         source = source[..., :3]
         h, w = int(source.shape[1]), int(source.shape[2])
         canvas = R.viggle_canvas(h, w, se)
@@ -202,22 +221,69 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             note = f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}"
             w, h = canvas
             source = _resize(source, w, h, "bicubic", "center")
-        source = source[:nf]
-        if int(source.shape[0]) != nf:
-            raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
-        positive = _text(clip, nf, len(refs), prompt)
-        blocks = _ref_blocks(vae, source, refs, se)
-        keyframes = []
-        for i, (r, p) in enumerate(zip(refs, pin_list)):
-            if (r.shape[1], r.shape[2]) != (h, w):
-                r = _resize(r, w, h) if i == 0 else _cover(r, w, h)      # the first stretched, the rest cover-cropped
-            keyframes.append({"resolved_frame_index": p, "latent": vae.encode(r)})
-        positive = _condition(positive, blocks, keyframes)
-        za = _audio_latent(audio_vae, audio, nf)
-        video = torch.zeros(1, 24, R.target_latent_t(nf), h // 16, w // 16)
-        report = (f"H3 Remake Conditioning: {nf} frames on {w}x{h} ({note}); {len(refs)} picture(s); "
-                  f"pins {pin_list or 'none'}; soundtrack {'held clean' if audio is not None else 'silence'}.")
-        return io.NodeOutput(positive, _nested(video, za, torch.ones_like(video)), report)
+
+        if keyframe_mode not in R.KEYFRAME_MODES:
+            raise ValueError(f"{who}: unknown keyframe_mode {keyframe_mode!r}.")
+
+        if keyframe_mode == "standard":
+            try:
+                R.check_frames(nf)
+                pin_list = R.parse_pins(pins, len(refs), nf)
+            except R.RemakeError as exc:
+                raise _err(who, exc) from exc
+            source = source[:nf]
+            if int(source.shape[0]) != nf:
+                raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
+            pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note)
+            return io.NodeOutput([pos], [lat], [rep])
+
+        # Bidirectional mode: split at the first pin so the edited keyframe sits at frame 0 in both passes.
+        n_total = int(source.shape[0])
+        try:
+            pin_list = R.parse_pins(pins, len(refs), n_total)
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        if not pin_list:
+            raise ValueError(f"{who}: bidirectional mode needs at least one pin in `pins` (the 0-based frame "
+                             "index of ref_1 in `source`, e.g. '69').")
+        af = int(pin_list[0])
+        try:
+            back_img, fwd_img, _, _, meta = R.bidirectional_split_tensors(source, af, mask=None, min_frames=5)
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, n_total)
+
+        positives, latents, reports = [], [], []
+        meta_line = json.dumps({"bidirectional": meta})
+        for pass_name in meta["passes"]:
+            if pass_name == "backward":
+                p_src, p_aud, p_nf = back_img, back_aud, int(meta["back_padded"])
+                p_refs, p_pins = [], []
+                for r, p in zip(refs, pin_list):
+                    if p <= af:
+                        p_refs.append(r)
+                        p_pins.append(af - p)
+            else:
+                p_src, p_aud, p_nf = fwd_img, fwd_aud, int(meta["fwd_padded"])
+                p_refs, p_pins = [], []
+                for r, p in zip(refs, pin_list):
+                    if p >= af:
+                        p_refs.append(r)
+                        p_pins.append(p - af)
+            pos, lat, rep = cls._build_pass(
+                clip, vae, audio_vae, p_src, prompt, refs, [], p_nf, se, p_aud,
+                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)",
+            )
+            # Re-attach keyframes mapped to this pass's frame indices (anchor at frame 0)
+            keyframes = []
+            for i, (r, p) in enumerate(zip(p_refs, p_pins)):
+                rk = r if (r.shape[1], r.shape[2]) == (h, w) else (_resize(r, w, h) if i == 0 else _cover(r, w, h))
+                keyframes.append({"resolved_frame_index": p, "latent": vae.encode(rk)})
+            pos = node_helpers.conditioning_set_values(pos, {"minimax_keyframes": keyframes})
+            positives.append(pos)
+            latents.append(lat)
+            reports.append(f"{rep}\n{meta_line}")
+        return io.NodeOutput(positives, latents, reports)
 
 
 # ── H3 Remake Keyframe Until ─────────────────────────────────────────────────────────────────────────────────────
@@ -489,55 +555,51 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                  tooltip="Experimental: hold the plate outside the mask in the latent too (Remake was "
                                          "trained to regenerate the whole target; Plate Restore restores the outside "
                                          "exactly either way)."),
+                io.Combo.Input("keyframe_mode", options=list(R.KEYFRAME_MODES), default=R.KEYFRAME_MODES[0],
+                               optional=True,
+                               tooltip="standard: single pass over `window` (must be 17n+5). bidirectional: splits "
+                                       "`window` at `anchor_frame` into backward ([anchor..0] reversed) and forward "
+                                       "([anchor..end]) passes so the edited keyframe sits at frame 0 (H3's 1-frame "
+                                       "VAE token) in BOTH passes, tail-padded to 17k+5; connect VAEDecode + `report` "
+                                       "to H3 Bidirectional Join (Viggle) to restore exact original order."),
             ],
-            outputs=[io.Conditioning.Output(display_name="positive",
+            outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The prompt (written for the mode when empty) with the window "
                                                     "as <Video 1>, the anchor + references as <Picture N> and, on "
-                                                    "the first window only, the anchor pinned at anchor_frame."),
-                     io.Latent.Output(display_name="latent",
+                                                    "the first window only, the anchor pinned at anchor_frame "
+                                                    "(or frame 0 in both passes when keyframe_mode=bidirectional)."),
+                     io.Latent.Output(display_name="latent", is_output_list=True,
                                       tooltip="H3 audio + video latent on the canvas (5k+2 latent frames). Video "
                                               "mask 1 except held context frames (and, with hold_outside_mask, "
                                               "the plate outside the mask); audio held clean."),
-                     io.Image.Output(display_name="plate_canvas", tooltip="The window on the render canvas."),
-                     io.Mask.Output(display_name="edit_mask", tooltip="Canvas-space mask for H3 Plate Restore."),
-                     io.BoundingBox.Output(display_name="bboxes",
+                     io.Image.Output(display_name="plate_canvas", is_output_list=True,
+                                     tooltip="The window on the render canvas."),
+                     io.Mask.Output(display_name="edit_mask", is_output_list=True,
+                                    tooltip="Canvas-space mask for H3 Plate Restore."),
+                     io.BoundingBox.Output(display_name="bboxes", is_output_list=True,
                                            tooltip="Whole-window boxes for H3 Plate Restore (decoded canvas -> window)."),
-                     io.String.Output(display_name="report",
+                     io.String.Output(display_name="report", is_output_list=True,
                                       tooltip="JSON: mode, frames, canvas and window size, pinned frame, prefix "
-                                              "frames, picture count and notes.")],
+                                              "frames, picture count, notes, and (in bidirectional mode) join "
+                                              "metadata for H3 Bidirectional Join (Viggle).")],
         )
 
     @classmethod
-    def execute(cls, clip, vae, audio_vae, window, anchor, mode=R.MODES[0], prompt="", subject="the new character",
-                short_edge=480, mask=None, references=None, context_images=None, audio=None, bboxes=None,
-                anchor_frame=0, hold_outside_mask=False) -> io.NodeOutput:
-        who = "H3 Remake Replace"
-        _need_comfy(who)
-        window = window if window.ndim == 4 else window[None]
-        nf, se = int(window.shape[0]), int(short_edge)
-        try:
-            R.check_frames(nf)
-        except R.RemakeError as exc:
-            raise _err(who, exc) from exc
-        if mode not in R.MODES:
-            raise ValueError(f"{who}: unknown mode {mode!r}.")
-        if mode != R.MODES[0] and mask is None:
-            raise ValueError(f"{who}: mode '{mode}' replaces only what the mask covers - connect 'mask' (the head / "
-                             "item matte, one frame per window frame).")
-        wh, ww = int(window.shape[1]), int(window.shape[2])
+    def _build_pass(cls, clip, vae, audio_vae, win_pass, anchor_raw, how_anchor, mode, prompt, subject, se,
+                    mask_pass, references, context_images, audio_pass, bboxes, af_pass, hold_outside_mask,
+                    who, extra_report=None):
+        nf = int(win_pass.shape[0])
+        wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, se)
         notes = [f"{nf} frames, window {ww}x{wh} -> canvas {cw}x{ch} (stretch "
                  f"{cw / ww:.4f} x {ch / wh:.4f}, no crop: <Video 1> and the output share the canvas)"]
         if not 90 <= nf <= 345:
             notes.append(f"{nf} frames is outside Remake's trained 90-345")
-        source = _to_canvas(window, cw, ch)
-        anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
-        notes.append(how)
+        source = _to_canvas(win_pass, cw, ch)
+        notes.append(how_anchor)
         anchor_c = _to_canvas(anchor_raw, cw, ch)
         pics, pic_notes = _pictures(anchor_raw, references, who)
         notes += pic_notes
-        # any real context means this is a LATER window: pinning the take's frame-0 anchor here would put frame 0's
-        # composition into the middle of the take, so a context that cannot be a prefix is refused, never ignored
         use_prefix = not R.is_placeholder_context(context_images)
         k = int(context_images.shape[0]) if use_prefix else 0
         if use_prefix:
@@ -545,21 +607,20 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 R.check_prefix(k, nf)
             except R.RemakeError as exc:
                 raise _err(who, exc) from exc
-        elif not 0 <= int(anchor_frame) < nf:
-            raise ValueError(f"{who}: anchor_frame {anchor_frame} is outside this {nf}-frame window - on the first "
+        elif not 0 <= int(af_pass) < nf:
+            raise ValueError(f"{who}: anchor_frame {af_pass} is outside this {nf}-frame window - on the first "
                              "window the anchor is pinned at that frame.")
-        text = str(prompt or "").strip() or build_six_section_prompt(R.default_sections(mode, subject,
-                                                                                         int(anchor_frame)))
+        text = str(prompt or "").strip() or build_six_section_prompt(R.default_sections(mode, subject, int(af_pass)))
         positive = _text(clip, nf, len(pics), text)
         blocks = _ref_blocks(vae, source, pics, se)
-        keyframes = [] if use_prefix else [{"resolved_frame_index": int(anchor_frame), "latent": vae.encode(anchor_c)}]
+        keyframes = [] if use_prefix else [{"resolved_frame_index": int(af_pass), "latent": vae.encode(anchor_c)}]
         positive = _condition(positive, blocks, keyframes)
-        za = _audio_latent(audio_vae, audio, nf)
+        za = _audio_latent(audio_vae, audio_pass, nf)
         lt = R.target_latent_t(nf)
         video = torch.zeros(1, 24, lt, ch // 16, cw // 16)
         vmask = torch.ones_like(video)
-        edit = _mask_to_canvas(mask, nf, cw, ch, who) if mask is not None else torch.ones(nf, ch, cw)
-        if hold_outside_mask and mask is not None:
+        edit = _mask_to_canvas(mask_pass, nf, cw, ch, who) if mask_pass is not None else torch.ones(nf, ch, cw)
+        if hold_outside_mask and mask_pass is not None:
             from mmx_utils.mask_to_token import pixel_mask_to_h3_latent
             tm = pixel_mask_to_h3_latent(edit, width=cw, height=ch, frame_count=nf)        # [T, h, w]
             video = vae.encode(source).to(video).reshape(video.shape)
@@ -567,60 +628,82 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             notes.append(f"plate held outside the mask in the latent (experimental): "
                          f"{float(tm.mean()):.1%} of token rows regenerate")
         if use_prefix:
-            ctx, how_ctx = _context_frames(context_images[-k:], window, bboxes, nf, who)
+            ctx, how_ctx = _context_frames(context_images[-k:], win_pass, bboxes, nf, who)
             video, vmask = _apply_prefix(vae, video, vmask, _to_canvas(ctx, cw, ch))
             notes.append(f"window continues a take: its first {k} frames are the accepted context ({how_ctx}), held "
                          "clean; the anchor is <Picture 1>, not pinned")
         else:
-            notes.append(f"first window: the anchor is <Picture 1> and pinned at frame {int(anchor_frame)}")
+            notes.append(f"first window: the anchor is <Picture 1> and pinned at frame {int(af_pass)}")
         notes.append(f"{len(pics)} picture(s); mode {mode}; mask "
-                     + (f"coverage {float(edit.mean()):.1%}" if mask is not None else "none (whole window)")
-                     + f"; soundtrack {'held clean' if audio is not None else 'silence'}")
-        report = json.dumps({"node": who, "mode": mode, "frames": nf, "canvas": [cw, ch], "window": [ww, wh],
-                             "pinned": [] if use_prefix else [int(anchor_frame)], "prefix_frames": k,
-                             "pictures": len(pics), "notes": notes}, indent=1)
-        return io.NodeOutput(positive, _nested(video, za, vmask), source.clamp(0, 1), edit,
-                             R.full_boxes(nf, ww, wh), report)
-
-
-class MiniMaxH3_BidirectionalSplit(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MiniMaxH3_BidirectionalSplit",
-            display_name="H3 Bidirectional Keyframe Split (Viggle)",
-            category=CATEGORY,
-            description="Split a clip at anchor_frame into backward ([anchor..0] reversed) and forward ([anchor..end]) "
-                        "branches so the edited keyframe sits at frame 0 (H3's 1-frame VAE token) in BOTH passes. "
-                        "Each branch is tail-padded to a valid 17n+5 length. Rejoin with H3 Bidirectional Keyframe Join.",
-            inputs=[
-                io.Image.Input("images", tooltip="Full clip frames [N, H, W, C] in original order."),
-                io.Int.Input("anchor_frame", default=0, min=0, max=100000,
-                             tooltip="0-based frame index of your edited keyframe in 'images' (e.g. 69 for VFX 1070)."),
-                io.Int.Input("min_frames", default=90, min=5, max=345, step=17,
-                             tooltip="Minimum padded 17n+5 length per branch (90 matches Viggle Remake's trained minimum; "
-                                     "use 73 or 56 for shorter clips if desired)."),
-                io.Mask.Input("mask", optional=True, tooltip="Optional matching mask [N, H, W] split & padded identically."),
-            ],
-            outputs=[
-                io.Image.Output(display_name="backward_window", tooltip="[anchor..0] reversed + tail-padded (anchor at frame 0)."),
-                io.Image.Output(display_name="forward_window", tooltip="[anchor..end] + tail-padded (anchor at frame 0)."),
-                io.Mask.Output(display_name="backward_mask", tooltip="Reversed + tail-padded mask for the backward pass."),
-                io.Mask.Output(display_name="forward_mask", tooltip="Tail-padded mask for the forward pass."),
-                io.String.Output(display_name="split_meta", tooltip="JSON metadata passed to H3 Bidirectional Keyframe Join."),
-            ],
-        )
+                     + (f"coverage {float(edit.mean()):.1%}" if mask_pass is not None else "none (whole window)")
+                     + f"; soundtrack {'held clean' if audio_pass is not None else 'silence'}")
+        rep_dict = {"node": who, "mode": mode, "frames": nf, "canvas": [cw, ch], "window": [ww, wh],
+                    "pinned": [] if use_prefix else [int(af_pass)], "prefix_frames": k,
+                    "pictures": len(pics), "notes": notes}
+        if extra_report:
+            rep_dict.update(extra_report)
+        return (positive, _nested(video, za, vmask), source.clamp(0, 1), edit,
+                R.full_boxes(nf, ww, wh), json.dumps(rep_dict, indent=1))
 
     @classmethod
-    def execute(cls, images, anchor_frame=0, min_frames=90, mask=None) -> io.NodeOutput:
-        who = "H3 Bidirectional Keyframe Split"
-        try:
-            b_img, f_img, b_m, f_m, meta = R.bidirectional_split_tensors(
-                images, int(anchor_frame), mask=mask, min_frames=int(min_frames),
+    def execute(cls, clip, vae, audio_vae, window, anchor, mode=R.MODES[0], prompt="", subject="the new character",
+                short_edge=480, mask=None, references=None, context_images=None, audio=None, bboxes=None,
+                anchor_frame=0, hold_outside_mask=False, keyframe_mode=R.KEYFRAME_MODES[0]) -> io.NodeOutput:
+        who = "H3 Remake Replace"
+        _need_comfy(who)
+        window = window if window.ndim == 4 else window[None]
+        nf, se = int(window.shape[0]), int(short_edge)
+        if mode not in R.MODES:
+            raise ValueError(f"{who}: unknown mode {mode!r}.")
+        if mode != R.MODES[0] and mask is None:
+            raise ValueError(f"{who}: mode '{mode}' replaces only what the mask covers - connect 'mask' (the head / "
+                             "item matte, one frame per window frame).")
+        if keyframe_mode not in R.KEYFRAME_MODES:
+            raise ValueError(f"{who}: unknown keyframe_mode {keyframe_mode!r}.")
+
+        if keyframe_mode == "standard":
+            try:
+                R.check_frames(nf)
+            except R.RemakeError as exc:
+                raise _err(who, exc) from exc
+            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
+            res = cls._build_pass(
+                clip, vae, audio_vae, window, anchor_raw, how, mode, prompt, subject, se,
+                mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who,
             )
+            return io.NodeOutput(*([item] for item in res))
+
+        # Bidirectional mode: split at anchor_frame -> backward ([anchor..0]) + forward ([anchor..end]),
+        # both with anchor pinned at frame 0 (H3's dedicated 1-frame VAE token) and tail-padded to 17k+5.
+        if not R.is_placeholder_context(context_images):
+            raise ValueError(f"{who}: bidirectional mode is for standalone / keyframe-anchored clips, not "
+                             "context-prefix continuations.")
+        af = int(anchor_frame)
+        if not 0 <= af < nf:
+            raise ValueError(f"{who}: anchor_frame {af} is outside this {nf}-frame clip [0, {nf}).")
+        anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who)
+        try:
+            back_win, fwd_win, back_m, fwd_m, meta = R.bidirectional_split_tensors(window, af, mask=mask, min_frames=5)
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
-        return io.NodeOutput(b_img, f_img, b_m, f_m, json.dumps(meta))
+        back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, nf)
+
+        outs: list[list] = [[], [], [], [], [], []]
+        for pass_name in meta["passes"]:
+            if pass_name == "backward":
+                p_win, p_mask, p_aud = back_win, (back_m if mask is not None else None), back_aud
+            else:
+                p_win, p_mask, p_aud = fwd_win, (fwd_m if mask is not None else None), fwd_aud
+            extra = {"keyframe_mode": "bidirectional", "pass": pass_name, "bidirectional": meta}
+            res = cls._build_pass(
+                clip, vae, audio_vae, p_win, anchor_raw,
+                f"{how}; bidirectional {pass_name} pass (source anchor {af} pinned at frame 0)",
+                mode, prompt, subject, se, p_mask, references, None, p_aud, None, 0, hold_outside_mask,
+                who, extra_report=extra,
+            )
+            for idx, item in enumerate(res):
+                outs[idx].append(item)
+        return io.NodeOutput(*outs)
 
 
 class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
@@ -628,32 +711,47 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_BidirectionalJoin",
-            display_name="H3 Bidirectional Keyframe Join (Viggle)",
+            display_name="H3 Bidirectional Join (Viggle)",
             category=CATEGORY,
-            description="Un-pad, un-reverse the backward pass, blend the shared keyframe seam, and output the exact "
-                        "original frame count in the exact original chronological order.",
+            is_input_list=True,
+            description="Joins backward and forward passes emitted by H3 Remake Replace / H3 Remake Conditioning "
+                        "when keyframe_mode='bidirectional': un-pads both passes, un-reverses the backward pass, "
+                        "blends the shared anchor frame, and restores the exact original frame count and order. "
+                        "In keyframe_mode='standard', passes frames (and audio) straight through untouched.",
             inputs=[
-                io.Image.Input("backward_out", tooltip="Decoded output of the backward branch ([anchor..0] + pad)."),
-                io.Image.Input("forward_out", tooltip="Decoded output of the forward branch ([anchor..end] + pad)."),
-                io.String.Input("split_meta", force_input=True, tooltip="split_meta JSON from H3 Bidirectional Keyframe Split."),
+                io.Image.Input("images", tooltip="Connect VAEDecode output. Automatically collects both passes in "
+                                                 "bidirectional mode, or passes through unchanged in standard mode."),
+                io.String.Input("report", force_input=True,
+                                tooltip="Connect the `report` output of H3 Remake Replace or H3 Remake Conditioning."),
                 io.Combo.Input("seam_blend", options=["average_keyframe", "use_forward", "use_backward"],
                                default="average_keyframe",
-                               tooltip="How to combine the duplicate anchor_frame produced at frame 0 of both branches."),
+                               tooltip="How to combine the shared anchor frame produced at frame 0 of both passes."),
+                io.Audio.Input("audio", optional=True,
+                               tooltip="Optional VAEDecodeAudio output; un-reverses and joins both passes into one "
+                                       "clean soundtrack so downstream nodes execute once."),
             ],
             outputs=[
-                io.Image.Output(display_name="images", tooltip="Reassembled clip [N, H, W, C] in exact original order."),
+                io.Image.Output(display_name="images",
+                                tooltip="Reassembled clip [N, H, W, C] in the exact original chronological order."),
+                io.Audio.Output(display_name="audio",
+                                tooltip="Reassembled soundtrack in the exact original order (silence if unconnected)."),
             ],
         )
 
     @classmethod
-    def execute(cls, backward_out, forward_out, split_meta, seam_blend="average_keyframe") -> io.NodeOutput:
-        who = "H3 Bidirectional Keyframe Join"
+    def execute(cls, images, report, seam_blend=None, audio=None) -> io.NodeOutput:
+        who = "H3 Bidirectional Join"
+        img_list = list(images) if isinstance(images, (list, tuple)) else [images]
+        rep_val = report[0] if isinstance(report, (list, tuple)) and report else report
+        blend_val = seam_blend[0] if isinstance(seam_blend, (list, tuple)) and seam_blend else (seam_blend or "average_keyframe")
+        aud_list = (list(audio) if isinstance(audio, (list, tuple)) else [audio]) if audio is not None else None
         try:
-            meta = json.loads(str(split_meta))
-            out = R.bidirectional_join_tensors(backward_out, forward_out, meta, seam_blend=str(seam_blend))
+            meta = R.parse_bidirectional_meta(rep_val)
+            out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
+            out_aud = R.bidirectional_join_audio(aud_list, meta)
         except (ValueError, KeyError, R.RemakeError) as exc:
             raise _err(who, exc) from exc
-        return io.NodeOutput(out)
+        return io.NodeOutput(out_img, out_aud)
 
 
 NODE_CLASS_MAPPINGS = {
@@ -662,6 +760,5 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3_RemakeNoise": MiniMaxH3_RemakeNoise,
     "MiniMaxH3_RemakePrefix": MiniMaxH3_RemakePrefix,
     "MiniMaxH3_RemakeReplace": MiniMaxH3_RemakeReplace,
-    "MiniMaxH3_BidirectionalSplit": MiniMaxH3_BidirectionalSplit,
     "MiniMaxH3_BidirectionalJoin": MiniMaxH3_BidirectionalJoin,
 }
