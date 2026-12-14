@@ -605,24 +605,40 @@ def write_mp4(path: Path, frames_u8, *, lossless_rgb: bool, crf: int = 18, fps: 
                  "-color_range", "tv"]
     argv += ["-an", "-movflags", "+faststart", str(tmp)]
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    done = False
     try:
-        for fr in frames_u8:
-            if job is not None and job.cancelled:
+        try:
+            for fr in frames_u8:
+                if job is not None and job.cancelled:
+                    proc.kill()
+                    proc.wait()
+                    tmp.unlink(missing_ok=True)
+                    job.check_cancel()
+                proc.stdin.write(np.ascontiguousarray(fr).tobytes())
+            proc.stdin.close()
+            err = proc.stderr.read().decode("utf-8", "replace")
+            code = proc.wait(timeout=300)
+        except BrokenPipeError:
+            err = proc.stderr.read().decode("utf-8", "replace")
+            code = proc.wait(timeout=60)
+        if code != 0:
+            raise RuntimeError(f"ffmpeg failed writing {path.name}: {err.strip()[-500:]}")
+        os.replace(tmp, path)
+        done = True
+    finally:
+        # L9.111: any failure (frame iterator error, interrupt, TimeoutExpired) used to leave ffmpeg running and the
+        # .tmp file on disk; only cancel and BrokenPipeError cleaned up.
+        if not done:
+            if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-                tmp.unlink(missing_ok=True)
-                job.check_cancel()
-            proc.stdin.write(np.ascontiguousarray(fr).tobytes())
-        proc.stdin.close()
-        err = proc.stderr.read().decode("utf-8", "replace")
-        code = proc.wait(timeout=300)
-    except BrokenPipeError:
-        err = proc.stderr.read().decode("utf-8", "replace")
-        code = proc.wait(timeout=60)
-    if code != 0:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"ffmpeg failed writing {path.name}: {err.strip()[-500:]}")
-    os.replace(tmp, path)
+            for pipe in (proc.stdin, proc.stderr):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except OSError:
+                    pass
+            tmp.unlink(missing_ok=True)
     return argv
 
 

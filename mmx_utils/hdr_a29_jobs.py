@@ -382,6 +382,23 @@ def folder_signature(folder: str, state_name: str | None = None) -> str:
 ROUTES_REGISTERED: list[str] = []
 
 
+def local_request(request) -> bool:
+    """True for a loopback client that is not a cross-site browser request (L9.111 audit P3: any LAN client, or a
+    cross-site form POST, could cancel HDR jobs and read their logs)."""
+    import ipaddress
+    remote = str(getattr(request, "remote", "") or "").lower()
+    if remote != "localhost":
+        try:
+            addr = ipaddress.ip_address(remote.split("%")[0].strip("[]"))
+        except ValueError:
+            return False
+        mapped = getattr(addr, "ipv4_mapped", None)
+        if not (addr.is_loopback or (mapped is not None and mapped.is_loopback)):
+            return False
+    headers = getattr(request, "headers", None) or {}
+    return (headers.get("Sec-Fetch-Site") or "").lower() not in ("cross-site", "same-site")
+
+
 def register_routes() -> bool:
     """Register the job routes once, if the server is up (the Suite's guarded pattern: skip quietly otherwise)."""
     if ROUTES_REGISTERED:
@@ -396,10 +413,18 @@ def register_routes() -> bool:
     if routes is None or getattr(routes, "get", None) is None:
         return False
 
+    def _deny(request):
+        if local_request(request):
+            return None
+        return web.json_response({"error": "HDR job logs and Cancel answer the ComfyUI page on this machine only "
+                                  "(on another machine, open ComfyUI through an SSH tunnel)."}, status=403)
+
     async def list_jobs(request):
         return web.json_response({"jobs": [j.summary() for j in reversed(jobs())]})
 
     async def job_log(request):
+        if (denied := _deny(request)) is not None:
+            return denied
         job = get(request.match_info.get("job_id", ""))
         if job is None:
             return web.json_response({"error": "no such job"}, status=404)
@@ -410,6 +435,8 @@ def register_routes() -> bool:
         return web.json_response({"job": job.summary(), "lines": job.tail(n), "loss": job.loss[-4000:]})
 
     async def cancel_job(request):
+        if (denied := _deny(request)) is not None:
+            return denied
         job = get(request.match_info.get("job_id", ""))
         if job is None:
             return web.json_response({"error": "no such job"}, status=404)

@@ -19,6 +19,7 @@ either Director are then visible to both.
 import asyncio
 import base64
 import io as _io
+import ipaddress
 import json
 import logging
 import math
@@ -107,6 +108,26 @@ def resolve_input_path(rel_name: str):
         if os.path.exists(path) and os.path.isfile(path):
             return path
     return None
+
+
+def path_inside(path: str, root: str) -> bool:
+    """True when ``path`` resolves (realpath: '..' and links followed) to ``root`` or a file under it (L9.111)."""
+    try:
+        real_root = os.path.realpath(root)
+        return os.path.commonpath([os.path.realpath(path), real_root]) == real_root
+    except (TypeError, ValueError, OSError):        # other drive on Windows, empty or non-string path
+        return False
+
+
+def resolve_route_path(rel_name: str):
+    """``resolve_input_path`` for HTTP routes: the found file must stay inside ComfyUI/input (L9.111 audit P1/P2:
+    '../' names reached any file on the host). Returns (path, status): (path, 200), (None, 404) or (None, 403)."""
+    path = resolve_input_path(rel_name)
+    if not path:
+        return None, 404
+    if not path_inside(path, folder_paths.get_input_directory()):
+        return None, 403
+    return path, 200
 
 
 # --------------------------------------------------------------------------------------
@@ -236,6 +257,8 @@ def _route(method: str, path: str):
 @_route("get", "/minimax_director_check_file")
 async def minimax_director_check_file(request):
     """Dedupe uploads: report whether an identically named (and sized) file already exists."""
+    if not local_page_request(request):
+        return _local_only_response()
     filename = request.query.get("filename", "")
     file_size = request.query.get("size", "")
     if not filename:
@@ -245,6 +268,8 @@ async def minimax_director_check_file(request):
     temp_dir = os.path.join(upload_dir, WORKSPACE_SUBDIR)
 
     def _matches(path):
+        if not path_inside(path, upload_dir):        # L9.111: no existence/size oracle outside ComfyUI/input
+            return False
         if not (os.path.exists(path) and os.path.isfile(path)):
             return False
         if not file_size:
@@ -378,9 +403,14 @@ async def probe_video_endpoint(request):
     Without this the editor silently rejected files it would have rendered without
     complaint. The codec is reported back so a failure can at least name itself.
     """
+    if not local_page_request(request):
+        return _local_only_response()
     try:
         data = await request.json()
-        path = resolve_input_path(data.get("file") or "")
+        path, status = resolve_route_path(data.get("file") or "")
+        if status == 403:
+            return web.json_response({"status": "error", "message": "That file is outside ComfyUI's input "
+                                      "folder; only files inside it can be probed."}, status=403)
         if not path:
             return web.json_response({"status": "error",
                                       "message": "File not found on the server."})
@@ -435,11 +465,15 @@ async def probe_video_endpoint(request):
 
 @_route("get", "/minimax_director_get_audio")
 async def minimax_director_get_audio(request):
+    if not local_page_request(request):
+        return _local_only_response()
     filename = request.query.get("filename")
     if not filename:
         return web.json_response({"error": "Missing filename"}, status=400)
 
-    file_path = resolve_input_path(filename.replace("\\", "/"))
+    file_path, status = resolve_route_path(filename.replace("\\", "/"))
+    if status == 403:
+        return web.json_response({"error": "That file is outside ComfyUI's input folder."}, status=403)
     if not file_path:
         return web.json_response({"error": "File not found"}, status=404)
 
@@ -466,10 +500,27 @@ def local_page_request(request) -> bool:
     """True only for a request from this machine that is not a cross-site browser request (H3-NODES audit
     2026-11-14 P2: a plain GET let any LAN client, or an <img> tag on any web page, open windows on the host)."""
     remote = (getattr(request, "remote", "") or "").lower()
-    if remote not in ("127.0.0.1", "::1", "localhost"):
+    if remote not in ("127.0.0.1", "::1", "localhost") and not _loopback_address(remote):
         return False
     site = (request.headers.get("Sec-Fetch-Site") or "").lower()
     return site not in ("cross-site", "same-site")
+
+
+def _loopback_address(remote: str) -> bool:
+    """127.0.0.0/8, ::1 and IPv4-mapped loopback (::ffff:127.0.0.1, how a dual-stack listener reports IPv4)."""
+    try:
+        addr = ipaddress.ip_address(remote.split("%")[0].strip("[]"))
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return bool(addr.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _local_only_response():
+    """403 for the media routes that read files (L9.111): they answer the ComfyUI page on this machine only."""
+    return web.json_response({"status": "error", "error": "This MiniMax Director route answers the ComfyUI page on "
+                              "this machine only. On another machine, open ComfyUI through an SSH tunnel "
+                              "(ssh -L) so the request arrives from 127.0.0.1."}, status=403)
 
 
 @_route("post", "/minimax_director_open_folder")
@@ -493,9 +544,21 @@ async def minimax_director_open_folder(request):
         return web.json_response({"success": False, "error": str(e)}, status=500)
 
 
-def _write_chunk(file, file_path, mode):
+def _write_chunk(file, file_path, mode, truncate_to=None):
+    if truncate_to is not None:                       # a retried chunk: drop its first copy before appending again
+        with open(file_path, "r+b") as f:
+            f.truncate(truncate_to)
     with open(file_path, mode) as f:
         f.write(file.file.read())
+
+
+# L9.111: real upload path -> (next chunk index expected, file size before the last chunk written). Lets the route
+# refuse an out-of-order chunk and rewrite a retried last chunk in place instead of appending it twice.
+_CHUNK_STATE: dict[str, tuple[int, int]] = {}
+
+
+def _bad_upload(message: str, status: int = 400, **extra):
+    return web.json_response({"error": message, **extra}, status=status)
 
 
 @_route("post", "/minimax_director_upload_chunk")
@@ -503,21 +566,47 @@ async def minimax_director_upload_chunk(request):
     """Chunked upload — sidesteps the 413 Payload Too Large limit on big videos."""
     post = await request.post()
     file = post.get("file")
-    filename = os.path.basename(post.get("filename"))
-    chunk_index = int(post.get("chunk_index"))
-    total_chunks = int(post.get("total_chunks"))
+    filename = os.path.basename(str(post.get("filename") or ""))
+    try:
+        chunk_index = int(post.get("chunk_index"))
+        total_chunks = int(post.get("total_chunks"))
+    except (TypeError, ValueError):
+        return _bad_upload("chunk_index and total_chunks must be whole numbers.")
+    if not filename or filename in (".", ".."):
+        return _bad_upload("Missing filename.")
+    if file is None or not hasattr(file, "file"):
+        return _bad_upload("Missing file data for this chunk.")
+    if total_chunks < 1 or not 0 <= chunk_index < total_chunks:
+        return _bad_upload(f"chunk_index {chunk_index} is outside 0..{total_chunks - 1}.")
 
     upload_dir = os.path.join(folder_paths.get_input_directory(), WORKSPACE_SUBDIR)
     os.makedirs(upload_dir, exist_ok=True)
     file_path = os.path.join(upload_dir, filename)
 
-    if not os.path.realpath(file_path).startswith(os.path.realpath(upload_dir)):
+    if not path_inside(file_path, upload_dir):
         return web.json_response({"error": "Invalid filename"}, status=400)
 
+    key = os.path.realpath(file_path)
+    expected, size_before_last = _CHUNK_STATE.get(key, (0, 0))
+    truncate_to = None
+    if chunk_index == 0:
+        mode = "wb"
+    elif chunk_index == expected:
+        mode = "ab"
+    elif key in _CHUNK_STATE and chunk_index == expected - 1 and os.path.isfile(file_path):
+        mode, truncate_to = "ab", size_before_last        # the client retried the chunk it just sent
+    else:
+        return _bad_upload(f"Chunk {chunk_index} of '{filename}' arrived out of order; chunk {expected} is next. "
+                           "Restart the upload from chunk 0.", status=409, expected_chunk=expected)
+    size_before = truncate_to if truncate_to is not None else (
+        os.path.getsize(file_path) if mode == "ab" and os.path.isfile(file_path) else 0)
+
     loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, _write_chunk, file, file_path, "ab" if chunk_index > 0 else "wb")
+    await loop.run_in_executor(None, _write_chunk, file, file_path, mode, truncate_to)
+    _CHUNK_STATE[key] = (chunk_index + 1, size_before)
 
     if chunk_index == total_chunks - 1:
+        _CHUNK_STATE.pop(key, None)
         audio_file, peaks = None, None
         try:
             audio_file, peaks = await loop.run_in_executor(None, extract_audio_from_video, file_path)

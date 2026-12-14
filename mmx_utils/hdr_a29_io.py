@@ -27,8 +27,10 @@ import torch
 
 try:
     from . import hdr_math as HM
+    from .interrupt_check import check as _check_interrupt
 except ImportError:                                              # imported as top-level mmx_utils.hdr_a29_io
     from mmx_utils import hdr_math as HM
+    from mmx_utils.interrupt_check import check as _check_interrupt
 
 HALF_MAX = 65504.0
 _BACKENDS: list | None = None
@@ -303,6 +305,15 @@ def yuv420p10(pq_rgb: np.ndarray) -> bytes:
     return y.astype("<u2").tobytes() + sub(cb).tobytes() + sub(cr).tobytes()
 
 
+def _stat_sig(path: str):
+    """(size, mtime_ns) of a file, None when absent: tells whether a write touched an existing file."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
 def write_hdr10(path, lin: torch.Tensor, fps: float = 24.0, crf: int = 12, paper_white: float = HM.PAPER_WHITE_NITS,
                 master_nits: int = 1000) -> dict:
     """Linear Rec.709 frames -> HDR10 HEVC .mp4 (PQ, Rec.2020, 10-bit 4:2:0, mastering display + MaxCLL SEI)."""
@@ -326,21 +337,43 @@ def write_hdr10(path, lin: torch.Tensor, fps: float = 24.0, crf: int = 12, paper
            "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
            "-x265-params", x265, path]
+    before = _stat_sig(path)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     err = b""
+    finished = False
     try:
         for i in range(t):
+            _check_interrupt()                                    # L9.111: Stop in ComfyUI cancels a long HDR10 write
             proc.stdin.write(yuv420p10(pq[i].cpu().numpy()))
         proc.stdin.close()
         err = proc.stderr.read()
-        proc.wait(timeout=600)
+        try:
+            proc.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("ffmpeg did not finish the HDR10 file within 600 s after the last frame; the "
+                               "partial file was removed. Check the disk and the ffmpeg build (libx265).") from None
+        finished = True
     except (BrokenPipeError, OSError):
         err = proc.stderr.read() if proc.stderr else b""
         proc.kill()
         proc.wait()
+        finished = True                                           # ffmpeg ended early: its message is reported below
     finally:
         if proc.poll() is None:
             proc.kill()
+            proc.wait()
+        if not finished:                                          # interrupt / timeout: no half-written file stays
+            for pipe in (proc.stdin, proc.stderr):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except OSError:
+                    pass
+            try:
+                if _stat_sig(path) != before:                     # only what this write touched; an untouched
+                    os.remove(path)                               # older file of the same name stays
+            except OSError:
+                pass
     if proc.returncode != 0 or not os.path.isfile(path):
         raise RuntimeError(f"ffmpeg failed to write the HDR10 file (exit {proc.returncode}): "
                            f"{err.decode('utf-8', 'replace')[-1500:]}")

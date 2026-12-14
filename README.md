@@ -446,6 +446,16 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-14: file routes stay inside the input folder (L9.111 audit)
+- Director routes `/minimax_director_get_audio`, `/minimax_director/probe_video` and `/minimax_director_check_file`
+  answer the ComfyUI page on this machine only (other machines: open ComfyUI through an SSH tunnel). A file name that
+  resolves outside ComfyUI's `input` folder gets 403. Files inside `input` give the same answers as before.
+- `/minimax_director_upload_chunk`: a missing or wrong field gives 400 instead of a server error. A chunk out of
+  order gives 409 and the expected chunk number; a retried chunk replaces its first copy instead of being added twice.
+- HDR job log and Cancel (`/mmx/hdr/jobs/{id}/log`, `/cancel`) answer the ComfyUI page on this machine only.
+- HDR dataset mp4 writer: any error stops ffmpeg and removes the `.tmp` file. HDR10 writer: Stop in ComfyUI ends
+  the write and removes the partial file; an ffmpeg that hangs after the last frame gives a clear error after 600 s.
+
 ### Fixed 2026-12-14: saved workflows after the Remake / Swap Control update
 - H3 Swap Control: new `render_style` (Drawing section) defaults to `swap_lines`, so saved workflows draw the same
   pixels as before; choose `openpose_dots` for dot face landmarks.
