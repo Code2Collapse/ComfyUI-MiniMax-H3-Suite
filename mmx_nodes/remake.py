@@ -469,7 +469,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                 tooltip="Empty: a six-section prompt written for the mode. Otherwise used verbatim."),
                 io.String.Input("subject", default="the new character",
                                 tooltip="Who / what the anchor shows, for the default prompt."),
-                io.Int.Input("short_edge", default=736, min=480, max=2048, step=32,
+                io.Int.Input("short_edge", default=480, min=480, max=2048, step=32,
                              tooltip="Trained at 480 / 736; supports up to 2048 (full H3 native ceiling) for 1:1 / high-res plate crops without downscale blur. Long side follows window aspect."),
                 io.Mask.Input("mask", optional=True, tooltip="What is replaced, one mask per window frame (face / head, "
                                                              "item / prop; optional for character)."),

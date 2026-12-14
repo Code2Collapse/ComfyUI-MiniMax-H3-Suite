@@ -212,12 +212,11 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "normal speech, raise it for shouting.",
                             extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
                 io.Combo.Input(
-                    "render_style", options=list(RENDER_STYLES), default="openpose_dots",
+                    "render_style", options=list(RENDER_STYLES), default="swap_lines",
                     optional=True,
-                    tooltip="openpose_dots (recommended): discrete OpenPose white dots for face "
+                    tooltip="swap_lines (default, unchanged output for saved workflows): coloured face polylines. openpose_dots: discrete OpenPose white dots for face "
                             "landmarks — prevents Fun ControlNet-Union 2.0 from reading a connected "
-                            "jaw polyline as a Canny/HED edge and painting a white wire on the jaw. "
-                            "swap_lines: legacy coloured face polylines.",
+                            "jaw polyline as a Canny/HED edge and painting a white wire on the jaw.",
                             extra_dict={"c2c_section": "Drawing"}),
             ],
             outputs=[
@@ -250,7 +249,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
     def execute(cls, pose_keypoint, swap_scope, width, height, confidence_gate,
                 line_width, face_line_width, drive_jaw=True, drive_mouth=True,
                 mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN,
-                render_style="openpose_dots"):
+                render_style="swap_lines"):
         if swap_scope not in SWAP_SCOPES:
             raise ValueError(
                 f"Unknown swap scope {swap_scope!r}. Choose one of: "
@@ -289,7 +288,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             face_line_width=int(face_line_width) or None,
             drive_jaw=bool(drive_jaw),
             drive_mouth=bool(drive_mouth),
-            render_style=str(render_style or "openpose_dots"),
+            render_style=str(render_style or "swap_lines"),
             interrupt_cb=interrupt_cb,
         )
 

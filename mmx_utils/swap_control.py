@@ -124,12 +124,8 @@ def scope_edges(scope: str, *, drive_jaw: bool = True, drive_mouth: bool = True
 
 def _line(img: np.ndarray, x0: int, y0: int, x1: int, y1: int,
           colour: tuple[float, float, float], width: int) -> None:
-    """Fast cv2 line with pure-NumPy Bresenham fallback (zero required deps)."""
-    if _cv2 is not None:
-        _cv2.line(img, (int(x0), int(y0)), (int(x1), int(y1)),
-                  (float(colour[0]), float(colour[1]), float(colour[2])),
-                  max(1, int(width)), lineType=_cv2.LINE_AA)
-        return
+    """Bresenham with a square nib. Kept pure NumPy on purpose: the swap_lines
+    pixels must stay identical for saved workflows (cv2 anti-aliasing changed them)."""
     h, w = img.shape[:2]
     dx, dy = abs(x1 - x0), -abs(y1 - y0)
     sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
