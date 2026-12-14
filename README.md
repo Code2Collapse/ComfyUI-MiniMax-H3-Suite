@@ -1581,3 +1581,9 @@ are converted automatically when they load, with the same values and the same ou
 ## Shared C2C interface files synced (2026-12-12)
 
 - Nodes 2.0: C2C panels fill their row, a new node keeps the height it is shown with, and the ? help button sits in the node header instead of over the first control (shared files match ComfyUI-CustomNodePacks, L9.516). Saved workflows are unchanged.
+
+## Fix 2026-12-14: Cancel stops long per-frame loops (L9.525)
+
+The ComfyUI Cancel/Stop button now interrupts the per-frame loops in `mmx_nodes/stitch_back.py`, `mmx_utils/colour_lock.py`, `mmx_utils/drift_qc.py`, `mmx_utils/interrupt_check.py`, `mmx_utils/plate_restore.py`, `mmx_utils/seam_correction.py`, `mmx_utils/seam_lock.py`, `mmx_utils/vitpose_plate.py`
+(each loop now runs ComfyUI's interrupt check once per frame).
+Outputs are unchanged: measured bit-identical against the previous code.
