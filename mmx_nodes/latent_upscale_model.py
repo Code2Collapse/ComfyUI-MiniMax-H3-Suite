@@ -28,12 +28,51 @@ CATEGORY = "MiniMax H3/Sampling"
 _CACHE: dict = {}
 
 
+TEMPORAL_FOLDER = "h3_temporal_models"     # L9.533: where the H3 temporal upscaler checkpoints are documented to live
+
+
+def _ensure_temporal_folder():
+    """Register models/h3_temporal_models once, unless another pack already did (then its paths are kept)."""
+    import folder_paths
+    if TEMPORAL_FOLDER not in folder_paths.folder_names_and_paths:
+        folder_paths.folder_names_and_paths[TEMPORAL_FOLDER] = (
+            [os.path.join(folder_paths.models_dir, TEMPORAL_FOLDER)], set(folder_paths.supported_pt_extensions))
+
+
+def _temporal_names() -> list[str]:
+    """safetensors in models/h3_temporal_models not already listed from latent_upscale_models."""
+    try:
+        import folder_paths
+        _ensure_temporal_folder()
+        base = set(folder_paths.get_filename_list(U.FOLDER))
+        return [n for n in sorted(folder_paths.get_filename_list(TEMPORAL_FOLDER))
+                if U.model_ext(n) in U.SUPPORTED_EXT and n not in base]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _model_names() -> list[str]:
     try:
         import folder_paths
-        return U.list_models(folder_paths.get_filename_list(U.FOLDER))
+        names = U.list_models(folder_paths.get_filename_list(U.FOLDER))
     except Exception:  # noqa: BLE001
-        return [U.NO_MODEL]
+        names = [U.NO_MODEL]
+    extra = _temporal_names()                 # appended after the existing list: the default choice is unchanged
+    if extra:
+        names = [n for n in names if n != U.NO_MODEL] + extra
+    return names
+
+
+def _resolve(model_name):
+    import folder_paths
+    path = folder_paths.get_full_path(U.FOLDER, model_name)
+    if path is None:
+        try:
+            _ensure_temporal_folder()
+            path = folder_paths.get_full_path(TEMPORAL_FOLDER, model_name)
+        except Exception:  # noqa: BLE001
+            path = None
+    return path
 
 
 def _nested(parts):
@@ -90,14 +129,16 @@ def load(model_name: str, precision: str, device):
         raise U.UpscalerError(f"No H3 latent upscaler found. Put minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors "
                               f"(or _bf16) from {U.WEIGHTS_URL} into models/latent_upscale_models and restart ComfyUI, "
                               "or pick an interpolation method.")
-    path = folder_paths.get_full_path(U.FOLDER, model_name)
+    path = _resolve(model_name)
     if path is None or not os.path.isfile(path):
-        raise U.UpscalerError(f"Model file not found: {model_name} (models/latent_upscale_models).")
+        raise U.UpscalerError(f"Model file not found: {model_name} (models/latent_upscale_models or "
+                              f"models/{TEMPORAL_FOLDER}).")
     key = (path, os.path.getmtime(path), precision)
     model = _CACHE.get(key)
     if model is None:
         _CACHE.clear()
-        model = U.build_model(U.load_state_dict(path), os.path.basename(path)).to(U.DTYPES[precision])
+        model = U.build_model(U.load_state_dict(path), os.path.basename(path),
+                              U.load_metadata(path)).to(U.DTYPES[precision])
         _CACHE[key] = model
         LOG.info("[H3 Latent Upscale] loaded %s (%s)", os.path.basename(path), precision)
     return model.to(device)
@@ -153,6 +194,11 @@ def upscale(latent, method="model", model_name=U.NO_MODEL, width=1280, height=70
                      + ("whole clip in one pass" if len(ranges) == 1 else
                         f"{len(ranges)} temporal chunks, cross-faded (approximate: the network's GroupNorm and 3x3x3 "
                         "convolutions see the whole clip)"))
+        if getattr(model, "has_temporal", False):
+            lines.append(f"checkpoint type: {model.kind} (native_4x {int(model.native_4x)}, max_t_embed "
+                         f"{model.max_t_embed:g}); used here as a spatial upscaler at the same step count, so the "
+                         "phase embeddings and the de-ghost bridge are loaded but not applied (they act only when "
+                         "the frame count changes). Weights licence CC BY-NC 4.0 (non-commercial).")
     else:
         up = U.interpolate_video(video, h_out, w_out, method)
         lines.append(f"{method} interpolation, no model")

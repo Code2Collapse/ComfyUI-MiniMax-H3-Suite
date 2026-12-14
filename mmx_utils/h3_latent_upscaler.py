@@ -6,6 +6,11 @@
 # read, CVE-2025-32434), the 24-channel check. Changed here: normalisation constants from the weights repo's
 # config.json, no folder registration (core 0.39 registers latent_upscale_models), optional temporal chunks with a
 # cross-fade, interpolation and the target-size maths in one place, plain-English errors.
+# L9.533: also loads the MiniMax H3 temporal upscaler checkpoints (George0667 base, BobMcoy 4x de-smear V1 / V2,
+# huggingface.co/BobMcoy/MinimaxH3_Temporal_Upscaler4x, CC BY-NC 4.0, weights never bundled). The extra modules
+# (t_embed, in/out_phase_mlp, DeGhostTemporalBridge) are written here from the checkpoint's tensor shapes, its
+# safetensors metadata and the model card; layout checked against github.com/HyRo34/Minimax-H3-Temporal-Latent-Upscaler
+# temporal_checkpoint.py (read only, no code copied: that repo states no licence for its code).
 """H3 3D latent upscaler: resize the video half of an H3 AV latent with a trained 3D network (or interpolation)."""
 
 from __future__ import annotations
@@ -113,10 +118,42 @@ class TemporalConv(nn.Module):
         return x + self.pwconv(self.dwconv(F.silu(self.norm(x))))
 
 
+def _mlp(n_in, n_mid, n_out):
+    return nn.Sequential(nn.Linear(n_in, n_mid), nn.SiLU(), nn.Linear(n_mid, n_out))
+
+
+class DeGhostTemporalBridge(nn.Module):
+    """V2 de-ghosting residual after the temporal resample: GroupNorm -> SiLU -> 1x1 in -> two depthwise (5,3,3)
+    convs (time dilation 1 and 2) -> 1x1 fuse -> AdaGN scale / shift from the output embedding -> SiLU -> 1x1 out,
+    added to the input."""
+
+    def __init__(self, channels=512, mid=128, emb_dim=64):
+        super().__init__()
+        self.norm = nn.GroupNorm(32, channels, eps=1e-6)
+        self.in_proj = nn.Conv3d(channels, mid, 1)
+        self.dw_d1 = nn.Conv3d(mid, mid, (5, 3, 3), padding=(2, 1, 1), groups=mid)
+        self.dw_d2 = nn.Conv3d(mid, mid, (5, 3, 3), padding=(4, 1, 1), dilation=(2, 1, 1), groups=mid)
+        self.fuse = nn.Conv3d(2 * mid, mid, 1)
+        self.emb_proj = nn.Linear(emb_dim, 2 * mid)
+        self.out_proj = nn.Conv3d(mid, channels, 1)
+
+    def forward(self, x, emb):
+        h = self.in_proj(F.silu(self.norm(x)))
+        f = self.fuse(torch.cat((self.dw_d1(h), self.dw_d2(h)), dim=1))
+        e = self.emb_proj(F.silu(emb)).to(f.dtype)          # [1, 2*mid] or one row per output step [T, 2*mid]
+        e = e.view(1, -1, 1, 1, 1) if e.shape[0] == 1 else e.t().reshape(1, -1, e.shape[0], 1, 1)
+        scale, shift = e.chunk(2, dim=1)
+        return x + self.out_proj(F.silu(f * (1.0 + scale) + shift))
+
+
 class LatentResizer3D(nn.Module):
     def __init__(self, in_channels=24, in_blocks=12, out_blocks=12, channels=512, dropout=0.1, attn=False,
-                 temporal_every=2, temporal_kernel=5):
+                 temporal_every=2, temporal_kernel=5, has_temporal=False, has_phase=False, has_deghost=False,
+                 native_4x=False, max_t_embed=2.0):
         super().__init__()
+        # L9.533: temporal-checkpoint extras; all off = the LBH spatial network exactly as before (same modules)
+        self.has_temporal, self.has_phase, self.has_deghost = bool(has_temporal), bool(has_phase), bool(has_deghost)
+        self.native_4x, self.max_t_embed = bool(native_4x), float(max_t_embed)
         self.conv_in = nn.Conv3d(in_channels, channels, 3, padding=1)
         embed_dim = 64
         self.embed = nn.Sequential(nn.Linear(1, embed_dim), nn.SiLU(), nn.Linear(embed_dim, embed_dim))
@@ -135,6 +172,21 @@ class LatentResizer3D(nn.Module):
         self.out_blocks = stage(out_blocks)
         self.norm_out = _norm(channels)
         self.conv_out = nn.Conv3d(channels, in_channels, 3, padding=1)
+        if self.has_temporal:
+            self.t_embed = _mlp(1, embed_dim, embed_dim)
+        if self.has_phase:
+            self.in_phase_mlp = _mlp(8, embed_dim, embed_dim)
+            self.out_phase_mlp = _mlp(21, 128, embed_dim)
+        if self.has_deghost:
+            self.deghost_bridge = DeGhostTemporalBridge(channels, 128, embed_dim)
+
+    @property
+    def kind(self) -> str:
+        if self.has_deghost:
+            return "temporal V2 (DeGhostTemporalBridge)"
+        if self.has_phase:
+            return "temporal V1 (phase embeddings)"
+        return "temporal base" if self.has_temporal else "spatial"
 
     def forward(self, x, scale=None, target_size=None):
         if target_size is not None:
@@ -147,6 +199,12 @@ class LatentResizer3D(nn.Module):
             return x
         emb = self.embed(torch.tensor([scale - 1 if scale is not None else 0.0], dtype=x.dtype,
                                       device=x.device).unsqueeze(0))
+        if self.has_temporal:    # time ratio = output / input steps (1 here: this network only resizes h x w)
+            ratio = float(size[0]) / float(x.shape[2])
+            emb = emb + self.t_embed(torch.tensor([[min(ratio - 1.0, self.max_t_embed)]], dtype=x.dtype,
+                                                  device=x.device))
+        # the phase MLPs and the de-ghost bridge act only around a temporal resample (frame-count change), which
+        # this resizer does not do: with the same step count the checkpoint's own code skips them too
         x = self.conv_in(x)
         for b in self.in_blocks:
             x = b(x, emb.expand(x.shape[0], -1)) if isinstance(b, ResBlockEmb3D) else b(x)
@@ -179,7 +237,20 @@ def load_state_dict(path: str) -> dict:
     return {k: v.to(torch.float16) if v.dtype == getattr(torch, "float8_e4m3fn", None) else v for k, v in sd.items()}
 
 
-def detect_arch(sd: dict) -> dict:
+def load_metadata(path: str) -> dict:
+    """safetensors __metadata__ (strings), {} when there is none."""
+    if model_ext(path) not in SUPPORTED_EXT:
+        return {}
+    from safetensors import safe_open
+    with safe_open(path, framework="pt", device="cpu") as f:
+        return dict(f.metadata() or {})
+
+
+def _truthy(v) -> bool:
+    return str(v).strip().lower() in ("1", "true", "yes")
+
+
+def detect_arch(sd: dict, meta: dict | None = None) -> dict:
     cfg = {"in_channels": 24, "in_blocks": 12, "out_blocks": 12, "channels": 512, "dropout": 0.1, "attn": False,
            "temporal_every": 2, "temporal_kernel": 5}
     if "conv_in.weight" in sd:
@@ -202,11 +273,25 @@ def detect_arch(sd: dict) -> dict:
         cfg["out_blocks"] = len(out_ids)
     cfg["temporal_every"] = 2 if temporal else 0
     cfg["attn"] = any(k.split(".")[2:3] == ["q"] for k in sd if k.startswith(("in_blocks.", "out_blocks.")))
+    # L9.533: temporal checkpoints, only when their keys are there (an LBH spatial file gets none of these)
+    if "t_embed.0.weight" in sd:
+        cfg["has_temporal"] = True
+    if "in_phase_mlp.0.weight" in sd and "out_phase_mlp.0.weight" in sd:
+        cfg["has_phase"] = True
+    if "deghost_bridge.out_proj.weight" in sd:
+        cfg["has_deghost"] = True
+    if cfg.get("has_temporal"):
+        meta = meta or {}
+        cfg["native_4x"] = _truthy(meta.get("native_4x", ""))
+        try:
+            cfg["max_t_embed"] = float(meta.get("max_t_embed", "3.0" if cfg["native_4x"] else "2.0"))
+        except ValueError:
+            cfg["max_t_embed"] = 3.0 if cfg["native_4x"] else 2.0
     return cfg
 
 
-def build_model(sd: dict, name: str = "checkpoint") -> LatentResizer3D:
-    cfg = detect_arch(sd)
+def build_model(sd: dict, name: str = "checkpoint", meta: dict | None = None) -> LatentResizer3D:
+    cfg = detect_arch(sd, meta)
     if cfg["in_channels"] != 24:
         raise UpscalerError(f"'{name}' is not an H3 latent upscaler: it takes {cfg['in_channels']} channels, the H3 "
                             "video latent has 24.")
