@@ -427,10 +427,10 @@ class MiniMaxH3EnhancePrompt(io.ComfyNode):
                                         "will ignore your images without saying so. Empty falls "
                                         "back to the provider default.", extra_dict={'c2c_section': 'Server'}),
                 io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF,
-                             control_after_generate=True, optional=True,
+                             control_after_generate=io.ControlAfterGenerate.fixed, optional=True,
                              tooltip="Sent to the model, so the same seed and inputs give the "
                                      "same answer (servers that ignore seeds just ignore it). "
-                                     "ComfyUI caches node outputs: change it to get a fresh answer.", extra_dict={'c2c_section': 'LLM'}),
+                                     "Fixed reuses the last answer. Set to randomize for a new one each Queue.", extra_dict={'c2c_section': 'LLM'}),
                 io.Int.Input("max_image_size", default=768, min=128, max=2048, step=64,
                              optional=True,
                              tooltip="Long edge the images are downscaled to before they are "

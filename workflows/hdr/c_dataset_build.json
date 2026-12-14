@@ -204,9 +204,9 @@
    "title": "C · HDR dataset build",
    "bounding": [
     600,
-    0,
+    -14,
     1480,
-    720
+    942
    ],
    "color": "#3f3f46",
    "font_size": 24,

@@ -152,8 +152,8 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                                             "'12, 190'. Each reference is then pinned as a keyframe at "
                                                             "that frame for the first part of the denoise."),
                 io.Int.Input("frames", default=124, min=90, max=345, step=17, tooltip="Output length at 24 fps, 17n+5."),
-                io.Int.Input("short_edge", default=480, min=480, max=736, step=32,
-                             tooltip="480 (832x480 for 16:9) or 736 (1280x736)."),
+                io.Int.Input("short_edge", default=480, min=480, max=2048, step=32,
+                             tooltip="480 (832x480), 736 (1280x736), or up to 2048 for full H3 native / 1:1 plates."),
                 io.Audio.Input("audio", optional=True, tooltip="The soundtrack kept in the output, usually the source's "
                                                                "own. Silence when not connected."),
                 io.Image.Input("ref_2", optional=True,
@@ -335,8 +335,19 @@ class MiniMaxH3_RemakePrefix(io.ComfyNode):
         k = int(prefix_frames)
         at = len(prefix) - k if int(prefix_at) < 0 else int(prefix_at)
         px = prefix[at:at + k, ..., :3]
+        if not getattr(latent["samples"], "is_nested", False):
+            raise ValueError(f"{who}: the latent must be an H3 video + audio latent. Connect the latent of H3 Remake "
+                             "Conditioning or H3 Remake Replace.")
         video, audio = latent["samples"].unbind()
-        vmask, amask = latent["noise_mask"].unbind()
+        mask = latent.get("noise_mask")
+        if mask is None:                                         # no mask = everything is generated
+            vmask = torch.ones_like(video)
+            amask = torch.ones_like(audio)
+        elif getattr(mask, "is_nested", False):
+            vmask, amask = mask.unbind()
+        else:
+            raise ValueError(f"{who}: the latent's noise mask covers one stream only. Connect the latent of H3 Remake "
+                             "Conditioning or H3 Remake Replace.")
         if k % 17 or R.prefix_rows(k) >= video.shape[2]:
             raise ValueError(f"{who}: prefix_frames must be 17m and shorter than the render, got {k}.")
         want = (k, video.shape[3] * 16, video.shape[4] * 16)
@@ -354,7 +365,7 @@ def _to_canvas(images: torch.Tensor, cw: int, ch: int) -> torch.Tensor:
     images = images[..., :3]
     if (int(images.shape[1]), int(images.shape[2])) == (ch, cw):
         return images
-    return _resize(images, cw, ch, "bicubic", "disabled")
+    return _resize(images, cw, ch, "lanczos", "disabled")
 
 
 def _mask_to_canvas(mask: torch.Tensor, nf: int, cw: int, ch: int, who: str) -> torch.Tensor:
@@ -400,7 +411,7 @@ def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int
         if len(boxes) < k:
             raise ValueError(f"{who}: {k} context frames but only {len(boxes)} boxes.")
         cut = [R.crop_box(ctx[t:t + 1], boxes[t]) for t in range(k)]
-        return torch.cat([_resize(c, ww, wh, "bicubic", "disabled") for c in cut]), \
+        return torch.cat([_resize(c, ww, wh, "lanczos", "disabled") for c in cut]), \
             "context cut with this window's boxes"
     if abs(cw_ / ch_ - ww / wh) <= 0.01 * (ww / wh):
         return ctx, "context stretched to the window's framing"
@@ -458,8 +469,8 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                 tooltip="Empty: a six-section prompt written for the mode. Otherwise used verbatim."),
                 io.String.Input("subject", default="the new character",
                                 tooltip="Who / what the anchor shows, for the default prompt."),
-                io.Int.Input("short_edge", default=480, min=480, max=736, step=32,
-                             tooltip="Remake's trained sizes: 480 or 736. The long side follows the window's aspect."),
+                io.Int.Input("short_edge", default=736, min=480, max=2048, step=32,
+                             tooltip="Trained at 480 / 736; supports up to 2048 (full H3 native ceiling) for 1:1 / high-res plate crops without downscale blur. Long side follows window aspect."),
                 io.Mask.Input("mask", optional=True, tooltip="What is replaced, one mask per window frame (face / head, "
                                                              "item / prop; optional for character)."),
                 io.Image.Input("references", optional=True,

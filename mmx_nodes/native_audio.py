@@ -12,6 +12,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.h3_geometry import pad_waveform_to_audio_hop  # noqa: E402
 from mmx_utils.native_audio import (  # noqa: E402
     assert_h3_av_latent,
     build_audio_lock_report,
@@ -19,6 +20,7 @@ from mmx_utils.native_audio import (  # noqa: E402
     describe_region_mask,
     existing_video_mask,
     fit_encoded_audio_to_target,
+    stereo_waveform,
     fit_waveform_to_vae_rate,
     pack_locked_av_latent,
     patch_model_audio_lock,
@@ -51,8 +53,9 @@ class MiniMaxH3_NativeAudioLock(io.ComfyNode):
                 "the mouth drifts; a sample-rate mismatch that is silently resampled changes pitch."
             ),
             inputs=[
-                io.Model.Input("model", tooltip="The H3 model to sample with. It is cloned and given the "
-                                                "lock-audio-clean flag (minimax_h3_lock_audio_clean)."),
+                io.Model.Input("model", tooltip="The H3 model to sample with. It is cloned and tagged "
+                                                "(minimax_h3_lock_audio_clean). ComfyUI does not read that tag: the "
+                                                "lock is the noise mask on the av_latent output."),
                 io.Latent.Input(
                     "av_latent",
                     tooltip="Joint MiniMax H3 AV latent (NestedTensor video+audio).",
@@ -68,10 +71,11 @@ class MiniMaxH3_NativeAudioLock(io.ComfyNode):
                 ),
             ],
             outputs=[
-                io.Model.Output("model", tooltip="The model clone with the audio-lock flag set: H3 keeps the audio "
-                                                 "stream at its clean timestep. Sample with this model."),
+                io.Model.Output("model", tooltip="The model, cloned and tagged; it samples exactly like the input "
+                                                 "model. The audio lock is in av_latent's noise mask."),
                 io.Latent.Output("av_latent", tooltip="The AV latent with the encoded audio in the audio stream and a "
-                                                      "noise mask: audio 0 (kept), video as before (all 1, or the "
+                                                      "noise mask: audio 0 where there is sound (kept) and 1 after it "
+                                                      "(generated), video as before (all 1, or the "
                                                       "region mask already on the latent)."),
                 io.Audio.Output("exact_audio", tooltip="A copy of the input audio, unchanged (original rate and "
                                                        "channels): mux it with the decoded video."),
@@ -86,15 +90,19 @@ class MiniMaxH3_NativeAudioLock(io.ComfyNode):
         video_latent, target_audio_template = assert_h3_av_latent(av_latent)
         waveform, input_sr = prepare_mono_batch_waveform(audio)
         vae_rate = int(getattr(audio_vae, "audio_sample_rate", 32000))
-        waveform, vae_rate, resampled = fit_waveform_to_vae_rate(waveform, input_sr, vae_rate)
+        waveform, vae_rate, resampled = fit_waveform_to_vae_rate(stereo_waveform(waveform), input_sr, vae_rate)
+        sound_s = float(waveform.shape[-1]) / float(vae_rate)
+        # whole 1/40 s ticks, as Masked Replace / Multishot: core's encode centre-crops an off-grid length (Z5)
+        waveform, _ = pad_waveform_to_audio_hop(waveform, vae_rate)
 
         exact_audio_latent = audio_vae.encode(waveform.movedim(1, -1))
         target_t = int(target_audio_template.shape[-1])
+        got_t = int(exact_audio_latent.shape[-1])
         exact_audio_latent, fit_note = fit_encoded_audio_to_target(exact_audio_latent, target_t)
 
         kept = existing_video_mask(av_latent, video_latent)
         video_mask, audio_mask = build_video_only_denoise_masks(
-            video_latent, exact_audio_latent, kept)
+            video_latent, exact_audio_latent, kept, locked_ticks=got_t)
         locked = pack_locked_av_latent(
             av_latent,
             video_latent,
@@ -110,9 +118,10 @@ class MiniMaxH3_NativeAudioLock(io.ComfyNode):
             input_sample_rate=input_sr,
             vae_sample_rate=vae_rate,
             resampled=resampled,
-            audio_duration_s=float(waveform.shape[-1]) / float(vae_rate),
+            audio_duration_s=sound_s,
             clip_duration_s=clip_frames / 24.0,
             fit_note=fit_note,
+            tail_generated=got_t < target_t,
         )
         exact_out = {
             "waveform": audio["waveform"].clone(),

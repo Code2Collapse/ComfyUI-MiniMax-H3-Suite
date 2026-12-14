@@ -1,4 +1,4 @@
-"""Transcribe a soundtrack, with word timings, for lipsync and shot markers.
+"""Transcribe a soundtrack, with segment timings, for lipsync and shot markers.
 
 PORTED FROM: comfyui-deno-custom-nodes (GPL-3.0). This pack is GPL-3.0, so the
 licences agree; see CREDITS.md.
@@ -6,7 +6,8 @@ licences agree; see CREDITS.md.
 H3 generates audio and video jointly, and this pack's lipsync work drives
 mouths from a control video. Neither of those knows WHEN a word happens.
 Whisper's segment timings do - which is what turns a soundtrack into shot
-markers, and into a timing reference for a mouth that has to hit a syllable.
+markers. Only SEGMENT times ([start-end] lines) are written: word times are not
+asked for (word_timestamps=False), so this is not a per-syllable reference.
 
 Whisper itself is optional and imported lazily: it is not a ComfyUI
 dependency, so its absence has to be a readable message at run time, never an

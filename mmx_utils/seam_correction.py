@@ -634,7 +634,7 @@ def _detect_shot_cuts(images, threshold, device, min_gap=_CUT_MIN_GAP):
             raise IOError("failed to create the temporary video file\n无法创建临时视频文件")
 
         for img in images.cpu().numpy():
-            bgr = (img[..., :3] * 255).astype(np.uint8)[..., ::-1]
+            bgr = (np.clip(np.nan_to_num(img[..., :3]), 0.0, 1.0) * 255).astype(np.uint8)[..., ::-1]
             writer.write(bgr)
         writer.release()  
 

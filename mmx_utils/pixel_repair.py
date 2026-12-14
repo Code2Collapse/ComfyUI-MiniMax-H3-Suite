@@ -338,6 +338,9 @@ def repair_frames(
     if restrict is not None:
         if restrict.shape[0] == 1:
             restrict = restrict.expand(n, -1, -1)
+        elif restrict.shape[0] < n:
+            raise ValueError(f"H3 Pixel Repair: the mask has {int(restrict.shape[0])} frames and the images {n} - give "
+                             "one mask per frame, or a single mask for all.")
         restrict = restrict[:n].to(out_dev)
 
     out = images.clone()

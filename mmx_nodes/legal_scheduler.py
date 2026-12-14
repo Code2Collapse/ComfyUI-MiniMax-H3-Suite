@@ -87,6 +87,14 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
                     extra_dict={"c2c_section": "Turbo",
                                 "c2c_show_if": {"denoise_ladder": ["trained", "trained_snap"]}},
                 ),
+                io.Boolean.Input(
+                    "video_only",
+                    optional=True,
+                    default=False,
+                    tooltip="Enable when audio is silent/kept untouched (audio_mode='keep') so non-simple "
+                            "schedulers log a note instead of an audio A/B warning.",
+                    extra_dict={"c2c_section": "Audio"},
+                ),
             ],
             outputs=[
                 io.Sigmas.Output("sigmas", tooltip="The input sigmas, unchanged, when they are legal (the node "
@@ -101,16 +109,16 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, sigmas, model=None, scheduler="simple", denoise=1.0, denoise_ladder="stock",
-                           trained_steps=8):
+                           trained_steps=8, video_only=False):
         if isinstance(sigmas, torch.Tensor):
             raw = sigmas.detach().cpu().numpy().tobytes()
         else:
             raw = str(sigmas).encode()
-        return hashlib.md5(raw).hexdigest() + f"|{scheduler}|{denoise}|{denoise_ladder}|{trained_steps}"
+        return hashlib.md5(raw).hexdigest() + f"|{scheduler}|{denoise}|{denoise_ladder}|{trained_steps}|{bool(video_only)}"
 
     @classmethod
     def execute(cls, sigmas, model=None, scheduler="simple", denoise=1.0, denoise_ladder="stock",
-                trained_steps=8) -> io.NodeOutput:
+                trained_steps=8, video_only=False) -> io.NodeOutput:
         t = sigmas if isinstance(sigmas, torch.Tensor) else torch.tensor(sigmas, dtype=torch.float32)
         # C2C L9.39: measure what made these sigmas when the model is wired, instead of trusting the widgets
         measured = None
@@ -141,7 +149,7 @@ class MiniMaxH3_LegalScheduler(io.ComfyNode):
             trained = comfy.samplers.calculate_sigmas(model.get_model_object("model_sampling"), "simple",
                                                       int(trained_steps))
             t, ladder_note = trained_denoise_ladder(t, trained, denoise_ladder)
-        ok, report = validate_h3_sigmas(t, scheduler=scheduler, denoise=denoise)
+        ok, report = validate_h3_sigmas(t, scheduler=scheduler, denoise=denoise, video_only=bool(video_only))
         report = note + "\n" + report
         if ladder_note:
             report += "\n" + ladder_note

@@ -91,7 +91,7 @@ def fit_temporal_dim(
         enc = enc[..., :tgt_t, :, :]
         action = "trimmed"
     else:
-        pad = video_tmpl[..., : tgt_t - got_t, :, :].to(enc.device, enc.dtype)
+        pad = video_tmpl[..., got_t:, :, :].to(enc.device, enc.dtype)
         enc = torch.cat([enc, pad], dim=-3)
         action = "padded"
     note = (

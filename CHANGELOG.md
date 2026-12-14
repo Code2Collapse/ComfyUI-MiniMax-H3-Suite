@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+### Fixed (bug hunt 2026-12-11, L9.447)
+- **Seeds:** H3 Director, H3 Director Studio, NG Chunk Sequence, Enhance Prompt, H3 Vision and Detail Match start with a
+  fixed seed. Saved workflows keep their stored choice; while a seed row is hidden it does not change after a queue
+  (the section chip says "Seed (paused)"; open the section to let it change again).
+- **Swap Control** no longer grows to thousands of pixels after undo; new nodes store their shown height in Nodes 2.0.
+- **Example workflows:** saved again with real node sizes, so no node lies on another one.
+- Clear messages instead of raw errors in H3 Remake Prefix, H3 AI Request, NG Chunk Sampling and NG Resume Chunk.
+- 57 checked findings in audio, sampling, crop / mask, file and QC nodes. New refusals: a mask with fewer frames than the
+  clip, LoRA output names outside the loras folder, and HDR folders outside the media roots when other machines can
+  reach the server. H3 QC Gate no longer counts soft mask edges as outside pixels.
+
+### Fixed (L9.507, 2026-12-11) - this changes results
+- **H3 Mask-Aware ControlNet gave a grey, destroyed picture.** Found with the first real H3 renders of this node. Two faults:
+  1. `control_video` and `source_video` reached the model with width read as colour, so the hint was stripes. It also
+     used over 40 GB of RAM for 22 frames at 768x768. **H3 Region Edit** uses the same code and is fixed too.
+  2. Without inpainting, the visibility channel was filled with ones. H3 then drew a flat grey plate with the control on it.
+     It is now zero, the same as ComfyUI's own node.
+  Depth, HED and landmark lines now give clean video at strength 1. Nodes, inputs and saved workflows are unchanged, but the
+  picture is different (it was broken). If you lowered `strength` to hide the fault, set it back to about 1.
+- Inpaint mode fills the hole with mid-grey for Union 2.0 files, as ComfyUI does (it used black).
+- README: first measured table of what steers a face in H3 (one clip). Face lines bring mouth and jaw, not skin folds.
+
+### Fixed and added (L9.507, 2026-12-10)
+- **H3 Swap Control says when the gate hides a found face.** Face Landmarks scores good faces about 0.2, under the 0.3
+  gate, so the control was black and only a text report said so. The node now shows a red warning with a one-click fix
+  (**Use gate 0.05**), and warns when drawn lines lie outside the mask. Pictures and masks of saved workflows are unchanged.
+- **H3 Swap Control**: new scope `lower_face` (last in the list) and `jaw_drop_margin` (last input): the chin and lower
+  cheeks may change, with room for the jaw to drop. The node shows what the last run drew.
+- **H3 Detail Reinject**: `align` = `none (as before)` / `optical flow` / `landmarks` moves the plate's detail along with
+  the face; an open mouth or a covered area keeps the generated picture. `plate_pose` and `generated_pose` are for
+  `landmarks`. On two finished H3 renders `optical flow` kept the lips clean and raised the fold match
+  of the lower face (0.28 to 0.37, 0.43 to 0.54); `none` could tear the lips.
+
+### Added (L9.512, 2026-12-11)
+- **H3 Subject Uncrop: colour lock.** New optional inputs at the end: `colour_lock` (off / match / match + edge), `lock_strength`, `hide_old_subject`, `steady_mask`, `check_view`, `time_smooth`, `ring_gap`, `ring_width`,
+  `edge_reach`, `rim_colour_cleanup` (off); new last output `check_view`. Off (the default) runs the code from before, bit for bit. The controls
+  only show while the lock is on. Maths in `mmx_utils/seam_lock.py`.
+
+### Changed (D0.48 consolidation slice 11, 2026-12-07)
+- **H3 Block Cache (T8) merged into H3 First-Block Cache** as the new mode `t8` (added last; existing presets,
+  inputs and defaults unchanged). T8's `residual_diff_threshold`, `cache_device` and `verbose` are new optional
+  inputs at the end with T8's defaults; `start_percent`, `end_percent`, `max_consecutive_hits` and `metric_stride`
+  are shared (`metric_stride` max raised 16 -> 32 to hold T8 values). Mode `t8` runs the T8 cache unchanged. The
+  `model` output keeps slot 0 (a `report` output follows). Saved workflows update on load (web/mmx_legacy_ids.js);
+  API prompts naming `MiniMaxH3_BlockCacheT8` run on First-Block Cache mode `t8` (mmx_utils/legacy_ids.py).
+  CPU golden: identical hit/miss pattern and bit-identical latents vs the old node on a 45-point settings sweep.
+
+### Fixed (L7.142, 2026-12-07)
+- **H3 Block Cache (T8) crashed on every cache hit** with ComfyUI core since 2026-11-10 (FinalLayer gained
+  sigma / sample_sigmas / grids). The hit path now calls it the way core does; older cores keep the old call.
+
+### Changed (D0.48 consolidation slice 2, 2026-12-07)
+- **H3 Subject Crop (Advanced) merged into H3 Subject Crop.** Its dials are the new modes `tracked (advanced)` and
+  `zoomed (advanced)`, and its `mask_threshold` is a new optional input at the end (default 0.1, what Subject Crop
+  always used). Outputs are the same five. Saved workflows update on load (web/mmx_legacy_ids.js, every value kept);
+  API prompts that still name `MiniMaxH3_SubjectCropAdvanced` run on Subject Crop (mmx_utils/legacy_ids.py).
+  Tested bit-identical against the old nodes on CPU. Node count 244 -> 243.
+
 ### Fixed (masked replacement audit L8.28, 2026-11-26)
 - **H3 Mask Prep / mask-to-token / Identity Fusion put mask frames in the wrong latent step.** The frame grouping
   restarted H3's 1,4,4,4,4 cycle at frame 5. Core counts it from frame 0: 0 | 1-4 | 5-8 | 9-12 | 13-16 | 17 | ...

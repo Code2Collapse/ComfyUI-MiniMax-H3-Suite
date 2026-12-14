@@ -84,7 +84,14 @@ function output(node) {
   const field=control(node,"chunk_index","Single chunk index · ignored when loop_chunk is connected",{number:true});
   const shift=control(node,"apply_sigma_shift","Apply Director sigma shifts · disable for an externally shifted model",{boolean:true});
   advanced.append(field.label,shift.label);root.append(advanced);
-  hideNative(node,["chunk_index","apply_sigma_shift"]);widget.computeLayoutSize=()=>({minHeight:140,maxHeight:270,minWidth:0});node.setSize([440,370]);
+  hideNative(node,["chunk_index","apply_sigma_shift"]);
+  // L9.493 r2: the old 140 px minimum was ~80 px short of the header + note + settings at 440 wide, so the text ran
+  // past the node box (both renderers). 230 fits them at the default width (330 with the settings open); anything
+  // longer (a narrower node) scrolls inside the panel instead of spilling out. Opening the settings re-fits the node.
+  root.style.overflowY="auto";
+  widget.computeLayoutSize=()=>{const min=advanced.open?330:230;return {minHeight:min,maxHeight:Math.max(270,min+40),minWidth:0};};node.setSize([440,370]);
+  const refit=()=>{try{const h=node.computeSize?.()[1];if(node.graph&&h>node.size[1])node.setSize([node.size[0],h]);node.setDirtyCanvas?.(true,true);}catch(_e){/* mid-removal */}};
+  advanced.addEventListener("toggle",refit);requestAnimationFrame(refit);
   const configured=node.onConfigure;node.onConfigure=function(...args){const result=configured?.apply(this,args);
     // Older saved nodes have a trailing empty DOM-widget value where the new checkbox sits.
     const saved=args[0]?.widgets_values;

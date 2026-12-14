@@ -96,7 +96,7 @@ class MiniMaxH3_MaskedReplace(io.ComfyNode):
         return normalize_encoded_video(encoded)
 
     @classmethod
-    def _encode_audio(cls, audio_vae, audio: dict, dev: torch.device) -> torch.Tensor:
+    def _encode_audio(cls, audio_vae, audio: dict, dev: torch.device, ticks: int = 0) -> torch.Tensor:
         waveform = audio["waveform"]
         sr = int(audio["sample_rate"])
         vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
@@ -115,8 +115,13 @@ class MiniMaxH3_MaskedReplace(io.ComfyNode):
                     f"H3 Masked Replace: audio resample {sr}→{vae_sr} failed: {exc}"
                 ) from exc
         # whole 1/40 s ticks: core's encode centre-crops otherwise and the locked sound sat up to 12.5 ms early (Z5)
+        from mmx_utils.native_audio import stereo_waveform  # noqa: WPS433
         from mmx_utils.h3_geometry import pad_waveform_to_audio_hop  # noqa: WPS433
-        wf, _ = pad_waveform_to_audio_hop(wf, vae_sr)
+        wf, _ = pad_waveform_to_audio_hop(stereo_waveform(wf), vae_sr)
+        short = int(ticks) * (vae_sr // 40) - int(wf.shape[-1]) if ticks else 0
+        if short > 0:
+            # L9.447: a short stem ended in an all-zero latent pinned as if it were sound; real silence is encoded now
+            wf = torch.nn.functional.pad(wf, (0, short))
         try:
             z = audio_vae.encode(wf.movedim(1, -1))
         except Exception as exc:
@@ -167,7 +172,7 @@ class MiniMaxH3_MaskedReplace(io.ComfyNode):
                 raise ValueError(
                     "audio is connected but audio_vae is missing. Wire the H3 audio VAE for lipsync lock."
                 )
-            enc_a = cls._encode_audio(audio_vae, audio, dev)
+            enc_a = cls._encode_audio(audio_vae, audio, dev, ticks=int(members[1].shape[-1]))
             members = inject_audio_stream(members, enc_a)
 
         mask_note = ""

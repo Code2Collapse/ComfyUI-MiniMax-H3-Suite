@@ -70,6 +70,9 @@ class MiniMaxH3_TemporalDeflicker(io.ComfyNode):
         res = torch.from_numpy(out).to(images.dtype)
         if mask is not None:
             m = (mask if mask.ndim == 3 else mask[..., 0]).float()
+            if 1 < int(m.shape[0]) < n:
+                raise ValueError(f"H3 Temporal Deflicker: the mask has {int(m.shape[0])} frames and the images {n} - "
+                                 "give one mask per frame, or a single mask for all.")
             m = m.expand(n, -1, -1) if m.shape[0] == 1 else m[:n]
             if tuple(m.shape[1:3]) != tuple(images.shape[1:3]):
                 raise ValueError(f"H3 Temporal Deflicker: the mask is {tuple(m.shape[1:3])} and the images "

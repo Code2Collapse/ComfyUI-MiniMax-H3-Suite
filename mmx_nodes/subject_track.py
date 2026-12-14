@@ -203,9 +203,14 @@ class MiniMaxH3_MultiSubjectSelector(io.ComfyNode):
                 reference_weight=1.0, position_weight=0.5, ambiguity_margin=0.05,
                 lock_min_score=0.5, window_json=None) -> io.NodeOutput:
         who = "H3 Multi-Subject Selector"
-        where = _window_frame(window_json, int(frame), who)
+        _window_frame(window_json, int(frame), who)                 # refuses a frame outside the window
         imgs = images if images.ndim == 4 else images.unsqueeze(0)
+        # one frame number for the pixels AND the detections: past the end of the batch the picture was the last frame
+        # while boxes / masks came from the asked one (L9.447). A single image is taken as the asked frame itself.
+        if int(imgs.shape[0]) > 1:
+            frame = min(int(frame), int(imgs.shape[0]) - 1)
         f = min(int(frame), int(imgs.shape[0]) - 1)
+        where = _window_frame(window_json, int(frame), who)
         img = imgs[f, ..., :3].float().cpu().numpy()
         h, w = int(img.shape[0]), int(img.shape[1])
         per_frame = ST.frames_of(bboxes)
@@ -322,6 +327,10 @@ class MiniMaxH3_SubjectReIdentification(io.ComfyNode):
         if mem is None:
             raise ValueError(f"{who}: connect 'subject' (H3 Multi-Subject Selector or H3 Temporal Subject Tracker).")
         imgs = images if images.ndim == 4 else images.unsqueeze(0)
+        # one frame number for the pixels AND the detections: past the end of the batch the picture was the last frame
+        # while boxes / masks came from the asked one (L9.447). A single image is taken as the asked frame itself.
+        if int(imgs.shape[0]) > 1:
+            frame = min(int(frame), int(imgs.shape[0]) - 1)
         f = min(int(frame), int(imgs.shape[0]) - 1)
         img = imgs[f, ..., :3].float().cpu().numpy()
         h, w = int(img.shape[0]), int(img.shape[1])
@@ -931,7 +940,7 @@ class MiniMaxH3_TemporalSubjectTracker(io.ComfyNode):
         s = t.s
         n, (pw, ph) = int(s["n"]), s["proxy"]
         boxes = [[] if s["boxes"].get(str(i)) is None else _bbox_out(s["boxes"][str(i)])[0]
-                 for i in range(n) if str(i) in s["boxes"]]
+                 for i in range(max([int(k) for k in s["boxes"]], default=-1) + 1)]      # list index = clip frame
         conf = min([float(v) for v in s["confidence"].values()] or [1.0])
         done = sum(1 for _ in s["boxes"])
         status = f"{s['status']}: {done}/{n} frames"

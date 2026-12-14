@@ -146,6 +146,12 @@ def compensate(source: torch.Tensor, target: torch.Tensor, mode: str,
             f"{target.shape[-1]}; they must match."
         )
 
+    if mode in ("gain_bias", "lut") and source.shape[1:3] != target.shape[1:3]:
+        raise ToneCompensateError(
+            f"source is {source.shape[2]}x{source.shape[1]} but target is {target.shape[2]}x{target.shape[1]}; mode "
+            f"{mode!r} compares them pixel by pixel. Resize one first, or use frame_shift."
+        )
+
     src, tgt = source.float(), target.float()
     requested = int(overlap)
     if requested <= 0:

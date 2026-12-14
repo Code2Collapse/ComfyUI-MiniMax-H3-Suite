@@ -146,6 +146,7 @@ class MiniMaxH3_DetailMatch(io.ComfyNode):
                     default=0,
                     min=0,
                     max=0x7FFFFFFF,
+                    control_after_generate=io.ControlAfterGenerate.fixed,
                     tooltip="Seed for per-frame grain synthesis (deterministic per frame index).",
                     extra_dict={'c2c_section': 'Grain'},
                 ),

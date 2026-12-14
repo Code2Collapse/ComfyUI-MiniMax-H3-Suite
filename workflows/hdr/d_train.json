@@ -84,9 +84,9 @@
    "title": "D · Train HDR IC-LoRA",
    "bounding": [
     600,
-    0,
+    -14,
     520,
-    860
+    1170
    ],
    "color": "#3f3f46",
    "font_size": 24,

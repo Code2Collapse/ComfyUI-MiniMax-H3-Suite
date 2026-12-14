@@ -44,7 +44,7 @@ const escape = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").repla
 function inline(text, base) {
   const codes = [];
   let out = escape(text).replace(/`([^`]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
-  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${new URL(src, base)}">`)
+  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${new URL(src, base)}" draggable="false">`)
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
       const url = new URL(href, base);
       const safe = /^https?:$/.test(url.protocol) ? url.href : "#";
@@ -108,7 +108,7 @@ function zoom(src) {
   over.className = "h3g-over";
   const big = document.createElement("img");
   big.className = "h3g-big";
-  big.src = src;
+  big.src = src; big.draggable = false;
   over.append(big);
   over.onclick = () => over.remove();
   document.body.append(over);
@@ -118,6 +118,9 @@ function zoom(src) {
 function view(widget, onLarge) {
   const root = document.createElement("div");
   root.className = "h3g";
+  // A picture or link dragged out of the guide landed on the canvas as a file drop: ComfyUI posted its URL to
+  // /api/upload/image as a file name and the server answered HTTP 500 (L9.493). Guide content is not draggable.
+  root.addEventListener("dragstart", (event) => event.preventDefault());
   const select = document.createElement("select"), back = document.createElement("button"), next = document.createElement("button");
   const page = document.createElement("div");
   page.className = "h3g-page";

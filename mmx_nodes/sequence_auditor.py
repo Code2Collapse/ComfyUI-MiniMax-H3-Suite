@@ -187,6 +187,14 @@ class MiniMaxH3_SequenceAuditor(io.ComfyNode):
             if n in unreadable:
                 continue
             groups.setdefault(_fingerprint(by_num[n][0], bool(checksums)), []).append(n)
+        if not checksums:
+            # L9.447: the same size and first 64 KB is only a suspicion (an uncompressed plate with black bars has
+            # both on every frame) - the suspects, and only they, are hashed whole
+            suspects = [g for g in groups.values() if len(g) > 1]
+            groups = {}
+            for g in suspects:
+                for n in g:
+                    groups.setdefault(_fingerprint(by_num[n][0], True), []).append(n)
         duplicates = [g for g in groups.values() if len(g) > 1]
         clashes = {n: [os.path.basename(f) for f in fs] for n, fs in by_num.items() if len(fs) > 1}
         bad = set(unreadable) | set(size_bad) | set(outside)
@@ -196,7 +204,7 @@ class MiniMaxH3_SequenceAuditor(io.ComfyNode):
             "first": first, "last": last, "expected": [lo, hi], "size": list(ref) if ref else None,
             "missing": _ranges(missing), "duplicates": duplicates, "unreadable": unreadable, "size_mismatch": size_bad,
             "outside_expected": outside, "same_number_twice": clashes, "unnumbered": [os.path.basename(f) for f in unnumbered],
-            "valid_ranges": _ranges(valid), "valid_count": len(valid), "checksums": "sha256 full" if checksums else "size + first 64 KB",
+            "valid_ranges": _ranges(valid), "valid_count": len(valid), "checksums": "sha256 full" if checksums else "size + first 64 KB, look-alikes sha256 full",
         }
         lines = [f"{len(files)} files, frames {first}..{last}" + (f", expected {lo}..{hi}" if (lo, hi) != (first, last) else "")]
         if missing:

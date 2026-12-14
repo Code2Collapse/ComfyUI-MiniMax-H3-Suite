@@ -14,8 +14,31 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.detail_follow import follow_frame
 from mmx_utils.device import run_with_cpu_fallback
 from mmx_utils.frequency import detail_reinject_frame
+from mmx_utils.pose_interop import pose_keypoint_to_wholebody
+from mmx_utils.swap_regions import FACE
+
+ALIGN_NONE, ALIGN_FLOW, ALIGN_POINTS = "none (as before)", "optical flow", "landmarks"
+ALIGN = [ALIGN_NONE, ALIGN_FLOW, ALIGN_POINTS]
+
+
+def _face_points(pose, which, h, w, frames):
+    """POSE_KEYPOINT -> per frame [68,2] px of a w x h picture, or None where no face was found."""
+    if pose is None:
+        raise ValueError(
+            f"H3 Detail Reinject: align = landmarks needs {which}_pose. Run Face Landmarks on the {which} frames and "
+            "connect its pose_keypoint here, or set align to 'optical flow', which needs no points.")
+    kps, canvas = pose_keypoint_to_wholebody(pose)
+    if kps.shape[0] not in (1, frames) and kps.shape[0] < frames:
+        raise ValueError(
+            f"H3 Detail Reinject: {which}_pose has {kps.shape[0]} frames but {frames} are needed. Run Face Landmarks "
+            f"on the same {which} frames you connect here.")
+    face = kps[:, FACE[0]:FACE[1]]
+    xy = face[..., :2] * [w / float(canvas[0]), h / float(canvas[1])]
+    out = [xy[t] if (face[t, :, 2] > 0).all() else None for t in range(len(xy))]
+    return out * frames if len(out) == 1 else out[:frames]
 
 try:
     import comfy.model_management as mm
@@ -39,7 +62,10 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                 "subtract: blur(generated) + (plate - blur(plate)).\n"
                 "An unchanged region comes back unchanged.\n\n"
                 "Mask-limited with strength 0–1. Exterior pixels are the generated image "
-                "(mask=0 outside region)."
+                "(mask=0 outside region).\n\n"
+                "align moves the plate's folds and skin detail along with the face, for a generated jaw or "
+                "head that does not sit exactly where the plate's does. Same actor only: it carries the plate "
+                "actor's own wrinkles. Measured on source clips and on two H3 renders of one clip (README)."
             ),
             inputs=[
                 io.Image.Input("plate", tooltip="Original frames whose fine detail (high band: image minus its "
@@ -70,6 +96,19 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                                tooltip="divide mode: added to |blur(plate)| before dividing, to keep near-black "
                                        "areas from blowing up. Larger = weaker detail in very dark regions.",
                                extra_dict={"c2c_section": "Filter", "c2c_show_if": {"mode": ["divide"]}}),
+                io.Combo.Input("align", options=ALIGN, default=ALIGN_NONE, optional=True,
+                               tooltip="none: detail is copied at the same pixel (as before). optical flow: the plate "
+                                       "is first moved onto the generated face; the best choice when the jaw or head "
+                                       "moved. landmarks: the same with the face points of plate_pose and "
+                                       "generated_pose. Where the two pictures do not show the same thing - an open "
+                                       "mouth, a covered area - the generated picture is kept. Same actor only. "
+                                       "Tested on source clips and on two H3 renders of one clip. Needs OpenCV."),
+                io.Custom("POSE_KEYPOINT").Input(
+                    "plate_pose", optional=True,
+                    tooltip="Only for align = landmarks: pose_keypoint of Face Landmarks run on the plate frames."),
+                io.Custom("POSE_KEYPOINT").Input(
+                    "generated_pose", optional=True,
+                    tooltip="Only for align = landmarks: pose_keypoint of Face Landmarks run on the generated frames."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="IMAGE batch (RGB, not clamped), one frame per input pair: "
@@ -89,6 +128,9 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
         blur_radius=8,
         strength=1.0,
         eps=1e-4,
+        align=ALIGN_NONE,
+        plate_pose=None,
+        generated_pose=None,
     ):
         if plate.ndim == 3:
             plate = plate.unsqueeze(0)
@@ -104,6 +146,13 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                 dev = plate.device
 
         chunk = 4
+        followed: dict[int, dict] = {}
+        if align not in ALIGN:
+            raise ValueError(f"H3 Detail Reinject: unknown align {align!r}. Choose one of: {', '.join(ALIGN)}.")
+        plate_pts = gen_pts = None
+        if align == ALIGN_POINTS:
+            plate_pts = _face_points(plate_pose, "plate", *plate.shape[1:3], b)
+            gen_pts = _face_points(generated_pose, "generated", *generated.shape[1:3], b)
 
         def _work(dev):
             out_frames = []
@@ -113,8 +162,13 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                     m = None
                     if mask is not None:
                         m = mask[min(i, mask.shape[0] - 1)].to(dev)
+                    src = plate[i]
+                    if align != ALIGN_NONE:
+                        src, m, followed[i] = follow_frame(
+                            src, generated[i], m, None if plate_pts is None else (plate_pts[i], gen_pts[i]))
+                        m = m.to(dev)
                     frame = detail_reinject_frame(
-                        plate[i].to(dev),
+                        src.to(dev),
                         generated[i].to(dev),
                         m,
                         mode=mode,
@@ -131,4 +185,17 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
             f"detail_reinject mode={mode} strength={strength} radius={blur_radius}\n"
             f"frames={b} chunk_size={chunk} (per-frame MB budget)"
         )
+        if align != ALIGN_NONE:
+            used = [f["used"] for f in followed.values()]
+            low = sum(u < 0.5 for u in used)
+            report += (
+                f"\nalign = {align}: moved the plate {sum(f['moved_px'] for f in followed.values()) / max(1, b):.1f} px on "
+                f"average; detail used on {100.0 * sum(used) / max(1, b):.0f}% of the masked area (the rest kept the "
+                "generated picture: covered, uncovered or different there).")
+            lost = sum(bool(f.get("no_face")) for f in followed.values())
+            if lost:
+                report += f"\nNo face points in {lost} of {b} frame(s): the generated picture was kept there."
+            if low > lost:
+                report += (f"\nIn {low - lost} of {b} frame(s) less than half of the area matched the plate. Check that plate "
+                           "and generated have the same frame order and the same actor.")
         return io.NodeOutput(out, report)

@@ -615,10 +615,10 @@ def write_mp4(path: Path, frames_u8, *, lossless_rgb: bool, crf: int = 18, fps: 
             proc.stdin.write(np.ascontiguousarray(fr).tobytes())
         proc.stdin.close()
         err = proc.stderr.read().decode("utf-8", "replace")
-        code = proc.wait()
+        code = proc.wait(timeout=300)
     except BrokenPipeError:
         err = proc.stderr.read().decode("utf-8", "replace")
-        code = proc.wait()
+        code = proc.wait(timeout=60)
     if code != 0:
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"ffmpeg failed writing {path.name}: {err.strip()[-500:]}")
@@ -629,7 +629,7 @@ def write_mp4(path: Path, frames_u8, *, lossless_rgb: bool, crf: int = 18, fps: 
 def read_mp4_rgb(path: Path, width: int, height: int) -> np.ndarray:
     """mp4 -> [T, H, W, 3] uint8 RGB through ffmpeg (used by tests and the pair check)."""
     r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-i", str(path), "-f", "rawvideo",
-                        "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)
+                        "-pix_fmt", "rgb24", "-"], capture_output=True, check=True, timeout=300)
     return np.frombuffer(r.stdout, np.uint8).reshape(-1, height, width, 3)
 
 

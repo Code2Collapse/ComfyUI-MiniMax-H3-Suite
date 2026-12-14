@@ -145,6 +145,10 @@ def sync_audio_to_frame_change(
     """Pad/trim audio to match frame padding (silence at head/tail)."""
     if audio is None:
         return None
+    if audio["waveform"].ndim == 3 and int(audio["waveform"].shape[0]) > 1:      # L9.447: all items became item 0
+        rows = [sync_audio_to_frame_change({**audio, "waveform": audio["waveform"][i:i + 1]}, head_pad=head_pad,
+                                           tail_pad=tail_pad, fps=fps) for i in range(int(audio["waveform"].shape[0]))]
+        return {"waveform": torch.cat([r["waveform"] for r in rows], dim=0), "sample_rate": rows[0]["sample_rate"]}
     wf2, sr, was_3d, batch = _audio_waveform_2d(audio)
     fps = float(fps) if fps > 0 else float(FPS)
 

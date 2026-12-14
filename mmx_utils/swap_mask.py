@@ -28,7 +28,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from .swap_regions import MASK_PAD, SwapRegionError, mask_indices
+try:
+    import cv2 as _cv2
+except Exception:  # noqa: BLE001 - optional fast path; pure-numpy fallback stays intact
+    _cv2 = None
+
+from .swap_regions import CHIN_POINTS, FACE, JAW_DROP_MARGIN, MASK_PAD, SwapRegionError, mask_indices
 
 
 def _hull(points: np.ndarray) -> np.ndarray:
@@ -65,9 +70,13 @@ def _expand(hull: np.ndarray, pad: float) -> np.ndarray:
 
 
 def _fill(hull: np.ndarray, w: int, h: int) -> np.ndarray:
-    """Scanline-fill a convex polygon into an [h, w] float32 mask."""
+    """Fill a convex polygon into an [h, w] float32 mask (cv2 fast path + pure-NumPy fallback)."""
     out = np.zeros((h, w), dtype=np.float32)
     if hull.shape[0] < 3:
+        return out
+    if _cv2 is not None:
+        pts = np.round(hull).astype(np.int32).reshape((-1, 1, 2))
+        _cv2.fillConvexPoly(out, pts, 1.0)
         return out
     y0 = max(0, int(np.floor(hull[:, 1].min())))
     y1 = min(h - 1, int(np.ceil(hull[:, 1].max())))
@@ -107,6 +116,18 @@ def _feather(mask: np.ndarray, radius: int) -> np.ndarray:
     return pad[radius:radius + mask.shape[0], radius:radius + mask.shape[1]]
 
 
+def jaw_drop_vector(frame: np.ndarray) -> np.ndarray:
+    """The way the chin travels when the mouth opens, as long as the eye line is from the chin. frame [P,3] -> (dx, dy).
+
+    Taken from this frame's own eyes and chin, so it follows a tilted head. Zero when the eyes or the chin are missing."""
+    f = frame[FACE[0]:FACE[1]]
+    eyes, chin = f[36:48], f[8]
+    eyes = eyes[eyes[:, 2] > 0][:, :2]
+    if not len(eyes) or chin[2] <= 0:
+        return np.zeros(2, dtype=np.float32)
+    return (chin[:2] - eyes.mean(0)).astype(np.float32)
+
+
 def build_swap_mask(
     keypoints: np.ndarray,
     scope: str,
@@ -115,6 +136,8 @@ def build_swap_mask(
     confidence_gate: float = 0.3,
     pad: float | None = None,
     feather: int = 0,
+    jaw_drop: float = JAW_DROP_MARGIN,
+    interrupt_cb=None,
 ) -> np.ndarray:
     """[T,133or135,3] pixel keypoints -> [T,H,W] float32 mask in 0..1."""
     arr = np.asarray(keypoints, dtype=np.float32)
@@ -133,10 +156,16 @@ def build_swap_mask(
     out = np.zeros((arr.shape[0], h, w), dtype=np.float32)
 
     for t in range(arr.shape[0]):
+        if interrupt_cb is not None:
+            interrupt_cb()
         pts = arr[t, idx]
         good = pts[pts[:, 2] >= confidence_gate][:, :2]
         if good.shape[0] < 3:
             continue              # a frame with no detection is a hole, not a guess
+        if scope == "lower_face" and jaw_drop > 0:
+            chin = arr[t, list(CHIN_POINTS)]
+            chin = chin[chin[:, 2] >= confidence_gate][:, :2]
+            good = np.concatenate([good, chin + jaw_drop_vector(arr[t]) * float(jaw_drop)])
         out[t] = _fill(_expand(_hull(good), amount), w, h)
         if feather > 0:
             out[t] = _feather(out[t], int(feather))

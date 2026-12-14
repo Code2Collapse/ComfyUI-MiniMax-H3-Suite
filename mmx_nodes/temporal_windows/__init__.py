@@ -5,6 +5,8 @@
 # extension entry point left out (the Suite registers the classes itself).
 # Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6 + audit D4): appended inputs start_fit, plate_fit,
 # allow_plate_offset, ref_tail, av_exact_windows; ref_video_size option "exact"; plate_scale / start tooltips corrected.
+# Modified by Code2Collapse, 2026-12-05 (S6b, L9.434): appended ref_rope_phase (experimental, default off) on V2V
+# Windows and Long Generation.
 """MiniMax H3 temporal windows / spatial tiles, prefix carry, Multi Guide, Reference to Video HiRes (mo-akkakk)."""
 from comfy_api.latest import io
 
@@ -15,6 +17,7 @@ CATEGORY = "MiniMax H3/Temporal Windows"
 from .h3_guides import apply_until, keyframe_counts, tag_new_keyframes
 from .h3_refs import BigVideoVAE, set_video_block_sizes
 from .h3_windows import WindowsWrapper, apply, parse_schedule, recording_clip
+from . import h3_rope_phase
 
 
 START_TIP = ("Optional: frames frozen at the very start of the video, kept exactly (not generated again), and the "
@@ -32,6 +35,13 @@ AV_EXACT_TIP = ("Off (default): windows start on any 17-frame step; the audio of
                 "multiple of 51 frames sits up to 8.33 ms off its picture (40 audio ticks/s against 24 fps). On: window "
                 "starts snap down to 51 frames (85 audio ticks), so every window's sound starts exactly on its frame; "
                 "overlaps only grow. Use it when the soundtrack is generated.")
+ROPE_PHASE_TIP = ("EXPERIMENTAL (not yet A/B tested on a GPU). off (default): references keep the positions H3 gives them. "
+                  "A reference video on another canvas than the generation (the native ~1 MP one, a 1080p plate on "
+                  "1920x1088) is told positions up to ~11 px (37 px at 4K) off the place its patches show. ref_videos: "
+                  "each reference video's patches are told the generation's position of what they show (0 px, the "
+                  "Phase-Aligned RoPE idea, arXiv 2511.19778), no re-encode, no extra tokens. all_refs: reference images "
+                  "too (only when they show the same framing as the shot). The exact fix is Reference to Video HiRes "
+                  "ref_video_size = exact; use this when that is too costly.")
 
 
 def _start(start_frames, vae, start_audio, audio_vae, node):
@@ -109,6 +119,7 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
                 io.Vae.Input("audio_vae", optional=True, tooltip="Audio VAE, needed with start_audio."),
                 io.Combo.Input("start_fit", options=["center", "stretch"], default="center", tooltip=START_FIT_TIP),
                 io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
+                io.Combo.Input("ref_rope_phase", options=list(h3_rope_phase.MODES), default="off", tooltip=ROPE_PHASE_TIP),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -117,7 +128,7 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
     def execute(cls, model, prompt_schedule, continuous_shot, window_frames, short_final_window, min_final_window_frames,
                 carry_mode, carry_prefix_frames, overlap_frames, first_last_images="own_window", clip=None,
                 start_frames=None, start_audio=None, vae=None, audio_vae=None, start_fit="center",
-                av_exact_windows=False) -> io.NodeOutput:
+                av_exact_windows=False, ref_rope_phase="off") -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 Long Generation")
         if carry_mode == "prefix":
             if carry_prefix_frames >= window_frames:
@@ -132,7 +143,8 @@ class MiniMaxH3_LongGeneration(io.ComfyNode):
                                  schedule=parse_schedule(prompt_schedule), image_policy=first_last_images,
                                  continuous=continuous_shot, carry_frames=carry, carry_mode=mode, start=start,
                                  start_fit=start_fit, av_exact=av_exact_windows)
-        return io.NodeOutput(apply(model, wrapper), recording_clip(clip, record_all=True) if clip is not None else None)
+        return io.NodeOutput(h3_rope_phase.apply(apply(model, wrapper), ref_rope_phase),
+                             recording_clip(clip, record_all=True) if clip is not None else None)
 
 
 MAX_GUIDES = 16
@@ -354,6 +366,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "from its own first frame; past the end the last reference frame is held. "
                                        "Best fix: pad the plate with H3 Frame Handles."),
                 io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
+                io.Combo.Input("ref_rope_phase", options=list(h3_rope_phase.MODES), default="off", tooltip=ROPE_PHASE_TIP),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )
@@ -363,7 +376,8 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                 carry_prefix_frames, overlap_frames, spatial_tiles, plate_scale, tile_carry, tile_audio, tile_mode,
                 tile_width, tile_height, tiles_across, tiles_down, tile_overlap, crop_ref_images_per_tile, color_match,
                 clip=None, plate=None, vae=None, start_frames=None, start_audio=None, audio_vae=None, start_fit="center",
-                plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact_windows=False) -> io.NodeOutput:
+                plate_fit="stretch", allow_plate_offset=False, ref_tail="keep", av_exact_windows=False,
+                ref_rope_phase="off") -> io.NodeOutput:
         start = _start(start_frames, vae, start_audio, audio_vae, "Minimax H3 V2V")
         if carry_mode == "prefix":
             if temporal_windows and carry_prefix_frames >= window_frames:
@@ -382,7 +396,8 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                  carry_frames=carry, carry_mode=mode, start=start, start_fit=start_fit,
                                  plate_fit=plate_fit, allow_plate_offset=allow_plate_offset, ref_tail=ref_tail,
                                  av_exact=av_exact_windows)
-        return io.NodeOutput(apply(model, wrapper), recording_clip(clip) if clip is not None else None)
+        return io.NodeOutput(h3_rope_phase.apply(apply(model, wrapper), ref_rope_phase),
+                             recording_clip(clip) if clip is not None else None)
 
 
 class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):

@@ -196,11 +196,18 @@ class MiniMaxH3_ShotPublisher(io.ComfyNode):
         proot = (root / str(publish_root or "publish").strip().strip("/\\")).resolve()
         if not _inside(root, proot):
             raise ValueError(f"{WHO}: publish_root {publish_root!r} points outside ComfyUI's output folder.")
+        # both are checked before a version is taken: a typo used to leave an empty or manifest-less v### (L9.447)
+        ext = src.suffix if src.is_file() else ""
+        template = str(naming or DEFAULT_TEMPLATE)
+        _render(template, dict(fields, stage=stage, version=max(1, int(version)), ext=ext))
+        try:
+            extra_meta = json.loads(metadata) if str(metadata or "").strip() else None
+        except ValueError as exc:
+            raise ValueError(f"{WHO}: metadata is not valid JSON ({exc}) - nothing was published.") from exc
         shot_dir = proot / fields["show"] / fields["seq"] / fields["shot"] / fields["task"]
         ver, vdir, reused = reserve_version(shot_dir, int(version), overwrite)
         checks.append(f"[x] version v{ver:03d} {'re-published (overwrite = same version)' if reused else 'reserved'}")
-        ext = src.suffix if src.is_file() else ""
-        name = _render(str(naming or DEFAULT_TEMPLATE), dict(fields, stage=stage, version=ver, ext=ext))
+        name = _render(template, dict(fields, stage=stage, version=ver, ext=ext))
         target = vdir / name
         if src.is_dir():
             target.mkdir(parents=True, exist_ok=True)
@@ -230,7 +237,7 @@ class MiniMaxH3_ShotPublisher(io.ComfyNode):
         manifest = {
             "c2c_contract": CONTRACT, "c2c_contract_version": "1.0", "published": str(target),
             "version": ver, "stage": stage, **fields, "source": str(src), "files": records, "qc": qcs,
-            "metadata": json.loads(metadata) if str(metadata or "").strip() else None,
+            "metadata": extra_meta,
             "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "reused_version": reused,
         }
         (vdir / f"{Path(name).stem or name}.publish.json").write_text(json.dumps(manifest, indent=1),

@@ -135,6 +135,9 @@ def reference_color_match_frames(
     em = edit_mask
     if em.shape[0] == 1:
         em = em.expand(n, -1, -1)
+    elif em.shape[0] < n:
+        raise ValueError(f"H3 Reference Colour Match: edit_mask has {int(em.shape[0])} frames and the images {n} - give "
+                         "one mask per frame, or a single mask for all.")
     em = em[:n].to(images.device).clamp(0, 1)
     if em.shape[-2] != h or em.shape[-1] != w:
         em = F.interpolate(em.unsqueeze(1).float(), size=(h, w), mode="bilinear", align_corners=False)[:, 0]

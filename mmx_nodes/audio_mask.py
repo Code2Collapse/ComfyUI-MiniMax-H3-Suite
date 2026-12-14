@@ -162,7 +162,7 @@ class MiniMaxH3_AudioMaskToLatent(io.ComfyNode):
         else:
             out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
 
-        filled = int(audio_mask.reshape(-1, t).amax(dim=0).sum().item()) if t else 0
+        filled = int(audio_mask.movedim(axis, -1).reshape(-1, t).amax(dim=0).sum().item()) if t else 0
         report = (f"source: {source}\nlatent_frames: {t} at {lps:g}/s\n"
                   f"frames_marked_generate: {filled}/{t}")
         return io.NodeOutput(out, report)

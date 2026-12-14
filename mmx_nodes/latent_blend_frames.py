@@ -231,7 +231,7 @@ class MiniMaxH3_KeyframeMask(io.ComfyNode):
 def mask_levels(mask, black_level, white_level, gamma):
     m = mask.float().clamp(0, 1)
     if gamma != 1.0:
-        m = torch.pow(m.clamp(min=1e-6), 1.0 / gamma)
+        m = torch.pow(m, 1.0 / gamma)                          # 0 stays exactly 0 (L9.447)
     return (black_level + (white_level - black_level) * m).clamp(0, 1)
 
 

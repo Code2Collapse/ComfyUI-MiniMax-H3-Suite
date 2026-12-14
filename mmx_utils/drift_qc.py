@@ -88,7 +88,16 @@ def measure_exterior_drift(
     original = original[:t]
     edited = edited[:t]
 
-    ext = exterior_mask_from_edit(edit_mask)
+    em = edit_mask.unsqueeze(0) if edit_mask.ndim == 2 else edit_mask
+    if em.ndim == 4:
+        em = em[..., 0] if em.shape[-1] == 1 else em.mean(dim=-1)
+    if 1 < int(em.shape[0]) < t:                                 # L9.447: IndexError in the middle of the run before
+        raise ValueError(f"H3 Drift QC: edit_mask has {int(em.shape[0])} frames and the clips {t} - give one mask per "
+                         "frame, or a single mask for all.")
+    if tuple(em.shape[-2:]) != tuple(original.shape[1:3]):       # any soft edge still counts as edit: never evidence
+        em = F.interpolate(em.unsqueeze(1).float(), size=tuple(original.shape[1:3]), mode="bilinear",
+                                  align_corners=False).squeeze(1).gt(0).float()
+    ext = exterior_mask_from_edit(em)
     if ext.ndim == 2:
         ext = ext.unsqueeze(0).expand(t, -1, -1)
     elif ext.shape[0] == 1 and t > 1:

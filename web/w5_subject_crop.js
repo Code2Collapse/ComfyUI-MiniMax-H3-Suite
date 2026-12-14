@@ -32,7 +32,7 @@ import {
   canvasBackingScale,
 } from "./c2c_ui/index.js";
 
-const NODES = new Set(["MiniMaxH3_SubjectCrop", "MiniMaxH3_SubjectCropAdvanced"]);
+const NODES = new Set(["MiniMaxH3_SubjectCrop"]);
 const ST_KEY = "_mmxW5";
 const MIN_H = 260;
 const NODE_MIN_W = 380;

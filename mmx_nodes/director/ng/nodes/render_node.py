@@ -23,7 +23,8 @@ def model_inputs():
 
 
 def sampling_inputs():
-    return [io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff, control_after_generate=True),
+    return [io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff,
+                         control_after_generate=io.ControlAfterGenerate.fixed),
             io.Int.Input("steps", default=20, min=1, max=100, advanced=True),
             io.Combo.Input("sampler_name", options=KSampler.SAMPLERS, default="res_multistep", advanced=True),
             io.Combo.Input("scheduler", options=KSampler.SCHEDULERS, default="simple", advanced=True),
@@ -60,6 +61,18 @@ class NGRenderSequence(io.ComfyNode):
         return io.NodeOutput(*outputs, expand=expanded)
 
 
+def _settings(text, node):
+    """The render settings the H3 Director wrote into this node; anything else is said in words."""
+    try:
+        values = json.loads(text)
+    except (TypeError, ValueError):
+        values = None
+    if not isinstance(values, dict) or not values:
+        raise ValueError(f"{node.define_schema().display_name}: 'settings' holds no render settings. The H3 Director makes "
+                         "this node itself while it renders; use the H3 Director or NG Chunk Sequence node instead.")
+    return values
+
+
 class NGChunkNoise(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -85,7 +98,7 @@ class NGChunkSampling(io.ComfyNode):
     @classmethod
     def execute(cls, chunk, model, settings):
         job = chunk[0] if isinstance(chunk, list) else chunk
-        values = part_settings(job.compiled.mode, json.loads(settings))
+        values = part_settings(job.compiled.mode, _settings(settings, cls))
         sampler = KSamplerSelect.execute(sampler_name=values["sampler_name"]).args[0]
         sigmas = BasicScheduler.execute(model=model, scheduler=values["scheduler"], steps=values["steps"], denoise=1.0).args[0]
         return io.NodeOutput(sampler, sigmas)
@@ -104,12 +117,12 @@ class NGResumeChunk(io.ComfyNode):
     @classmethod
     def check_lazy_status(cls, chunk, settings, sampled=None):
         job = chunk[0] if isinstance(chunk, list) else chunk
-        return [] if resume.has(resume.part_key(job, part_settings(job.compiled.mode, json.loads(settings)))) else ["sampled"]
+        return [] if resume.has(resume.part_key(job, part_settings(job.compiled.mode, _settings(settings, cls)))) else ["sampled"]
 
     @classmethod
     def execute(cls, chunk, settings, sampled=None):
         job = chunk[0] if isinstance(chunk, list) else chunk
-        key = resume.part_key(job, part_settings(job.compiled.mode, json.loads(settings)))
+        key = resume.part_key(job, part_settings(job.compiled.mode, _settings(settings, cls)))
         if resume.has(key):
             logging.info("[H3 Director] render part %d comes from %s (resume)", job.index + 1, resume.folder())
             return io.NodeOutput(resume.load(key))

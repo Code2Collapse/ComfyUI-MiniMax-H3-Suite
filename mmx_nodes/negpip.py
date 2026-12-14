@@ -113,6 +113,15 @@ class _NegPiPAttention:
                 return None
         return start
 
+    def _positive_rows(self, batch: int, transformer_options: dict) -> list[int] | None:
+        """Batch rows of the positive pass when ONE batch holds both CFG passes, else None (every row) - L9.447:
+        with equal-length texts core may join them (cond_or_uncond = [1, 0]) and the negative rows were flipped too."""
+        cou = list(transformer_options.get("cond_or_uncond") or [])
+        if not self.plan.positive_only or len(cou) < 2 or all(c == 0 for c in cou) or batch % len(cou):
+            return None
+        per = batch // len(cou)                                 # core concatenates the passes in cond_or_uncond order
+        return [i * per + k for i, c in enumerate(cou) if c == 0 for k in range(per)]
+
     def __call__(self, func, *args, **kwargs):
         transformer_options = kwargs.get("transformer_options") or {}
         if len(args) >= 3 and isinstance(args[2], torch.Tensor):
@@ -130,7 +139,11 @@ class _NegPiPAttention:
                 # writing into `v` would poison the buffer for every later read.
                 flipped = v.clone()
                 n = signs.shape[0]
-                flipped[:, :, start:start + n, :] *= signs.view(1, 1, n, 1)
+                rows = self._positive_rows(v.shape[0], transformer_options)
+                if rows is None:
+                    flipped[:, :, start:start + n, :] *= signs.view(1, 1, n, 1)
+                else:
+                    flipped[rows, :, start:start + n, :] *= signs.view(1, 1, n, 1)
                 args = (args[0], args[1], flipped) + args[3:]
         if self.inner is not None:
             return self.inner(func, *args, **kwargs)

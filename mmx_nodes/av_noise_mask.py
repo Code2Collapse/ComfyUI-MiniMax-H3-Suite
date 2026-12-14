@@ -164,6 +164,11 @@ def set_av_noise_mask(latent, video_mask=None, audio_mask=None, video_lock=False
     elif audio_mask is not None:
         out_a, note = audio_mask_for(audio_mask, int(a.shape[-1]))
         notes.append(note)
+        got, want = int(_norm_mask(audio_mask).shape[0]), pixel_frames(int(v.shape[2]))
+        if got not in (1, want, int(a.shape[-1])):              # L9.447: said, not refused - saved graphs keep running
+            notes.append(f"WARNING: the audio mask has {got} frames but this latent is {want} frames long: it is read "
+                         f"as 24 fps from the start, so kept and generated sound do not line up with the picture. "
+                         f"Give a mask of {want} frames.")
     elif ex_a is not None:
         out_a = ex_a
         notes.append("audio mask kept from the input latent")

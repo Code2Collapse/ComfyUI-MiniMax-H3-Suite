@@ -50,7 +50,8 @@ class MiniMaxH3_AudioQualityGate(io.ComfyNode):
                     min=0.0,
                     max=2.0,
                     step=0.01,
-                    tooltip="Mean |mel_ref - mel_gen| above this fails.", extra_dict={"c2c_section": "Thresholds"},
+                    tooltip="Mean |mel_ref - mel_gen| above this fails. Power values, not normalised: it grows "
+                            "with loudness (x4 for twice the level), so compare stems at the same level.", extra_dict={"c2c_section": "Thresholds"},
                 ),
                 io.Float.Input(
                     "centroid_drift_hz_max",

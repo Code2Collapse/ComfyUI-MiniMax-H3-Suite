@@ -25,11 +25,19 @@ import math
 import os
 import re
 import struct
+import sys
 import zlib
+from pathlib import Path
 
 import numpy as np
 import torch
 from comfy_api.latest import io
+
+_PKG = Path(__file__).resolve().parents[1]
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
+
+from mmx_utils.output_wired import output_is_wired  # noqa: E402
 
 CATEGORY = "MiniMax H3/Decode"
 FORMATS = ("none", "png16", "tiff16", "exr_half")
@@ -38,11 +46,14 @@ PREVIEW_MAX = 1024
 
 # ---------------------------------------------------------------------------------------------------- tile plan
 def axis_tiles(length: int, tile: int, overlap: int) -> list[tuple[int, int]]:
-    """Latent tile spans covering [0, length): step tile - overlap, the last tile aligned to the end."""
+    """Latent tile spans covering [0, length): step tile - overlap, the last tile aligned to the end. An overlap of a
+    whole tile or more is taken as half a tile: it used to step ONE cell (about a million decodes at 16K, L9.447)."""
     tile = max(1, min(int(tile), int(length)))
-    overlap = max(0, min(int(overlap), tile - 1))
     if tile >= length:
         return [(0, length)]
+    overlap = max(0, int(overlap))
+    if overlap >= tile:
+        overlap = tile // 2
     step = tile - overlap
     starts = list(range(0, length - tile, step)) + [length - tile]
     return [(s, s + tile) for s in sorted(set(starts))]
@@ -313,7 +324,9 @@ def run(vae_decode, latent: torch.Tensor, tile: int, overlap: int, ram_budget_gb
 
     def sink(y0, rows):
         if state["writers"]:
-            arr = rows[..., :3].numpy() if c >= 3 else rows.numpy()
+            # the writers declare RGB: a 1- or 2-channel decode is written as grey (its first channel), not as a
+            # file whose rows are too short for its header (L9.447)
+            arr = (rows[..., :3] if c >= 3 else rows[..., :1].expand(-1, -1, -1, 3).contiguous()).numpy()
             for i, wr in enumerate(state["writers"]):
                 wr.write_rows(y0, arr[i])
         if state["preview"] is not None:
@@ -337,6 +350,8 @@ def run(vae_decode, latent: torch.Tensor, tile: int, overlap: int, ram_budget_gb
         f"host RAM: band {info['band_bytes'] / 1024 ** 2:.1f} MiB; full float result {full_bytes / 1024 ** 2:.1f} MiB "
         f"-> {fate}",
     ]
+    if int(overlap) >= int(tile) and info["tiles"] > 1:
+        lines.append(f"NOTE: overlap {overlap} is not smaller than the tile ({tile}); half a tile was used instead")
     if state["paths"]:
         lines.append(f"wrote {len(state['paths'])} {file_format} file(s): {state['paths'][0]}"
                      + (f" ... {state['paths'][-1]}" if len(state["paths"]) > 1 else ""))
@@ -373,11 +388,17 @@ class MiniMaxH3_TiledVAEDecodeStream(io.ComfyNode):
             ],
             outputs=[io.Image.Output(display_name="IMAGE", tooltip="The decoded image when it fits ram_budget_gb, otherwise a preview of at most 1024 px."), io.String.Output(display_name="paths", tooltip="One written file path per line (one file per frame); empty when file_format is none."),
                      io.String.Output(display_name="report", tooltip="Tile grid, overlap, scale, memory use and where the files went.")],
+            # L9.447: it writes files, so it must run when only the files are wanted (nothing wired to its outputs)
+            is_output_node=True,
+            hidden=[io.Hidden.prompt, io.Hidden.unique_id],
         )
 
     @classmethod
     def execute(cls, vae, samples, tile_size=64, overlap=16, ram_budget_gb=4.0, file_format="none",
                 filename_prefix="h3_decode/h3") -> io.NodeOutput:
+        if file_format == "none" and not output_is_wired(cls):
+            return io.NodeOutput(torch.zeros((1, 64, 64, 3)), "", "nothing to do: no output is connected and "
+                                 "file_format is none")
         out_dir = None
         if file_format != "none":
             import folder_paths

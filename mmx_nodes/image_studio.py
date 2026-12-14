@@ -641,6 +641,21 @@ class MiniMaxH3_TextToImagePrepare(io.ComfyNode):
                                  tooltip="On: prefixes the prompt with fixed instructions for one finished still "
                                          "(no collage, motion, cuts or audio). Off: the prompt is used as typed. "
                                          "Does not change sampling."),
+                # L9.470: appended last AND optional (old workflows/API prompts keep their values); default off =
+                # the conditioning is unchanged. EXPERIMENTAL, ported from KJNodes MiniMaxH3PromptWeight.
+                io.Boolean.Input("empty_image_conditioning", default=False, optional=True,
+                                 tooltip="EXPERIMENTAL (KJNodes 'text with empty image'): a black picture's vision "
+                                         "tokens are added in front of the prompt from start to end percent of "
+                                         "sampling; text only after. Upstream says it softens the hard "
+                                         "text-to-image look; not measured here. Off = unchanged."),
+                io.Float.Input("empty_image_start_percent", default=0.0, min=0.0, max=1.0, step=0.001,
+                               optional=True,
+                               tooltip="Empty-image conditioning: start of the sampling range with the picture "
+                                       "tokens."),
+                io.Float.Input("empty_image_end_percent", default=0.25, min=0.0, max=1.0, step=0.001,
+                               optional=True,
+                               tooltip="Empty-image conditioning: end of the range (0.25 = the first 2 of 6 steps). "
+                                       "End <= start = off."),
             ],
             outputs=[
                 io.Conditioning.Output("positive",
@@ -663,13 +678,24 @@ class MiniMaxH3_TextToImagePrepare(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, clip, prompt, width, height, quality_profile, optimize_for_still) -> io.NodeOutput:
+    def execute(cls, clip, prompt, width, height, quality_profile, optimize_for_still,
+                empty_image_conditioning=False, empty_image_start_percent=0.0,
+                empty_image_end_percent=0.25) -> io.NodeOutput:
         cond, latent, _src, frames, image_prompt, report = _prepare_image_common(
             clip=clip, vae=None, mode="text_to_image (FL2VA)", prompt=prompt,
             width=width, height=height, frame_preset=quality_profile,
             optimize_prompt=optimize_for_still, preserve_strength=0.75,
             source_fit="crop_center", reference_size="match_generation_area", source_image=None,
         )
+        if empty_image_conditioning:
+            from mmx_utils import empty_image_cond
+            s0, s1 = float(empty_image_start_percent), float(empty_image_end_percent)
+            if s1 > s0:
+                cond = empty_image_cond.with_empty_image(clip, cond, s0, s1)
+                report += (f" EXPERIMENTAL empty-image conditioning: black picture tokens {s0:.3f}-{s1:.3f} "
+                           f"of sampling, text only outside (KJNodes port; no quality evidence).")
+            else:
+                report += " Empty-image conditioning skipped: end_percent <= start_percent."
         return io.NodeOutput(cond, latent, frames, image_prompt, report)
 
 

@@ -178,7 +178,7 @@ function rebuild(st, node) {
   updateChannelChips(st, ch);
   const mode = ch.inpaint
     ? "inpaint — all 49 channels carry data"
-    : "structural only — visibility filled with ONES, so nothing reads as a hole";
+    : "structural only — inpaint channels empty";
   st.modeLine.setText(mode, "default");
 
   st.chart.setState("ready");

@@ -117,7 +117,7 @@ class NGCollect(io.ComfyNode):
         decode_audio = audio_nodes().vae_decode_audio
         frames, sound, issues = collect.collect_chunks(
             latents, project.plan, lambda video: _decode_video(vae[0], video), lambda audio: decode_audio(audio_vae[0], {"samples": audio}),
-            restore_audio=lambda index, wave, rate: audio_locks.restore_waveform(chunks[index], wave, rate),
+            restore_audio=_audio_restorer(chunks),
             restore_picture=_picture_restorer(chunks, smooth_source_join))
         # A list input: an empty field in a hand-built loop arrives as [""] (2026-10-18: Collect failed with JSONDecodeError).
         if resume_settings and resume_settings[0]:
@@ -130,6 +130,13 @@ def _jobs_of(chunks):
     if [job.index for job in chunks] != list(range(len(project.plan.chunks))) or any(job.project is not project for job in chunks):
         raise ValueError("Connect the complete, ordered Project Chunks list from the same Director to Collect.")
     return project
+
+
+def _audio_restorer(chunks):
+    """None when no chunk has a Lock reference, so Collect's join crossfade runs (L9.447: a lambda was always passed)."""
+    if not any(job.compiled.of_kind("lock") for job in chunks):
+        return None
+    return lambda index, wave, rate: audio_locks.restore_waveform(chunks[index], wave, rate)
 
 
 def _picture_restorer(chunks, enabled):
@@ -160,7 +167,7 @@ class NGCollectVideo(io.ComfyNode):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         issues = collect.write_video(path, latents, project.plan, lambda video: _decode_video(vae[0], video),
                                      lambda audio: decode_audio(audio_vae[0], {"samples": audio}),
-                                     restore_audio=lambda index, wave, rate: audio_locks.restore_waveform(chunks[index], wave, rate),
+                                     restore_audio=_audio_restorer(chunks),
                                      restore_picture=_picture_restorer(chunks, smooth_source_join))
         return io.NodeOutput(InputImpl.VideoFromFile(path), "\n".join(str(i) for i in issues))
 

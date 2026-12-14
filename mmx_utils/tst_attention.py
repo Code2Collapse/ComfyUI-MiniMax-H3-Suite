@@ -87,10 +87,16 @@ def attention_override(state: dict, inner=None):
         lw = 0.5 - 0.5 * math.cos(math.pi * layer / (layers - 1)) if layers > 1 else 1.0
         sw = 0.5 + 0.5 * math.cos(math.pi * step / (total - 1)) if total > 1 else 1.0
         v0 = s - frames * rows
-        tension = spectral_tension(qt, _unwrap(k), v0, frames, rows)
-        gamma = torch.exp(tension * (state["tau"] * lw * sw))
-        if state["tau"] != 0.0:
-            qt[0, :, v0:].mul_(gamma.to(qt.dtype)[:, None, None])
+        kt = _unwrap(k)
+        tension, gamma = [], []
+        for i in range(qt.shape[0]):                        # every batch row by its own frames (L9.447: only row 0 was)
+            ti = spectral_tension(qt[i:i + 1], kt[i:i + 1], v0, frames, rows)
+            gi = torch.exp(ti * (state["tau"] * lw * sw))
+            if state["tau"] != 0.0:
+                qt[i, :, v0:].mul_(gi.to(qt.dtype)[:, None, None])
+            tension.append(ti)
+            gamma.append(gi)
+        tension, gamma = torch.cat(tension), torch.cat(gamma)
         st = state["stats"]
         g = gamma.detach().float()
         st["calls"] += 1

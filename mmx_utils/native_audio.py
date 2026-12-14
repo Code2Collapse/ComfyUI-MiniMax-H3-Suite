@@ -76,6 +76,15 @@ def prepare_mono_batch_waveform(audio: Mapping[str, Any]) -> tuple[torch.Tensor,
     return wav[:1].clone(), int(audio["sample_rate"])
 
 
+def stereo_waveform(waveform: torch.Tensor) -> torch.Tensor:
+    """[B, C, L] -> [B, 2, L]: the H3 audio VAE folds the channels into the batch, so a mono clip came out as a
+    [B, 32, 1, T] latent beside H3's [B, 32, 2, T] stream (L9.447). Mono is doubled, more than 2 keeps the first 2."""
+    ch = int(waveform.shape[1])
+    if ch == 1:
+        return waveform.repeat(1, 2, 1)
+    return waveform[:, :2] if ch > 2 else waveform
+
+
 def fit_waveform_to_vae_rate(
     waveform: torch.Tensor,
     sample_rate: int,
@@ -136,8 +145,12 @@ def build_video_only_denoise_masks(
     video_latent: torch.Tensor,
     audio_latent: torch.Tensor,
     existing: torch.Tensor | None = None,
+    locked_ticks: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Audio locked clean (mask=0); video denoises where it is allowed to.
+
+    ``locked_ticks``: only the first N audio latent steps hold real sound; the rest is mask 1 (generated), so a song
+    shorter than the clip does not pin an all-zero latent - which is not silence - as its ending (L9.447).
 
     `existing` is a region mask already on the latent - a face or head mask
     from a swap. Without it the video mask is all ones, which is right for a
@@ -146,6 +159,8 @@ def build_video_only_denoise_masks(
     video_mask = (torch.ones_like(video_latent) if existing is None
                   else existing.to(video_latent.dtype).clone())
     audio_mask = torch.zeros_like(audio_latent)
+    if locked_ticks is not None and 0 <= int(locked_ticks) < int(audio_latent.shape[-1]):
+        audio_mask[..., int(locked_ticks):] = 1.0
     return video_mask, audio_mask
 
 
@@ -183,6 +198,7 @@ def build_audio_lock_report(
     audio_duration_s: float,
     clip_duration_s: float,
     fit_note: str,
+    tail_generated: bool = False,
 ) -> str:
     lines = [
         f"input sample rate: {input_sample_rate} Hz",
@@ -190,7 +206,8 @@ def build_audio_lock_report(
         f"resample: {'yes' if resampled else 'no'}",
         f"audio duration: {audio_duration_s:.3f}s",
         f"clip duration: {clip_duration_s:.3f}s",
-        "video-only denoising: in effect (audio noise mask all-zero)",
+        "video-only denoising: in effect (audio noise mask all-zero)" if not tail_generated else
+        "video-only denoising: in effect where there is sound (audio noise mask 0); after it the audio is generated",
     ]
     if resampled and input_sample_rate != vae_sample_rate:
         lines.append(
@@ -232,7 +249,7 @@ def lock_audio_chunk_into_latent(
     video_latent, target_audio = assert_h3_av_latent(av_latent)
     waveform, input_sr = prepare_mono_batch_waveform(audio_chunk)
     vae_rate = int(getattr(audio_vae, "audio_sample_rate", 32000))
-    waveform, vae_rate, _ = fit_waveform_to_vae_rate(waveform, input_sr, vae_rate)
+    waveform, vae_rate, _ = fit_waveform_to_vae_rate(stereo_waveform(waveform), input_sr, vae_rate)
     # whole 1/40 s ticks: core's encode centre-crops otherwise and the locked sound sat up to 12.5 ms early (Z5)
     from .h3_geometry import pad_waveform_to_audio_hop
     waveform, _ = pad_waveform_to_audio_hop(waveform, vae_rate)
@@ -246,7 +263,8 @@ def lock_audio_chunk_into_latent(
 
 
 def patch_model_audio_lock(model: Any) -> Any:
-    """Clone MODEL and set upstream's minimax_h3_lock_audio_clean flag."""
+    """Clone MODEL and set upstream's minimax_h3_lock_audio_clean flag. Nothing in ComfyUI core or this suite reads
+    it (checked 2026-12-10, core 0.47): the lock itself is the audio noise mask. Kept for graphs that look for it."""
     patched = model.clone()
     transformer_options = patched.model_options.get("transformer_options", {}).copy()
     transformer_options["minimax_h3_lock_audio_clean"] = True

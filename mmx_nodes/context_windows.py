@@ -39,7 +39,7 @@ class MiniMaxH3_ContextWindows(io.ComfyNode):
                 "H3 will not render an arbitrarily long shot in one go, so length "
                 "comes from tiling it with windows that overlap and are then "
                 "stitched. The tiling is not free choice: a legal window is "
-                "n %% 17 == 5 frames and every window after the first must start "
+                "n % 17 == 5 frames and every window after the first must start "
                 "on a 17-frame cycle boundary.\n\n"
                 "The schedule also lists each window's start on H3's 40 Hz "
                 "temporal RoPE timeline (start_frame * 40/24), for reference only. "
@@ -64,7 +64,7 @@ class MiniMaxH3_ContextWindows(io.ComfyNode):
                     "window_frames", default=141, min=5, max=100_000,
                     tooltip="Frames per pass - how much H3 renders at once, which "
                             "is bounded by VRAM. Snapped up to the nearest legal "
-                            "length (n %% 17 == 5) because a window off the grid "
+                            "length (n % 17 == 5) because a window off the grid "
                             "does not tile onto the latent rows at all. 141 "
                             "(about 6 s) is H3 Context Window Sampling's default; "
                             "81 fits 8 GB comfortably, 217 gives longer coherent "

@@ -24,7 +24,7 @@ Every node shows its stage, its run status and H3 errors in plain English. That 
 | **H3 Legal Scheduler** (P3) | Validate sigma schedule; rejects SplitSigmas |
 | **H3 Sigma Shift (Ratio Locked)** (P1) | ModelSamplingAV with video/audio ratio lock (default 4 = 12/3) |
 | **H3 Per-Frame Denoise** (P6) | Face-size-driven per-frame noise_mask strength |
-| **H3 Block Cache (T8)** (P9) | Dual-metric F1B0 block cache; `cache_device` default `cpu` |
+| **H3 First-Block Cache**, mode `t8` (P9) | Former H3 Block Cache (T8): dual-metric F1B0 block cache; `cache_device` default `cpu`. Old T8 nodes and API prompts migrate automatically (D0.48 slice 11) |
 | **H3 Sigma Inspector** (P2) | Read-only σ table report (no JS plot in this slice) |
 | **H3 OCIO Bridge** (I1) | Scene-linear ↔ display via OCIO (HDR-safe, no clamp) |
 | **H3 Color Round-Trip QC** (W4) | Display round-trip error probe with HDR gate |
@@ -203,6 +203,10 @@ A long H3 job is planned once and then runs by itself. You no longer queue every
   - A run that dies mid-segment is retried on the next click.
   - An assembly that dies is finished on the next click.
   - A rejected segment is never used as continuation context.
+
+### Job status over HTTP (read only, 2026-12-08)
+
+Two routes show the jobs under `output/h3_jobs`: `GET /mmx/h3/jobs` lists them newest first, and `GET /mmx/h3/jobs/{name}` shows one job: state, segments, last accepted segment, lock, retries, QC summary and outputs (id, sha256, size). Opening a job never writes to it. Paths are shown relative to the job folder and secret-looking values are replaced with `<redacted>`. Add `?since=<token>` to get `{"unchanged": true}` when nothing changed. Only requests from this machine are answered; set `MMX_H3_DASHBOARD_REMOTE=1` to allow others. The **H3 Jobs** sidebar tab shows them: job list, status, stage and segment timelines. It never reads your graph. When the server saves a job it sends a small `mmx.h3.job` event, and an open tab refreshes that job at once with one request. Polling is now only a fallback: a running job that has sent no event for 10 s is checked every 3 s, any other job every 8 s, and nothing is requested while the tab is closed. Click a segment bar to see its attempts (seed, QC verdict and score, reason), takes, retry history and plan settings. **Job details** shows the reference bank, the job configuration and crash recoveries. Actions (accept, reject, retry) are not built yet.
 
 ## Long generative video: shots, references, subject memory (2026-11-01)
 
@@ -442,6 +446,38 @@ In 22-25 the generation hears each window's own sound (H3 Frame Window Reader's 
   `candidate`, `props` / `locked_props`.
 - Its outputs: job, track, anchor and prop statuses, the gallery, the track preview and the anchor sheet.
 
+### Fixed 2026-12-11: bug hunt (L9.447)
+- 57 checked fixes in audio, sampling, crop / mask, file and QC nodes; each has a test. New refusals: a mask with fewer
+  frames than the clip, LoRA output names outside the loras folder, HDR folders outside the media roots when other
+  machines can reach the server.
+- Six nodes (H3 Director, H3 Director Studio, NG Chunk Sequence, Enhance Prompt, H3 Vision, Detail Match) start with a
+  fixed seed. A seed hidden in a closed section does not change on Queue; its chip says "Seed (paused)".
+- H3 Swap Control no longer grows after undo; example workflows were saved again with measured node sizes.
+- Plain messages instead of raw errors in H3 Remake Prefix, H3 AI Request, NG Chunk Sampling and NG Resume Chunk.
+
+### Fixed 2026-12-10: panels stay inside their node in Nodes 2.0 (L9.493)
+
+- In Nodes 2.0 the chart and preview panels (Sigma Inspector, HDR Train IC-LoRA, Tone Compensate, Pose Puppeteer,
+  Subject Crop, Drift QC and the other house panels) kept their content height instead of the row height. After a
+  resize, inside a subgraph or after a reload they covered the controls above them and the status strip, and ran up
+  to 76 px past the bottom of the node. The panel now fills its row exactly. The classic canvas is unchanged.
+- **Tone Compensate**: the seam-drift header no longer shows a lone "—" (it looked like a button) before the first
+  run.
+- **H3 Director Output**: the node is tall enough for its note and settings (the text ran 82 px past the bottom
+  edge); longer text scrolls inside the panel.
+
+### Fixed 2026-12-09: clear messages, Esc, node sizes (L9.493)
+
+- **H3 AI Suggestion**, **H3 Job Commit** and **H3 QC Gate** no longer stop with a raw `JSONDecodeError` / `KeyError`
+  when their JSON input is empty, typed by hand or incomplete. The message names the input and says what to connect.
+- **H3 HDR Dataset · Fetch Hugging Face** checks `repo_id` (owner/name) before it starts the job; the message has no
+  traceback.
+- **H3 Face Track Crop** says that the `ultralytics` package is missing and how to install it.
+- **H3 Studio**: Esc closes the Settings dialog, wherever the keyboard focus is (it closed only on Done).
+- **H3 AI Loader**: the node is tall enough for its panel (the panel ran 16 px past the bottom edge).
+- **H3 Guide**: the guide's pictures cannot be dragged onto the canvas any more (that sent the picture's URL to
+  ComfyUI's image upload, which answered HTTP 500).
+
 ### Fixed 2026-11-23: no pixel offset on V2V
 
 Measured with `tools/h3_zero_offset_bench.py` (odd-sized synthetic plates, the real nodes, the VAE replaced by a
@@ -456,6 +492,18 @@ stand-in with core's geometry); details and numbers in `docs/PLAN_h3_zero_offset
 - **Masks on the right cells.** Mask Prep and Mask To Latent Space use the same cells as the VAE for frames off the
   16 px grid, so no masked pixel is left un-regenerated.
 - **Detail Reinject** returns an unchanged region unchanged (it used to double the plate's detail).
+- **Detail Reinject can follow the face** (`align`, default `none (as before)`, needs OpenCV). Use it when the
+  generated jaw or head is not exactly where the plate's is: the plate's folds and skin detail are moved onto the
+  generated face, and an open mouth or a covered area keeps the generated picture. Same actor only.
+  - `optical flow`: the best choice, nothing extra to connect.
+  - `landmarks`: uses the face points instead. Connect `plate_pose` and `generated_pose`, each from Face Landmarks run on
+    those frames.
+
+  On two source clips moved 1 to 8 frames, the fold match was 0.97-0.99 with `optical flow`, 0.95-0.99 with
+  `landmarks` and 0.55-0.92 at the same pixel. Leave it on `none` when nothing moved (the same pixel is then slightly better).
+  On two finished H3 renders (one clip, same actor): `optical flow` raised the fold match of the lower face from 0.28 to
+  0.37 and from 0.43 to 0.54 with clean lips. `none` scored higher (0.40 and 0.72) but tore or doubled the lips where
+  the mouth was a few pixels off, so look at the mouth before you choose it.
 - **Sound in sync.** The kept soundtrack is no longer encoded up to 12.5 ms early.
 - Outside the edit, every chain returns the plate bit-exact (measured 0/255 before and after).
 - **One crop for a whole job.** H3 Subject Crop has two new optional inputs, `bboxes` and `bboxes_first_frame`: wire
@@ -567,6 +615,26 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   crop mask bit-exact (the feather runs inside the mask edge), `soft mask edge` blends by the mask's own values,
   `whole crop` replaces the box. A `report` / `ledger_json` say per frame what was kept exactly, blended and replaced
   and the largest change measured where the original was kept (0 = bit-exact).
+- **H3 Subject Uncrop** `colour_lock` (appended, off by default; L9.512): `match` learns the colour difference between
+  the generated crop and the plate from unchanged pixels around the mask and removes it; `match + edge` also
+  evens out what is left at the mask edge. Robust to new shadows, bounce light and smoke in the ring, steady over time,
+  reset at cuts; pixels outside the mask stay bit-exact in the protecting modes and values above 1 survive.
+  `hide_old_subject` (on with the lock, `exact outside mask` only) shortens the feather where it would show the OLD
+  subject through the new one; it changes no colour. On two real H3 renders (feather 16) that was the main cause of a dark
+  or coloured rim: 47 % and 34 % of the old picture on average 2-14 px inside the mask, 11 % and 7 % with the lock. That is
+  an average: the outermost 2-6 px still hold about 20 % (62-72 % with the long feather), and the first 2 px about half,
+  because the edge itself stays 2 px soft. The price: a little more of the generated background shows right inside the
+  mask edge (its difference from the plate there goes from 0.9 to 1.3 and 0.8 to 1.1, Oklab x100).
+  **Wide feathers.** `feather` is the depth of the blend INSIDE the mask, so 32 or 48 without this control mixes the old
+  subject far into the new one (at 48: 59-60 % of it 18-24 px deep, and an arm or a neck narrower than 2x the feather
+  never becomes fully new). With `hide_old_subject` = 1 that is 2 % or less from 18 px on, but 17-20 % is left 6-12 px
+  deep at 32 and 48 against about 10 % at 16. A wide feather is for hiding a background seam; for a replaced subject 8-16
+  is the better choice. Where H3 drew past the mask (a sleeve, a coat hem) the subject is cut at the mask edge and the
+  old one can still show faintly in the first 12-20 px: grow the mask and render again. `rim_colour_cleanup` (off) takes out a thin coloured halo whose colour is found
+  nowhere else near it; a real trim that exists only on the rim fades too. Bounce light still ends at the mask edge:
+  outside it the plate stays exact. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
+  after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
+  that needs a larger mask and a new render, no composite can fix it.
 - **H3 Drift QC** placement (appended inputs `source_subject_mask`, `output_subject_mask`, `bboxes`; output
   `placement_json`): where the new subject sits against the old one - centre and box-edge shift per frame, in plate
   pixels with the crop boxes.
@@ -696,7 +764,7 @@ be no bigger than the room the crop and the mask leave. Measured with MVEx / H3 
 C2C workspace): a head 1.3x the original has 86 % of its area in the regenerated region, 1.5x only 67 % - the model
 has to draw it smaller.
 
-**Head Size Mode** on **H3 Subject Crop** / **H3 Subject Crop (Advanced)** (owner decision 2026-10-13) makes the
+**Head Size Mode** on **H3 Subject Crop** (every mode, including tracked / zoomed (advanced)) (owner decision 2026-10-13) makes the
 room explicit:
 - `head_size_mode`: **match character proportions** (default) - room for the new character's own head-to-body ratio,
   anchored at the chin; or **keep original composition** - the original performer's head size and position.
@@ -709,8 +777,44 @@ room explicit:
 With nothing connected and `head_scale` 0 the crops are bit-identical to before. When a pose / depth control runs
 next to a latent mask, use **H3 Mask-Aware ControlNet** instead of the core apply (core adds the control to the kept
 plate too).
-**H3 Swap Control** renders only brows / eyes / nose / mouth so the control carries the performance, not the
-original skull. Quality effects are not yet A/B-tested on H3 weights.
+**H3 Swap Control** draws the jaw, brows, eyes, pupils, nose and mouth of the original performance as lines, and makes
+the matching mask (`drive_jaw` / `drive_mouth` leave a group out). First H3 renders: see the table below.
+- **Wired to CustomNodePacks' Face Landmarks with default settings it draws no face.** That node scores good faces
+  about 0.2, under the 0.3 `confidence_gate`. The node now says so in red after a run and offers **Use gate 0.05** (one
+  click, then run again). Or set `strength_pose_confidence_mode` = `detector style` on Face Landmarks. Your gate is
+  never changed for you, so saved workflows give the same pictures as before.
+- `swap_scope` = `lower_face` (new): mouth, chin, jaw and lower cheeks may change, with room below the chin for the jaw
+  to drop (`jaw_drop_margin`, 0.25 of the eye-to-chin distance).
+
+**What H3 can and cannot take from face landmarks**
+
+- H3 has no landmark or face input. Points do nothing until **H3 Swap Control** draws them as lines and the lines go
+  through **H3 Mask-Aware ControlNet** (the H3 Fun ControlNet model).
+- Lines carry **shape only**: head turn, chin height, mouth opening, where the eyes look.
+- Lines do **not** carry skin folds, cheeks, pores or the small textures that move when a person talks. Those can only
+  come from the filmed picture: a source latent with partial denoise, or **H3 Detail Reinject** (same actor).
+- A mask decides what may move. With `lips` the chin is locked, so the jaw cannot drop. Use `lower_face` for speech.
+- The mouth must be large enough: H3 works in 32 x 32 px blocks. Crop the face closer when the mouth is under about
+  5 blocks (160 px) wide.
+- **Measured on H3** (2026-12-11): one talking clip, 124 frames at 768 x 768, sound kept, H3 hybrid int8, Union 2.0 at
+  strength 1. "Off" is how far the face points are from the filmed ones. Mouth, jaw and fold columns: 1 = moves exactly
+  as filmed, 0 = unrelated. Folds are the small skin movements of the lower face.
+
+  | What steers the face | Off | Mouth | Jaw | Folds | Seeds |
+  |---|---|---|---|---|---|
+  | No control, sound only | 45.8 px | 0.88 | 0.74 | 0.12 | 3 |
+  | Black control (no line drawn) | 39.6 px | 0.83 | 0.76 | 0.16 | 1 |
+  | Face lines (H3 Swap Control) | 5.9 px | 0.92 | 0.92 | 0.28 | 1 |
+  | HED edges | 5.2 px | 0.92 | 0.91 | 0.31 | 1 |
+  | Depth | 7.8 px | 0.90 | 0.90 | 0.27 | 1 |
+  | Filmed latent, denoise 0.50, `lower_face` mask | 2.3 px | 0.91 | 0.96 | 0.44 | 3 |
+  | Filmed latent, denoise 0.50, `lips` mask | 1.4 px | 0.97 | 1.00 | 0.73 | 3 |
+  | H3's VAE alone (the ceiling) | 0.6 px | 1.00 | 1.00 | 0.88 | 1 |
+
+  So the lines do steer mouth and jaw, about as well as HED or depth. They bring little of the folds: for the same actor
+  keep the filmed latent and mask `lower_face` (or `lips` when the jaw may stay as filmed). One clip only, and one seed
+  for each control: read it as a direction, not a guarantee. No visual vote has been made.
+  More seeds for the controls: NOT RUN.
 
 ### Six character-replacement workflows
 
@@ -797,6 +901,12 @@ Wire it after the model loader (after H3 Mask-Aware ControlNet if you use one) a
 `docs/character_replacement.md`. Measure it with `tools/h3_replace_bench.py` before you rely on it. Tested on CPU:
 the bias equals a dense-mask attention to 1e-5, and through core's own H3 attention module to 1e-4.
 
+**Reference guidance (experimental, opt-in, 2026-12-07).** Three optional inputs at the end: `reference_guidance`
+(default 0 = off, nothing installed, saved workflows unchanged), `guidance_start_percent`, `guidance_end_percent`.
+Above 0 the model output becomes v + w * (v with references - v without references); keyframes / the I2V first frame
+stay in both passes. Works at cfg 1 and independently of `enabled`; costs one extra model pass per step inside the
+window. Not A/B-tested on H3 weights: no quality claim. High values may copy the reference's pose or background.
+
 ## H3 Prompt Writer (node, 2026-11-23)
 
 A workflow node that writes a MiniMax H3 prompt in the official format, looking at what you connect. It replaces the
@@ -834,6 +944,14 @@ floating window of the H3 Prompt Writer extension (MIT, ported; see CREDITS.md).
 - Tested here: unit tests on CPU (template for all modes, audit and repair, provider payloads on recorded HTTP, key
   rules, download gate, a tiny random transformers model). Not tested here: real cloud APIs, large local models, prompt
   quality on real H3 renders.
+
+**Judge adherence (2026-12-07).** Optional `task` combo (`write prompt` default = as before; `judge adherence`), with
+inputs `judge_frames` (IMAGE), `judge_prompt` (blank = brief) and `judge_samples` (default 8). A vision model rates
+each clause of the prompt against frames sampled from the clip (present / partial / absent) and suggests a repaired
+prompt. New outputs `judge_json` and `adherence_score` (0..1; -1 = NOT RUN: no frames, unparseable reply, or
+writing). The node never loops; re-queue with the repair yourself. New preset **Qwen4 35B-A3B** is capability-gated:
+it runs only when the installed transformers has `qwen4_moe` (checked at run time, never at import); otherwise the
+node says so. Not tested here on real renders or the Qwen4 weights.
 
 ## MiniMax H3 Prompt Writer v2
 
@@ -1382,6 +1500,17 @@ python run_tests.py
 One test file per `mmx_nodes/` and `mmx_utils/` module. CPU-only; no weights required. CI boots ComfyUI with this
 pack and fails on an import failure, no registered node or a traceback from the pack (`.github/c2c_boot_check.py`).
 
+## Fix 2026-12-10: settings read fresh, video tags that are not UTF-8
+
+- C2C settings: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
+- Video reading: a file whose title or other tags are not UTF-8 loads instead of failing, also with PyAV 19. ProRes colour tags are kept on PyAV 19.
+
+## Shared editor window and text size (2026-12-11)
+
+- The shared C2C interface files are up to date with ComfyUI-CustomNodePacks (this pack keeps its own Nodes 2.0 row fix in `node_panel.js`): the smallest labels are 11 px instead of 10 px (chart ticks, help badge, chips).
+- The shared editor window can now belong to a node: Cancel puts the old values back, Save is one undo step, and a node deleted while the window is open is reported instead of written. No node of this pack uses that yet. Saved workflows are unchanged.
+- The bundled pose models (`mmx_vendor/wap_pose`) match ComfyUI-WanAnimatePreprocessV2 again: they can report which ONNX provider was used. The result is the same.
+
 ## Licence
 
 Ported utilities carry upstream licence headers and `# PORTED FROM:` provenance lines.
@@ -1426,3 +1555,24 @@ shown. Saved workflows are unchanged.
 When you queue again with unchanged inputs (after a reload or switching tabs), ComfyUI serves the nodes from its cache
 and used to leave their panels empty. Now the panels show their last result again without re-running anything, and the
 status line says "cached - last result". If the run stops before the end, it says so; the next queue brings it back.
+
+## H3 Subject Crop absorbs H3 Subject Crop (Advanced) (2026-12-07)
+
+H3 Subject Crop (Advanced) is now part of H3 Subject Crop. Pick the mode `tracked (advanced)` or `zoomed (advanced)`;
+the controls and defaults are the same as on the old node. A new last input, `mask_threshold` (default 0.1, the value
+Subject Crop always used), is also available. Saved workflows (subgraphs too) and API prompts that use the old node
+are converted automatically when they load, with the same values and the same outputs (bit-identical in tests).
+
+## H3 image: JSON prompting and empty-image conditioning (2026-12-07)
+
+- **H3 Prompt Writer `output_format`** (optional, default `text`): `json (H3 image)` makes the writer return a
+  structured JSON prompt (schema `c2c.h3_prompt.v1`), validated and repaired (code fences, trailing commas,
+  surrounding text). Old saved workflows keep every value; `text` returns exactly the old prompt.
+- **H3 Text to Image Prepare, experimental:** `empty_image_conditioning` (off by default) with
+  `empty_image_start_percent` / `empty_image_end_percent` (0.0 / 0.25) adds black-image tokens to the conditioning
+  for that part of sampling, then text only. Ported from kijai's KJNodes (GPL-3.0, credited in CREDITS.md).
+  Off = identical conditioning to before. No quality claim yet: a GPU A/B has not been run.
+
+## Shared C2C interface files synced (2026-12-12)
+
+- Nodes 2.0: C2C panels fill their row, a new node keeps the height it is shown with, and the ? help button sits in the node header instead of over the first control (shared files match ComfyUI-CustomNodePacks, L9.516). Saved workflows are unchanged.

@@ -122,10 +122,14 @@ class MiniMaxH3_PerFrameDenoise(io.ComfyNode):
 
         lo = float(face_px_small) if scale_mode == "absolute_px" else float(face.min())
         hi = float(face_px_large) if scale_mode == "absolute_px" else float(face.max())
+        # named by face size, not by value: with the large-face strength the higher one the labels were swapped (L9.447)
+        first, last = strength.max(), strength.min()
+        if float(strength_large_face) > float(strength_small_face):
+            first, last = last, first
         report = (
             f"per-frame denoise: face {face.min():.0f}-{face.max():.0f}px, ramp "
             f"{lo:.0f}-{hi:.0f}px ({scale_mode}) -> strength "
-            f"{strength.max():.2f} (smallest) .. {strength.min():.2f} (largest)\n"
+            f"{first:.2f} (smallest) .. {last:.2f} (largest)\n"
             f"mean {strength.mean():.2f} over {len(strength)} frames, "
             f"{latent_t} latent steps, gamma={gamma}"
         )

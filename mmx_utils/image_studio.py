@@ -425,12 +425,16 @@ LARGE_DECODE_PIXELS = 16 * MEBIPIXEL
 
 def _large_note(width: int, height: int) -> str:
     """Report note for big canvases (C2C 2026-12-04): what one decoded float32 frame costs, and to decode tiled."""
+    side = ""
+    if max(width, height) > 32768:
+        side = (f" | WARNING: {max(width, height)} px is longer than the 32768 px the H3 Image Prepare nodes take - lower "
+                "the megapixels or use a less extreme aspect ratio")
     if width * height <= LARGE_DECODE_PIXELS:
-        return ""
+        return side
     gb = width * height * 3 * 4 / 1e9
     over = " - over the 300 MP cap" if width * height > 300 * MEBIPIXEL else ""
     return (f" | LARGE{over}: one decoded frame is ~{gb:.1f} GB float32 RAM; decode with a tiled VAE decode "
-            "(H3 Tiled VAE Decode (Stream) or core VAE Decode (Tiled)), not plain VAE Decode")
+            "(H3 Tiled VAE Decode (Stream) or core VAE Decode (Tiled)), not plain VAE Decode" + side)
 
 
 def first_stable_edit_frame(images: torch.Tensor, max_side: int = 256) -> Tuple[int, float]:

@@ -1,12 +1,12 @@
-"""P9 — H3 Block Cache T8 (Apache port)."""
+"""P9 — H3 Block Cache T8 (Apache port). Since D0.48 slice 11 it runs as H3 First-Block Cache mode "t8"."""
 
 from __future__ import annotations
 
+import inspect
 import logging
 import sys
 from pathlib import Path
 
-from comfy_api.latest import io
 
 # Deep H3 model imports are OPTIONAL AT IMPORT TIME.
 #
@@ -136,6 +136,27 @@ def _cleanup_short_circuited_prefetch(model: MiniMaxH3Model):
         return
 
 
+def _final_layer_takes_pdd_args(final_layer) -> bool:
+    """Core 2026-11-10 (ede4e5fe8, MiniMax-H3-image / PDD heads) made FinalLayer.forward
+    (x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids); older cores take the first four only."""
+    try:
+        return "grids" in inspect.signature(final_layer.forward).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _call_final_layer(model, hit, sigma_video, shift_video, shift_audio, transformer_options):
+    """The cache-hit final layer, called exactly as core's MiniMaxH3Model.forward calls it."""
+    final_layer = model.final_layer
+    if not _final_layer_takes_pdd_args(final_layer):
+        return final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment)
+    from comfy.ldm.minimax.model import pdd_grid
+
+    grids = (pdd_grid(final_layer.pdd_steps, shift_video), pdd_grid(final_layer.pdd_steps, shift_audio))
+    return final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment, sigma_video,
+                       transformer_options.get("sample_sigmas"), grids)
+
+
 def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
     try:
         return executor(*args, **kwargs)
@@ -150,7 +171,11 @@ def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
         padded_video = comfy.ldm.common_dit.pad_to_patch_size(video_x, model.patch_size)
         latent_t, latent_h, latent_w = padded_video.shape[2:]
 
-        video_rows, audio_rows = model.final_layer(hit.hidden, hit.t_emb, hit.video_segment, hit.audio_segment)
+        sigma_video = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
+        shift_video = float(transformer_options.get("minimax_h3_sigma_shift_video", model.sigma_shift_video))
+        shift_audio = float(transformer_options.get("minimax_h3_sigma_shift_audio", model.sigma_shift_audio))
+        video_rows, audio_rows = _call_final_layer(model, hit, sigma_video, shift_video, shift_audio,
+                                                   transformer_options)
         video_out = unpatchify_video(
             video_rows,
             latent_t,
@@ -162,9 +187,6 @@ def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
         video_out = video_out[:, :, :orig_t, :orig_h, :orig_w]
         audio_out = unpack_audio(audio_rows)
 
-        sigma_video = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
-        shift_video = float(transformer_options.get("minimax_h3_sigma_shift_video", model.sigma_shift_video))
-        shift_audio = float(transformer_options.get("minimax_h3_sigma_shift_audio", model.sigma_shift_audio))
         audio_velocity = _finalize_audio_velocity(
             audio_out,
             sigma_video,
@@ -175,115 +197,66 @@ def h3_block_cache_diffusion_wrapper(executor, *args, **kwargs):
         return [-video_out.to(video_x.dtype), audio_velocity.to(audio_x.dtype)]
 
 
-class MiniMaxH3_BlockCacheT8(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MiniMaxH3_BlockCacheT8",
-            display_name="H3 Block Cache (T8)",
-            category="MiniMax H3/Sampling",
-            description=(
-                "H3-specific F1B0 residual cache with dual audio+video metric. "
-                "Patches only block 0 and the last block; refuses if any dit index is already occupied. "
-                "cache_device defaults to cpu for 8 GB VRAM."
-            ),
-            inputs=[
-                io.Model.Input("model",
-                               tooltip=("Native MiniMax H3 MODEL. It is cloned and patched; errors if the model is not "
-                                        "native H3, Spectrum Apply or EasyCache/LazyCache is already on it, or block 0 / "
-                                        "the last block already has a dit replace patch.")),
-                io.Float.Input("residual_diff_threshold", default=0.12, min=0.0, max=1.0, step=0.01,
-                               tooltip=("Relative change of block 0's residual (audio and video scored separately, the "
-                                        "larger counts) below which the cached tail of the remaining blocks is reused. "
-                                        "0 = never reuse; higher = more reuse.")),
-                io.Float.Input("start_percent", default=0.08, min=0.0, max=1.0, step=0.01,
-                               extra_dict={"c2c_section": "Cache"},
-                               tooltip=("Sampling progress (0-1, converted to sigma) at which cache reuse may start. "
-                                        "Must be lower than end_percent.")),
-                io.Float.Input("end_percent", default=0.95, min=0.0, max=1.0, step=0.01,
-                               extra_dict={"c2c_section": "Cache"},
-                               tooltip=("Sampling progress (0-1) after which no cache reuse happens and the cache is "
-                                        "cleared; the remaining steps run every block.")),
-                io.Int.Input("max_consecutive_hits", default=2, min=1, max=10, step=1,
-                             extra_dict={"c2c_section": "Cache"},
-                             tooltip=("Maximum model calls in a row that may reuse the cache before a full forward is "
-                                      "forced to refresh it. 1 = at most every other call is cached.")),
-                io.Combo.Input("cache_device", options=["cpu", "gpu"], default="cpu",
-                               extra_dict={"c2c_section": "Cache"},
-                               tooltip=("Where the cached residual tails and metric samples are stored. cpu = system RAM "
-                                        "(saves VRAM, copies each step); gpu = the model's device.")),
-                io.Int.Input("metric_stride", default=8, min=1, max=32, step=1, extra_dict={"c2c_section": "Cache"},
-                             tooltip=("Subsampling stride (tokens and channels) for the change metric. 1 = compare "
-                                      "every value; higher = cheaper, coarser metric. Does not affect what is cached.")),
-                io.Boolean.Input("verbose", default=False, extra_dict={"c2c_section": "Debug"},
-                                 tooltip=("Logs hit/refresh with the audio and video diff and sigma for every model "
-                                          "call. The cache summary is logged after sampling either way.")),
-            ],
-            outputs=[io.Model.Output("model",
-                                     tooltip=("Clone of the H3 model with the block cache installed (block 0 and last "
-                                              "block patched, sample/diffusion wrappers). Wire it to the sampler."))],
+def install_block_cache_t8(
+    model,
+    residual_diff_threshold,
+    start_percent,
+    end_percent,
+    max_consecutive_hits,
+    cache_device,
+    metric_stride,
+    verbose,
+):
+    """The former H3 Block Cache (T8) node, unchanged (D0.48 slice 11: it now runs as H3 First-Block Cache
+    mode "t8"; the old node id migrates there). Returns the patched clone."""
+    _require_h3_runtime()
+    if start_percent >= end_percent:
+        raise ValueError("MiniMax H3 Block Cache start_percent must be lower than end_percent")
+
+    diffusion_model = model.model.diffusion_model
+    if not isinstance(diffusion_model, MiniMaxH3Model):
+        raise ValueError("MiniMax H3 Block Cache requires a native MiniMax H3 diffusion model")
+    if model.model_options.get(SPECTRUM_BINDING_KEY) is not None:
+        raise ValueError(
+            "MiniMax H3 Block Cache cannot be combined with Spectrum Apply MiniMax H3; use only one acceleration node"
         )
 
-    @classmethod
-    def execute(
-        cls,
-        model,
-        residual_diff_threshold,
-        start_percent,
-        end_percent,
-        max_consecutive_hits,
-        cache_device,
-        metric_stride,
-        verbose,
-    ) -> io.NodeOutput:
-        _require_h3_runtime()
-        if start_percent >= end_percent:
-            raise ValueError("MiniMax H3 Block Cache start_percent must be lower than end_percent")
+    total_blocks = len(diffusion_model.blocks)
+    if total_blocks < 2:
+        raise ValueError("MiniMax H3 Block Cache requires at least two DiT blocks")
 
-        diffusion_model = model.model.diffusion_model
-        if not isinstance(diffusion_model, MiniMaxH3Model):
-            raise ValueError("MiniMax H3 Block Cache requires a native MiniMax H3 diffusion model")
-        if model.model_options.get(SPECTRUM_BINDING_KEY) is not None:
-            raise ValueError(
-                "MiniMax H3 Block Cache cannot be combined with Spectrum Apply MiniMax H3; use only one acceleration node"
-            )
+    transformer_options = model.model_options["transformer_options"]
+    if "easycache" in transformer_options:
+        raise ValueError("MiniMax H3 Block Cache cannot be combined with EasyCache or LazyCache")
 
-        total_blocks = len(diffusion_model.blocks)
-        if total_blocks < 2:
-            raise ValueError("MiniMax H3 Block Cache requires at least two DiT blocks")
+    existing_replacements = transformer_options.get("patches_replace", {}).get("dit", {})
+    install_keys = [("double_block", 0), ("double_block", total_blocks - 1)]
+    check_dit_replace_conflicts_before_install(existing_replacements, install_keys)
 
-        transformer_options = model.model_options["transformer_options"]
-        if "easycache" in transformer_options:
-            raise ValueError("MiniMax H3 Block Cache cannot be combined with EasyCache or LazyCache")
+    model = model.clone()
+    config = H3BlockCacheConfig(
+        residual_diff_threshold=residual_diff_threshold,
+        start_percent=start_percent,
+        end_percent=end_percent,
+        max_consecutive_hits=max_consecutive_hits,
+        cache_device=cache_device,
+        metric_stride=metric_stride,
+        verbose=verbose,
+    )
+    transformer_options = model.model_options["transformer_options"].copy()
+    transformer_options[CACHE_KEY] = H3BlockCache(config, total_blocks)
+    model.model_options["transformer_options"] = transformer_options
 
-        existing_replacements = transformer_options.get("patches_replace", {}).get("dit", {})
-        install_keys = [("double_block", 0), ("double_block", total_blocks - 1)]
-        check_dit_replace_conflicts_before_install(existing_replacements, install_keys)
-
-        model = model.clone()
-        config = H3BlockCacheConfig(
-            residual_diff_threshold=residual_diff_threshold,
-            start_percent=start_percent,
-            end_percent=end_percent,
-            max_consecutive_hits=max_consecutive_hits,
-            cache_device=cache_device,
-            metric_stride=metric_stride,
-            verbose=verbose,
-        )
-        transformer_options = model.model_options["transformer_options"].copy()
-        transformer_options[CACHE_KEY] = H3BlockCache(config, total_blocks)
-        model.model_options["transformer_options"] = transformer_options
-
-        model.set_model_patch_replace(H3BlockPatch(0), "dit", "double_block", 0)
-        model.set_model_patch_replace(H3BlockPatch(total_blocks - 1), "dit", "double_block", total_blocks - 1)
-        model.add_wrapper_with_key(
-            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
-            WRAPPER_KEY,
-            h3_block_cache_sample_wrapper,
-        )
-        model.add_wrapper_with_key(
-            comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL,
-            WRAPPER_KEY,
-            h3_block_cache_diffusion_wrapper,
-        )
-        return io.NodeOutput(model)
+    model.set_model_patch_replace(H3BlockPatch(0), "dit", "double_block", 0)
+    model.set_model_patch_replace(H3BlockPatch(total_blocks - 1), "dit", "double_block", total_blocks - 1)
+    model.add_wrapper_with_key(
+        comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+        WRAPPER_KEY,
+        h3_block_cache_sample_wrapper,
+    )
+    model.add_wrapper_with_key(
+        comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL,
+        WRAPPER_KEY,
+        h3_block_cache_diffusion_wrapper,
+    )
+    return model

@@ -196,7 +196,8 @@ def exact_chunk_window(
     fps: float = FPS,
 ) -> tuple[int, int]:
     """Return (start_sample, length_samples) for one shot's exact-audio chunk."""
-    start_frame = 0 if shot_index == 0 else shot_index * (frames_per_shot - 1) - 1
+    # shot k's frame 0 repeats global frame k*(F-1) (dropped at the seam), so its audio starts there (L9.447: was 1 early)
+    start_frame = 0 if shot_index == 0 else shot_index * (frames_per_shot - 1)
     start_sample = max(0, int(round(start_frame * sample_rate / fps)))
     length_samples = int(round(frames_per_shot * sample_rate / fps))
     return start_sample, length_samples

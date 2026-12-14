@@ -33,3 +33,20 @@ def lookup(label: str) -> dict[str, Any] | None:
     if not label or label == CUSTOM:
         return None
     return next((m for m in models() if m.get("display_name") == label), None)
+
+
+def unavailable_reason(preset: dict[str, Any] | None) -> str:
+    """Why a preset cannot run in this install ('' = it can). A preset with "requires_module" (e.g. Qwen4 needs a
+    transformers with qwen4_moe) is checked with find_spec only when the node runs: never at import, never loading
+    a model. The reason names the way out (feedback_no_dead_end_blocks)."""
+    mod = (preset or {}).get("requires_module")
+    if not mod:
+        return ""
+    import importlib.util
+    try:
+        found = importlib.util.find_spec(mod) is not None
+    except (ImportError, ValueError):
+        found = False
+    if found:
+        return ""
+    return (f"the installed Python packages have no {mod}. {preset.get('unavailable_hint', '')}").strip()

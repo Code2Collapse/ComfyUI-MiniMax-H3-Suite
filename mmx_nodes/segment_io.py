@@ -85,8 +85,11 @@ class MiniMaxH3_SegmentWriter(io.ComfyNode):
             images = images.unsqueeze(0)
         folder = job_folder(job_dir, create=True)
         path = folder / f"seg_{int(segment):05d}{_EXT[codec]}"
-        if path.exists() and not overwrite:
-            raise ValueError(f"H3 Segment Writer: {path.name} already exists in {folder} (overwrite is off).")
+        if not overwrite:                                 # any container of this segment counts (L9.447)
+            for other in _EXT.values():
+                existing = folder / f"seg_{int(segment):05d}{other}"
+                if existing.exists():
+                    raise ValueError(f"H3 Segment Writer: {existing.name} already exists in {folder} (overwrite is off).")
         for other in _EXT.values():                       # a re-run with another codec must not leave two versions
             stale = folder / f"seg_{int(segment):05d}{other}"
             if stale != path and stale.exists():

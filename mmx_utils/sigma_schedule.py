@@ -145,6 +145,7 @@ def validate_h3_sigmas(
     *,
     scheduler: str = "simple",
     denoise: float = 1.0,
+    video_only: bool = False,
 ) -> tuple[bool, str]:
     """Legal scheduler wrapper checks for H3 sampling."""
     lines: list[str] = []
@@ -176,13 +177,29 @@ def validate_h3_sigmas(
             "that still ends at 0."
         )
 
+    # Curvature guard: on H3 (shift=12), a full-denoise schedule sits at ~0.923 at its midpoint.
+    # An unshifted linear 1.0 -> 0.0 curve (e.g. NKDSigmasCurve) sits at ~0.50 and wastes most steps.
+    if float(denoise) >= 0.99 and len(sigmas) >= 6:
+        mid = float(sigmas[len(sigmas) // 2])
+        if mid < 0.72:
+            lines.append(
+                f"WARNING: sigma midpoint is {mid:.3f} (< 0.72) — this looks like an unshifted linear "
+                "curve rather than H3's shift=12 schedule (expected ~0.92 at midpoint). "
+                "Use BasicScheduler(simple) wired to the H3 model."
+            )
+
     sched = (scheduler or "simple").lower()
     if sched not in ("simple", "sgm_uniform", "karras", "exponential", "beta"):
         lines.append(f"WARNING: scheduler '{scheduler}' is uncommon for H3; prefer 'simple'")
     if sched != "simple":
-        lines.append(
-            "OFF-CONTRACT: non-simple scheduler — run an audio A/B against simple before delivery."
-        )
+        if video_only:
+            lines.append(
+                f"NOTE: non-simple scheduler '{scheduler}' with video_only=True (audio A/B skipped)."
+            )
+        else:
+            lines.append(
+                "OFF-CONTRACT: non-simple scheduler — run an audio A/B against simple before delivery."
+            )
     if float(denoise) < 0.999:
         lines.append(
             f"partial denoise={denoise:.3f} — strength is BasicScheduler denoise, never SplitSigmas on H3"

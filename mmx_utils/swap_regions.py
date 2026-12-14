@@ -132,6 +132,14 @@ SWAP_SCOPES: dict[str, dict] = {
         "silhouette": "ref",
         "why": "Everything the dupe does, driven - body, hands, face, gaze.",
     },
+    # L9.507: 'lips' draws the jaw but locks it (the chin is outside its mask). This one frees it.
+    "lower_face": {
+        "groups": ("mouth", "jaw"),
+        "silhouette": "plate",
+        "why": "Mouth and jaw are driven, and the mouth, chin, jaw and lower "
+               "cheeks may all change, with room below the chin for the jaw to "
+               "drop. Eyes, brows and forehead stay the original plate.",
+    },
 }
 
 # Nothing is excluded unconditionally any more. `drive_jaw=False` drops the
@@ -159,7 +167,18 @@ MASK_GROUPS: dict[str, tuple[str, ...]] = {
     "head": EXPRESSION,
     "body": ("body", "feet", "left_hand", "right_hand"),
     "person": EXPRESSION + ("body", "feet", "left_hand", "right_hand"),
+    # plus a narrower point set and the chin room: see LOWER_FACE_POINTS and swap_mask.build_swap_mask
+    "lower_face": ("jaw", "mouth"),
 }
+
+# The lower-face region: the jaw line from ear-lobe height round the chin (the two ear ends 0 and 16 are left out, they
+# sit at eye height), the base of the nose (the folds that run to the mouth corners start there) and the mouth.
+LOWER_FACE_POINTS: tuple[int, ...] = tuple(_F + i for i in (*range(2, 15), *range(31, 36), *range(48, 68)))
+# The part of the jaw line that swings down when the mouth opens.
+CHIN_POINTS: tuple[int, ...] = tuple(_F + i for i in range(4, 13))
+# Room for the jaw to drop, as a fraction of the eye-line-to-chin distance. Ordinary speech needs well under this; a
+# shout needs more.
+JAW_DROP_MARGIN = 0.25
 
 # How far past the landmark hull each scope's mask reaches, as a fraction of
 # the hull's own size. A face hull stops at the skin; a head has to take in
@@ -170,6 +189,7 @@ MASK_PAD: dict[str, float] = {
     "head": 0.55,
     "body": 0.10,
     "person": 0.15,
+    "lower_face": 0.08,
 }
 
 
@@ -183,6 +203,8 @@ def mask_groups(scope: str) -> tuple[str, ...]:
 
 
 def mask_indices(scope: str) -> list[int]:
+    if scope == "lower_face":
+        return sorted(LOWER_FACE_POINTS)
     return group_indices(mask_groups(scope))
 
 
