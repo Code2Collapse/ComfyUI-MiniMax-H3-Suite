@@ -746,6 +746,14 @@ class MiniMaxH3Extension(ComfyExtension):
             register_on_prompt(getattr(PromptServer, "instance", None))
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("legacy node id migration not registered: %s", exc)
+        # L9.83 S8: H3 rules for CNP's Workflow Doctor (mmx_utils/doctor_rules.py). Registers only when CNP's
+        # workflow_doctor module is loaded; without CNP this is a no-op. Guarded: rules must never cost the nodes.
+        try:
+            from .mmx_utils.doctor_rules import register as _doctor_register
+
+            _doctor_register()
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("H3 Workflow Doctor rules not registered: %s", exc)
 
     @override
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
