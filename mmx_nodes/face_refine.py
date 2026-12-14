@@ -44,6 +44,28 @@ def _fallback_options() -> list[str]:
     return ["none"] + _detector_options()
 
 
+def _landmark_boxes(pose, h, w, frames):
+    """POSE_KEYPOINT -> per frame (x0, y0, x1, y1) px of the 68 face points in a w x h frame, or None."""
+    from mmx_utils.pose_interop import pose_keypoint_to_wholebody
+    from mmx_utils.swap_regions import FACE
+
+    kps, canvas = pose_keypoint_to_wholebody(pose)
+    if kps.shape[0] not in (1, frames) and kps.shape[0] < frames:
+        raise ValueError(
+            f"H3 Face Track + Crop: face_landmarks has {kps.shape[0]} frames but images has {frames}. Run the "
+            "landmark node on the same frames, or disconnect face_landmarks.")
+    face = kps[:, FACE[0]:FACE[1]]
+    sx, sy = w / float(canvas[0]), h / float(canvas[1])
+    out = []
+    for t in range(face.shape[0]):
+        if not (face[t, :, 2] > 0).all():
+            out.append(None)
+            continue
+        xs, ys = face[t, :, 0] * sx, face[t, :, 1] * sy
+        out.append((float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())))
+    return out * frames if len(out) == 1 else out[:frames]
+
+
 class MiniMaxH3_FaceTrackCrop(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -237,6 +259,31 @@ class MiniMaxH3_FaceTrackCrop(io.ComfyNode):
                         "right for a head seen from behind."
                     ), extra_dict={"c2c_section": "Fallback", "c2c_show_if": {"fallback_detector": {"not": ["none"]}}},
                 ),
+                io.Int.Input(
+                    "target_canvas",
+                    default=0,
+                    min=0,
+                    max=2048,
+                    step=32,
+                    optional=True,
+                    tooltip=(
+                        "Small-face 2nd pass (L9.534). 0 = off (canvas from canvas_mode as before). >0 = every crop "
+                        "is resampled to this square size, e.g. 768: a 256 px face with crop_factor 2.5 becomes a "
+                        "640 px box magnified to 768, so H3 sees far more latent tokens on the face. Run the H3 pass "
+                        "on these crops at low denoise (0.35-0.50), then stitch back with H3 Face Stitch Back."
+                    ), extra_dict={"c2c_section": "Small-face detail"},
+                ),
+                io.Custom("POSE_KEYPOINT").Input(
+                    "face_landmarks",
+                    optional=True,
+                    tooltip=(
+                        "Optional landmark lock (L9.534): pose_keypoint from a face-landmark node (e.g. "
+                        "FacepointsLandmarksC2C, OpenPose face_keypoints_2d, 68 points) for THESE frames. On frames "
+                        "with a full 68-point face, the crop centre and size come from the landmark box (brow to "
+                        "chin) instead of the detector box; other frames use the detector as before. The detector "
+                        "still runs. Landmarks are not sent to H3 here - condition H3 with them via H3 Swap Control."
+                    ), extra_dict={"c2c_section": "Small-face detail"},
+                ),
             ],
             outputs=[
                 io.Image.Output("crops",
@@ -280,9 +327,15 @@ class MiniMaxH3_FaceTrackCrop(io.ComfyNode):
         select="largest",
         fallback_detector="none",
         fallback_head_frac=0.5,
+        target_canvas=0,
+        face_landmarks=None,
     ) -> io.NodeOutput:
         if images.ndim == 3:
             images = images.unsqueeze(0)
+        landmark_boxes = None
+        if face_landmarks is not None:
+            landmark_boxes = _landmark_boxes(face_landmarks, int(images.shape[1]), int(images.shape[2]),
+                                             int(images.shape[0]))
 
         def _interrupt():
             if mm is not None:
@@ -307,6 +360,8 @@ class MiniMaxH3_FaceTrackCrop(io.ComfyNode):
             identity_threshold=float(identity_threshold),
             identity_track=bool(identity_track),
             interrupt_check=_interrupt,
+            target_canvas=int(target_canvas or 0),
+            landmark_boxes=landmark_boxes,
         )
         return io.NodeOutput(crops, transform, preview, report, cw, ch)
 
@@ -432,6 +487,29 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
                         "rectangle needs much more."
                     ),
                 ),
+                io.Boolean.Input(
+                    "linear_light",
+                    default=False,
+                    optional=True,
+                    tooltip=(
+                        "L9.534: decode the plate and the refined face from sRGB to linear light before colour "
+                        "match, detail match and the feathered blend, then encode back. Off = blend on the "
+                        "display values as before."
+                    ), extra_dict={"c2c_section": "Blend"},
+                ),
+                io.Float.Input(
+                    "detail_match",
+                    default=0.0,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    optional=True,
+                    tooltip=(
+                        "L9.534: scale the refined face's fine detail (3x3 high-pass) so its energy inside the "
+                        "paste mask matches the plate's - a magnified 2nd pass comes back softer or crisper than "
+                        "the surrounding grain. 0 = off. Ratio clamped to 0.25x-4x."
+                    ), extra_dict={"c2c_section": "Blend"},
+                ),
             ],
             outputs=[io.Image.Output("images",
                                      tooltip="IMAGE batch: base_images with the refined faces composited in "
@@ -452,6 +530,8 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
         undetected_frames="fade_out",
         feather_scales_with_crop=False,
         masks=None,
+        linear_light=False,
+        detail_match=0.0,
     ) -> io.NodeOutput:
         if base_images.ndim == 3:
             base_images = base_images.unsqueeze(0)
@@ -483,6 +563,8 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
             feather_scales_with_crop=bool(feather_scales_with_crop),
             interrupt_check=_interrupt,
             device=dev,
+            linear_light=bool(linear_light),
+            detail_match=float(detail_match or 0.0),
         )
         return io.NodeOutput(out)
 

@@ -287,6 +287,8 @@ def track_face_crop(
     identity_threshold: float = 0.28,
     identity_track: bool = True,
     interrupt_check=None,
+    target_canvas: int = 0,
+    landmark_boxes: Optional[list] = None,
 ) -> tuple[torch.Tensor, H3Transform, torch.Tensor, str, int, int]:
     """Detect, track, smooth, and crop faces. Returns crops, transform, preview, report, cw, ch."""
     model = load_detector(detector)
@@ -405,6 +407,22 @@ def track_face_crop(
         fw[i] = box[2] - box[0]
         valid[i] = True
 
+    n_lm = 0
+    if landmark_boxes:
+        # L9.534: landmark lock - where face landmarks exist for a frame they define the face box (centre and size)
+        # instead of the detector box, so the crop follows the jaw/brow geometry rather than the detector's box.
+        for i in range(min(b, len(landmark_boxes))):
+            lb = landmark_boxes[i]
+            if lb is None:
+                continue
+            x0, y0, x1, y1 = (float(v) for v in lb)
+            if x1 - x0 < 2.0 or y1 - y0 < 2.0:
+                continue
+            cx[i], cy[i] = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            sz[i], fw[i] = y1 - y0, x1 - x0
+            valid[i] = True
+            n_lm += 1
+
     found = int(valid.sum())
     if found == 0:
         raise ValueError(
@@ -464,6 +482,10 @@ def track_face_crop(
                 f"(largest crop {need:.0f}px)"
             )
         canvas_width = canvas_height = snapped
+
+    if int(target_canvas) > 0:
+        # L9.534: small-face 2nd pass - one fixed square canvas (e.g. 768) whatever canvas_mode says
+        canvas_width = canvas_height = max(128, min(int(target_canvas), 2048))
 
     aspect = canvas_width / float(canvas_height)
     boxes: list[tuple[float, float, float, float]] = []
@@ -591,8 +613,39 @@ def track_face_crop(
         f"at 24fps)  -> composite fades out across these"
         f"{gapwarn}{warn}"
     )
+    if landmark_boxes:
+        report += f"\nlandmark lock: {n_lm}/{b} frame(s) boxed from face landmarks"
+    if int(target_canvas) > 0:
+        report += f"\ntarget canvas: {canvas_width}x{canvas_height}"
+
     print("[MiniMaxH3_FaceTrackCrop] " + report.replace("\n", "\n[MiniMaxH3_FaceTrackCrop] "))
     return crops, transform, preview, report, int(canvas_width), int(canvas_height)
+
+
+def _srgb_to_linear(x: torch.Tensor) -> torch.Tensor:
+    x = x.clamp(0.0, 1.0)
+    return torch.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb(x: torch.Tensor) -> torch.Tensor:
+    x = x.clamp(0.0, 1.0)
+    return torch.where(x <= 0.0031308, x * 12.92, 1.055 * x.clamp_min(1e-12) ** (1.0 / 2.4) - 0.055)
+
+
+def _match_detail(patch: torch.Tensor, base: torch.Tensor, m: torch.Tensor, amount: float) -> torch.Tensor:
+    """Scale the patch's fine detail (3x3 high-pass) so its in-mask energy matches the plate's (NHWC, m NHW1)."""
+    def _low(x):
+        xc = x.movedim(-1, 1)
+        return F.avg_pool2d(F.pad(xc, (1, 1, 1, 1), mode="replicate"), 3, stride=1).movedim(1, -1)
+
+    p_lo, b_lo = _low(patch), _low(base)
+    p_hi, b_hi = patch - p_lo, base - b_lo
+    wsum = m.sum(dim=(1, 2), keepdim=True).clamp_min(1e-6)
+    p_sd = ((p_hi ** 2 * m).sum(dim=(1, 2), keepdim=True) / wsum).sqrt()
+    b_sd = ((b_hi ** 2 * m).sum(dim=(1, 2), keepdim=True) / wsum).sqrt()
+    ratio = (b_sd / p_sd.clamp_min(1e-6)).clamp(0.25, 4.0)
+    gain = 1.0 + (ratio - 1.0) * amount
+    return (p_lo + p_hi * gain).clamp(0, 1)
 
 
 def stitch_refined_faces(
@@ -610,6 +663,8 @@ def stitch_refined_faces(
     feather_scales_with_crop: bool = False,
     interrupt_check=None,
     device=None,
+    linear_light: bool = False,
+    detail_match: float = 0.0,
 ) -> torch.Tensor:
     """Paste refined crops back using per-frame transform with feather + colour match."""
     boxes = list(transform.boxes)
@@ -721,6 +776,9 @@ def stitch_refined_faces(
         patch = patch.movedim(1, -1)
         m = m.movedim(1, -1)
         base = out[c0:c1].to(device).float()
+        if linear_light:
+            # L9.534: match and blend in linear light, not on display-encoded values
+            base, patch = _srgb_to_linear(base), _srgb_to_linear(patch)
 
         if colour_match > 0.0:
             wsum = m.sum(dim=(1, 2), keepdim=True).clamp_min(1e-6)
@@ -732,6 +790,9 @@ def stitch_refined_faces(
             patch = patch + (adj - patch) * float(colour_match)
             patch = patch.clamp(0, 1)
 
+        if detail_match > 0.0:
+            patch = _match_detail(patch, base, m, float(detail_match))
+
         wv = torch.full((n, 1, 1, 1), float(blend), device=device, dtype=torch.float32)
         if weights is not None:
             for j, i in enumerate(range(c0, c1)):
@@ -739,7 +800,10 @@ def stitch_refined_faces(
                     wv[j] *= float(weights[i])
         mm_ = m * wv
 
-        out[c0:c1] = ((1.0 - mm_) * base + mm_ * patch).to(out.device, dt)
+        res = (1.0 - mm_) * base + mm_ * patch
+        if linear_light:
+            res = _linear_to_srgb(res)
+        out[c0:c1] = res.to(out.device, dt)
 
     return out
 
