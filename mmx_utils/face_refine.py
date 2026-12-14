@@ -628,6 +628,9 @@ def track_face_crop(
         report += f"\nlandmark lock: {n_lm}/{b} frame(s) boxed from face landmarks"
     if int(target_canvas) > 0:
         report += f"\ntarget canvas: {canvas_width}x{canvas_height}"
+        if int(canvas_width) != int(target_canvas):
+            report += (f" (asked {int(target_canvas)}; "
+                       + ("raised to the 128 px minimum)" if int(target_canvas) < 128 else "capped at 2048 px)"))
 
     print("[MiniMaxH3_FaceTrackCrop] " + report.replace("\n", "\n[MiniMaxH3_FaceTrackCrop] "))
     return crops, transform, preview, report, int(canvas_width), int(canvas_height)

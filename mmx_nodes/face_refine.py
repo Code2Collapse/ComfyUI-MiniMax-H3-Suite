@@ -270,7 +270,8 @@ class MiniMaxH3_FaceTrackCrop(io.ComfyNode):
                         "Small-face 2nd pass (L9.534). 0 = off (canvas from canvas_mode as before). >0 = every crop "
                         "is resampled to this square size, e.g. 768: a 256 px face with crop_factor 2.5 becomes a "
                         "640 px box magnified to 768, so H3 sees far more latent tokens on the face. Run the H3 pass "
-                        "on these crops at low denoise (0.35-0.50), then stitch back with H3 Face Stitch Back."
+                        "on these crops at low denoise (0.35-0.50), then stitch back with H3 Face Stitch Back. 32-96 are "
+                        "raised to 128, the smallest canvas (the report says so)."
                     ), extra_dict={"c2c_section": "Small-face detail"},
                 ),
                 io.Custom("POSE_KEYPOINT").Input(

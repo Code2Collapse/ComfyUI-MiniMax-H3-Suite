@@ -103,10 +103,19 @@ def _pins(v: Any) -> Optional[List[int]]:
         return None                               # the node reports its own parse error
 
 
-def _next_grid(nf: int) -> int:
-    t = max(nf, 5)
-    r = (t - 5) % 17
-    return t if r == 0 else t + 17 - r
+# MiniMaxH3_RemakeConditioning frames widget: min 90, max 345, step 17 (a test keeps it equal to define_schema)
+FRAMES_MIN, FRAMES_MAX = 90, 345
+
+
+def _grid_fix(nf: int) -> Optional[int]:
+    """Nearest 17n+5 inside the widget range [FRAMES_MIN, FRAMES_MAX] (ties go up); None when none fits."""
+    lo = FRAMES_MIN + (-(FRAMES_MIN - 5)) % 17
+    hi = FRAMES_MAX - (FRAMES_MAX - 5) % 17
+    if lo > hi:
+        return None
+    below = lo + 17 * ((min(max(nf, lo), hi) - lo) // 17)       # largest grid value <= nf, kept in range
+    cands = [v for v in (below, below + 17) if v <= hi]
+    return min(cands, key=lambda v: (abs(v - nf), -v))
 
 
 def check(nodes: List[Dict[str, Any]], links: List[Any]) -> List[Dict[str, Any]]:
@@ -130,12 +139,15 @@ def check(nodes: List[Dict[str, Any]], links: List[Any]) -> List[Dict[str, Any]]
         if mode == "standard":
             nf = None if _linked(n, "frames") else _int(_value(n, "frames"))
             if nf is not None and (nf < 5 or (nf - 5) % 17):
-                up = _next_grid(nf)
-                add("h3_remake_frames_off_grid",
-                    f"frames={nf} is not 17n+5; check_frames (mmx_utils/remake.py) raises before encoding.",
-                    f"Set frames to {up}.",
-                    {"kind": "set_widget", "node_id": nid, "widget": "frames", "value": up,
-                     "label": f"Set frames={up} on {t} #{nid}"})
+                up = _grid_fix(nf)
+                detail = f"frames={nf} is not 17n+5; check_frames (mmx_utils/remake.py) raises before encoding."
+                if up is None:
+                    add("h3_remake_frames_off_grid", detail,
+                        f"Set frames to a 17n+5 value between {FRAMES_MIN} and {FRAMES_MAX}.")
+                else:
+                    add("h3_remake_frames_off_grid", detail, f"Set frames to {up}.",
+                        {"kind": "set_widget", "node_id": nid, "widget": "frames", "value": up,
+                         "label": f"Set frames={up} on {t} #{nid}"})
             lock = None if _linked(n, "lock_anchor_frame") else _value(n, "lock_anchor_frame")
             if lock is True and pins is not None and 0 not in pins:
                 why = "no pins are set" if not pins else f"the pins {pins} have no frame 0"
