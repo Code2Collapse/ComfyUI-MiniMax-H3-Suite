@@ -2350,7 +2350,13 @@
    "widgets_values": [
     0.001,
     4,
-    0.001
+    0.001,
+    "full_gain",
+    2.0,
+    6,
+    10.0,
+    false,
+    false
    ]
   },
   {

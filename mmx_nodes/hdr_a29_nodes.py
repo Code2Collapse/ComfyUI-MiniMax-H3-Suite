@@ -292,6 +292,64 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
     return out, f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
 
 
+HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color"]
+
+
+def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable Gaussian blur of [B, 1, H, W] (reflect padding, radius ceil(3 sigma))."""
+    if sigma <= 0:
+        return m
+    r = max(1, int(np.ceil(3.0 * sigma)))
+    r = min(r, max(1, min(m.shape[-2], m.shape[-1]) - 1))
+    x = torch.arange(-r, r + 1, dtype=torch.float32, device=m.device)
+    k = torch.exp(-0.5 * (x / float(sigma)) ** 2)
+    k = k / k.sum()
+    m = torch.nn.functional.pad(m, (r, r, 0, 0), mode="reflect")
+    m = torch.nn.functional.conv2d(m, k.view(1, 1, 1, -1))
+    m = torch.nn.functional.pad(m, (0, 0, r, r), mode="reflect")
+    return torch.nn.functional.conv2d(m, k.view(1, 1, -1, 1))
+
+
+def hybrid_mask(gen_lin, regen_srgb, threshold=2.0, grow_px=6, blur_sigma=10.0, sdr_clip=False, clip_over=0.98):
+    """[B, H, W] soft mask: 1 where the gain-joined HDR luma is above 'threshold' (linear, 1.0 = white), optionally
+    OR the SDR clip (any regen channel >= clip_over); dilated by grow_px, Gaussian-blurred by blur_sigma."""
+    m = (HM.luma709(gen_lin) > float(threshold)).float()
+    if sdr_clip:
+        m = torch.maximum(m, (regen_srgb[..., :3].float() >= float(clip_over)).any(-1).float())
+    x = m[:, None]
+    g = int(grow_px)
+    if g > 0:
+        x = torch.nn.functional.max_pool2d(x, 2 * g + 1, 1, g)
+    x = _gauss_blur(x, float(blur_sigma))
+    return x[:, 0].clamp(0.0, 1.0)
+
+
+def hybrid_composite(gen_lin, regen_srgb, mode, mask):
+    """Blend the gain-joined HDR into the linear Regenerate base inside 'mask'. masked_luminance_only: inside the mask
+    base * (L_gen / max(L_base, 1e-5)) - the base colour with the generated light (unclamped float32);
+    masked_full_color: the generated RGB itself."""
+    base = HM.srgb_to_linear(regen_srgb[..., :3].float())
+    if mode == "masked_luminance_only":
+        ratio = HM.luma709(gen_lin) / HM.luma709(base).clamp_min(1e-5)
+        inside = base * ratio[..., None]
+    elif mode == "masked_full_color":
+        inside = gen_lin
+    else:
+        raise ValueError(f"unknown hybrid_mode {mode!r}; choose one of {HYBRID_MODES}")
+    m = mask[..., None]
+    return (base * (1.0 - m) + inside * m).float()
+
+
+def tpdf_dither16(x: torch.Tensor, seed: int = 0) -> torch.Tensor:
+    """Triangular (TPDF) anti-banding noise of +/-1 half-float step (10-bit mantissa) at each value's magnitude;
+    deterministic for a given seed. Zero stays zero."""
+    g = torch.Generator(device="cpu").manual_seed(int(seed))
+    tri = (torch.rand(x.shape, generator=g) - torch.rand(x.shape, generator=g)).to(x.device, torch.float32)
+    mag = x.abs().clamp_min(2.0 ** -14)
+    step = torch.exp2(torch.floor(torch.log2(mag)) - 10.0)
+    return torch.where(x == 0, x, x + tri * step)
+
+
 class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -313,6 +371,25 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                              tooltip="Guided-filter window radius at draft resolution: larger = smoother gain."),
                 io.Float.Input("guide_eps", default=1e-3, min=1e-6, max=1.0, step=1e-4,
                                tooltip="Guided-filter regularisation: larger = less edge-following."),
+                # L9.540 Priority A (owner 2026-12-14) - appended; defaults give the old output bit for bit
+                io.Combo.Input("hybrid_mode", options=HYBRID_MODES, default="full_gain", optional=True,
+                               tooltip="full_gain: the whole frame from the gain map (old behaviour). "
+                                       "masked_luminance_only: only inside the highlight mask, the Regenerate colour "
+                                       "times L_gen / L_base (keeps the base hue, unclamped). masked_full_color: "
+                                       "inside the mask the gain-joined RGB."),
+                io.Float.Input("mask_threshold", default=2.0, min=0.5, max=6.0, step=0.05, optional=True,
+                               tooltip="Masked modes: the mask covers gain-joined luma above this (linear, 1.0 = "
+                                       "diffuse white)."),
+                io.Int.Input("mask_grow_px", default=6, min=0, max=256, optional=True,
+                             tooltip="Masked modes: dilate the mask by this many pixels."),
+                io.Float.Input("mask_blur_sigma", default=10.0, min=0.0, max=128.0, step=0.5, optional=True,
+                               tooltip="Masked modes: Gaussian blur sigma (pixels) of the mask edge."),
+                io.Boolean.Input("sdr_clip_mask", default=False, optional=True,
+                                 tooltip="Masked modes: also include where the Regenerate SDR is clipped (any "
+                                         "channel >= 0.98)."),
+                io.Boolean.Input("dither", default=False, optional=True,
+                                 tooltip="Add triangular (TPDF) anti-banding noise of one half-float (16-bit) step; "
+                                         "deterministic. Off = no noise."),
             ],
             outputs=[io.Image.Output("image", tooltip="Linear HDR at the 'regen' resolution (sRGB-decoded regen x "
                                                       "upsampled gain), one frame per input frame; not clamped. Save "
@@ -322,8 +399,27 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3) -> io.NodeOutput:
+    def execute(cls, draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3, hybrid_mode="full_gain",
+                mask_threshold=2.0, mask_grow_px=6, mask_blur_sigma=10.0, sdr_clip_mask=False,
+                dither=False) -> io.NodeOutput:
         out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
+        mode = hybrid_mode or "full_gain"
+        if mode != "full_gain":
+            r = _img(regen, "regen")
+            frames, cover = [], 0.0
+            with torch.no_grad():
+                for i in range(out.shape[0]):
+                    m = hybrid_mask(out[i:i + 1], r[i:i + 1], mask_threshold, mask_grow_px, mask_blur_sigma,
+                                    bool(sdr_clip_mask))
+                    cover += float(m.mean())
+                    frames.append(hybrid_composite(out[i:i + 1], r[i:i + 1], mode, m))
+            out = torch.cat(frames).contiguous()
+            report += (f"\nhybrid {mode}: mask > {float(mask_threshold):g} linear, grow {int(mask_grow_px)} px, "
+                       f"blur {float(mask_blur_sigma):g}, sdr clip {'on' if sdr_clip_mask else 'off'}; mask covers "
+                       f"{cover / max(1, out.shape[0]) * 100:.2f} % of the area; output {_stats(out)}")
+        if dither:
+            out = tpdf_dither16(out).contiguous()
+            report += "\ndither: TPDF +/-1 half-float step"
         return io.NodeOutput(out, report, ui={"text": [report]})
 
 
