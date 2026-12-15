@@ -29,19 +29,34 @@ function ensureStyles() {
     s.textContent = `
 .mmx-hdr-stage{display:flex;flex-direction:column;width:100%;height:100%;gap:8px;padding:10px;box-sizing:border-box;min-height:0}
 .mmx-hdr-canvas-wrap{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
-  border-radius:8px;border:1px solid var(--cu-edge,#2e2c61);background:#05060e;overflow:hidden;position:relative}
+  border-radius:8px;border:1px solid var(--cu-edge,#211936);background:var(--cu-ground,#030206);overflow:hidden;position:relative}
 .mmx-hdr-img{max-width:100%;max-height:100%;object-fit:contain;display:block;user-select:none}
-.mmx-hdr-empty{color:var(--cu-ink-dim,#9c99cc);font:12px/1.4 var(--cu-font-ui,sans-serif);text-align:center;padding:24px}
+.mmx-hdr-empty{color:var(--cu-ink-dim,#8e86a8);font:12px/1.4 var(--cu-font-ui,sans-serif);text-align:center;padding:24px}
 .mmx-hdr-telemetry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;
-  border:1px solid var(--cu-edge,#2e2c61);background:var(--cu-sunken,#0a0b20);
-  font:600 11px/1.3 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#bab7db);font-variant-numeric:tabular-nums}
+  border:1px solid var(--cu-edge,#211936);background:var(--cu-sunken,#05040a);
+  font:600 11px/1.3 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#b4acc9);font-variant-numeric:tabular-nums}
 .mmx-hdr-stat{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;
-  background:var(--cu-ground,#07081a);border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 70%,transparent)}
-.mmx-hdr-stat.is-clip-warn{border-color:rgba(242,184,75,.7);color:#ffd580;background:rgba(242,184,75,.12)}
-.mmx-hdr-stat.is-clip-high{border-color:rgba(255,59,92,.8);color:#ffb3c1;background:rgba(255,59,92,.18)}
-.mmx-hdr-path{width:100%;padding:5px 8px;border-radius:5px;border:1px solid var(--cu-edge,#2e2c61);
-  background:var(--cu-ground,#07081a);color:var(--cu-ink,#eceaf8);font:11.5px var(--cu-font-mono,monospace);
+  background:var(--cu-ground,#030206);border:1px solid color-mix(in srgb,var(--cu-edge,#211936) 75%,transparent)}
+.mmx-hdr-stat.is-hdr-headroom{border-color:rgba(168,85,247,.65);color:#ddd6fe;background:rgba(168,85,247,.14)}
+.mmx-hdr-stat.is-clip-warn{border-color:rgba(217,169,98,.7);color:#edd8b4;background:rgba(217,169,98,.12)}
+.mmx-hdr-stat.is-clip-high{border-color:rgba(255,42,75,.85);color:#ffb3c1;background:rgba(255,42,75,.18)}
+.mmx-hdr-path{width:100%;padding:5px 8px;border-radius:5px;border:1px solid var(--cu-edge,#211936);
+  background:var(--cu-ground,#030206);color:var(--cu-ink,#ece9f6);font:11.5px var(--cu-font-mono,monospace);
   box-sizing:border-box}
+.mmx-hdr-ev-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.mmx-hdr-ev-btn{padding:4px 0;border-radius:5px;border:1px solid var(--cu-edge,#211936);
+  background:var(--cu-ground,#030206);color:var(--cu-ink-soft,#b4acc9);
+  font:600 10.5px/1.2 var(--cu-font-mono,monospace);cursor:pointer;transition:border-color .12s,background .12s,color .12s}
+.mmx-hdr-ev-btn:hover{border-color:var(--cu-accent,#a855f7);color:var(--cu-ink,#ece9f6)}
+.mmx-hdr-ev-btn.is-stress{border-color:rgba(255,42,75,.5);color:#ff99a8}
+.mmx-hdr-ev-btn.is-active{border-color:var(--cu-accent,#a855f7);background:rgba(168,85,247,.22);color:#f3e8ff}
+.mmx-hdr-scope-wrap{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:7px;
+  border:1px solid var(--cu-edge,#211936);background:var(--cu-ground,#030206)}
+.mmx-hdr-scope-head{display:flex;align-items:center;justify-content:space-between;gap:6px;
+  font:600 10px/1.2 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#8e86a8);text-transform:uppercase;letter-spacing:.05em}
+.mmx-hdr-scope-toggle{padding:2px 6px;border-radius:4px;border:1px solid var(--cu-edge,#211936);
+  background:var(--cu-sunken,#05040a);color:var(--cu-accent,#a855f7);font:600 10px var(--cu-font-mono,monospace);cursor:pointer}
+.mmx-hdr-scope-canvas{width:100%;height:74px;display:block;border-radius:4px;background:#030206}
 `;
     document.head.appendChild(s);
 }
@@ -91,11 +106,108 @@ export function openHdrTonemapViewer(node = null) {
     telemetry.className = "mmx-hdr-telemetry";
     const minEl = document.createElement("span"); minEl.className = "mmx-hdr-stat"; minEl.textContent = "Min: —";
     const maxEl = document.createElement("span"); maxEl.className = "mmx-hdr-stat"; maxEl.textContent = "Max: —";
+    const stopsEl = document.createElement("span"); stopsEl.className = "mmx-hdr-stat"; stopsEl.textContent = "Headroom: —";
     const clipEl = document.createElement("span"); clipEl.className = "mmx-hdr-stat"; clipEl.textContent = "Clip >1.0: —";
     const msEl = document.createElement("span"); msEl.className = "mmx-hdr-stat"; msEl.textContent = "Render: —";
-    telemetry.append(minEl, maxEl, clipEl, msEl);
+    telemetry.append(minEl, maxEl, stopsEl, clipEl, msEl);
 
     centre.append(wrap, telemetry);
+
+    // Client-side histogram scope (Linear / 16-Stop Log) — draws once per preview load, 0% idle CPU
+    let scopeMode = st.scopeMode === "linear" ? "linear" : "log16";
+    let lastHdrStats = { min: null, max: null, clip: null };
+    const scopeWrap = document.createElement("div");
+    scopeWrap.className = "mmx-hdr-scope-wrap";
+    const scopeHead = document.createElement("div");
+    scopeHead.className = "mmx-hdr-scope-head";
+    const scopeTitle = document.createElement("span");
+    scopeTitle.textContent = scopeMode === "log16" ? "16-Stop Log Scope" : "Linear Scope";
+    const scopeToggle = document.createElement("button");
+    scopeToggle.type = "button";
+    scopeToggle.className = "mmx-hdr-scope-toggle";
+    scopeToggle.textContent = scopeMode === "log16" ? "Log 16-EV" : "Linear";
+    scopeHead.append(scopeTitle, scopeToggle);
+    const scopeCanvas = document.createElement("canvas");
+    scopeCanvas.className = "mmx-hdr-scope-canvas";
+    scopeCanvas.width = 256;
+    scopeCanvas.height = 74;
+    scopeWrap.append(scopeHead, scopeCanvas);
+
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = 160;
+    sampleCanvas.height = 90;
+
+    function drawHistogramScope() {
+        const sctx = scopeCanvas.getContext("2d");
+        if (!sctx) return;
+        const W = scopeCanvas.width, H = scopeCanvas.height;
+        sctx.clearRect(0, 0, W, H);
+        sctx.fillStyle = "#030206";
+        sctx.fillRect(0, 0, W, H);
+        // Subtle 4-stop grid
+        sctx.strokeStyle = "rgba(67,52,102,0.35)";
+        sctx.lineWidth = 1;
+        for (let i = 1; i < 4; i++) {
+            const gx = Math.round((W * i) / 4) + 0.5;
+            sctx.beginPath(); sctx.moveTo(gx, 0); sctx.lineTo(gx, H); sctx.stroke();
+        }
+        if (img.hidden || !img.naturalWidth) return;
+        try {
+            const bctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+            bctx.drawImage(img, 0, 0, sampleCanvas.width, sampleCanvas.height);
+            const data = bctx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height).data;
+            const bins = 64;
+            const luma = new Float32Array(bins);
+            const red = new Float32Array(bins);
+            const violet = new Float32Array(bins);
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
+                const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                const mapPos = (v) => {
+                    if (scopeMode === "linear") return Math.min(bins - 1, Math.max(0, Math.floor(v * (bins - 1))));
+                    // 16-stop log compression matching perceptual highlight distribution
+                    const lv = Math.log2(1 + v * 65535) / 16;
+                    return Math.min(bins - 1, Math.max(0, Math.floor(lv * (bins - 1))));
+                };
+                luma[mapPos(y)] += 1;
+                red[mapPos(r)] += 1;
+                violet[mapPos(b)] += 1;
+            }
+            let peak = 1;
+            for (let i = 0; i < bins; i++) {
+                const v = scopeMode === "log16" ? Math.log1p(luma[i]) : luma[i];
+                if (v > peak) peak = v;
+            }
+            const bw = W / bins;
+            for (let i = 0; i < bins; i++) {
+                const lv = scopeMode === "log16" ? Math.log1p(luma[i]) : luma[i];
+                const bh = Math.max(0, (lv / peak) * (H - 6));
+                const isClipBin = i >= bins - 2 && (lastHdrStats.clip ?? 0) > 0.5;
+                sctx.fillStyle = isClipBin ? "rgba(255,42,75,0.88)" : "rgba(168,85,247,0.72)";
+                sctx.fillRect(i * bw, H - bh, Math.max(1, bw - 0.8), bh);
+            }
+            // Top rim line
+            sctx.strokeStyle = "rgba(221,214,254,0.85)";
+            sctx.lineWidth = 1;
+            sctx.beginPath();
+            for (let i = 0; i < bins; i++) {
+                const lv = scopeMode === "log16" ? Math.log1p(luma[i]) : luma[i];
+                const y = H - (lv / peak) * (H - 6);
+                const x = i * bw + bw * 0.5;
+                if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+            }
+            sctx.stroke();
+        } catch (_e) { /* ignore tainted canvas */ }
+    }
+
+    scopeToggle.addEventListener("click", () => {
+        scopeMode = scopeMode === "log16" ? "linear" : "log16";
+        scopeTitle.textContent = scopeMode === "log16" ? "16-Stop Log Scope" : "Linear Scope";
+        scopeToggle.textContent = scopeMode === "log16" ? "Log 16-EV" : "Linear";
+        viewState.write({ scopeMode });
+        drawHistogramScope();
+    });
+    img.addEventListener("load", drawHistogramScope);
 
     // Right sidebar controls
     const right = document.createElement("div");
@@ -132,8 +244,41 @@ export function openHdrTonemapViewer(node = null) {
 
     const evRow = sliderRow("Exposure (EV)", {
         min: -8, max: 8, step: 0.1, value: Number(st.exposure_ev ?? 0),
-        onChange: (v) => { st.exposure_ev = Number(v); viewState.write({ exposure_ev: st.exposure_ev }); scheduleRender(false); },
+        onChange: (v) => { st.exposure_ev = Number(v); viewState.write({ exposure_ev: st.exposure_ev }); syncEvButtons(); scheduleRender(false); },
     });
+    // Quick EV stress presets (PDF §4: -4 EV Highlight Stress reveals speculars/sun/neon without washout)
+    const evBar = document.createElement("div");
+    evBar.className = "mmx-hdr-ev-bar";
+    const evPresets = [
+        { ev: -4, label: "-4 EV", stress: true, title: "Highlight Stress View (-4 EV): inspect speculars & clipped sources" },
+        { ev: -2, label: "-2 EV", stress: false, title: "-2 EV exposure" },
+        { ev: 0, label: "0 EV", stress: false, title: "Nominal 0 EV exposure" },
+        { ev: 2, label: "+2 EV", stress: false, title: "+2 EV shadow inspection" },
+    ];
+    const evButtons = evPresets.map((p) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "mmx-hdr-ev-btn" + (p.stress ? " is-stress" : "");
+        b.textContent = p.label;
+        b.title = p.title;
+        b.addEventListener("click", () => {
+            st.exposure_ev = p.ev;
+            viewState.write({ exposure_ev: p.ev });
+            for (const inp of evRow.querySelectorAll("input")) inp.value = String(p.ev);
+            syncEvButtons();
+            scheduleRender(true);
+        });
+        evBar.appendChild(b);
+        return { btn: b, ev: p.ev };
+    });
+    function syncEvButtons() {
+        const cur = Number(st.exposure_ev ?? 0);
+        for (const item of evButtons) {
+            item.btn.classList.toggle("is-active", Math.abs(cur - item.ev) < 0.05);
+        }
+    }
+    syncEvButtons();
+
     const gammaRow = sliderRow("Gamma", {
         min: 0.2, max: 4.0, step: 0.05, value: Number(st.gamma ?? 1.0),
         onChange: (v) => { st.gamma = Number(v); viewState.write({ gamma: st.gamma }); scheduleRender(false); },
@@ -153,6 +298,7 @@ export function openHdrTonemapViewer(node = null) {
             for (const inp of evInputs) inp.value = "0";
             const gInputs = gammaRow.querySelectorAll("input");
             for (const inp of gInputs) inp.value = "1";
+            syncEvButtons();
             scheduleRender(true);
         },
     });
@@ -160,7 +306,8 @@ export function openHdrTonemapViewer(node = null) {
 
     right.append(
         section("EXR Source", pathInput, rootRow),
-        section("32-bit Tonemap", evRow, gammaRow, vtRow, resetBtn, refreshBtn),
+        section("32-bit Tonemap", evRow, evBar, gammaRow, vtRow, resetBtn, refreshBtn),
+        section("HDR Scope", scopeWrap),
     );
 
     async function renderPreview() {
@@ -209,8 +356,13 @@ export function openHdrTonemapViewer(node = null) {
             empty.hidden = true;
 
             minEl.textContent = `Min: ${mn != null ? Number(mn).toFixed(4) : "—"}`;
-            maxEl.textContent = `Max: ${mx != null ? Number(mx).toFixed(4) : "—"}`;
+            const mxVal = mx != null ? Number(mx) : null;
+            maxEl.textContent = `Max: ${mxVal != null ? mxVal.toFixed(4) : "—"}`;
+            const stopsAbove = mxVal != null && mxVal > 1.0 ? Math.log2(mxVal) : 0;
+            stopsEl.textContent = mxVal != null ? `Headroom: +${stopsAbove.toFixed(2)} EV` : "Headroom: —";
+            stopsEl.classList.toggle("is-hdr-headroom", stopsAbove >= 0.5);
             const clipVal = clip != null ? Number(clip) : 0;
+            lastHdrStats = { min: mn != null ? Number(mn) : null, max: mxVal, clip: clipVal };
             clipEl.textContent = `Clip >1.0: ${clip != null ? clipVal.toFixed(2) + "%" : "—"}`;
             clipEl.classList.toggle("is-clip-warn", clipVal >= 0.5 && clipVal < 5.0);
             clipEl.classList.toggle("is-clip-high", clipVal >= 5.0);
@@ -242,6 +394,7 @@ export function openHdrTonemapViewer(node = null) {
             st.exposure_ev = Math.max(-8, Math.min(8, Number((Number(st.exposure_ev || 0) + dir * 0.5).toFixed(2))));
             viewState.write({ exposure_ev: st.exposure_ev });
             for (const inp of evRow.querySelectorAll("input")) inp.value = String(st.exposure_ev);
+            syncEvButtons();
             scheduleRender(false);
         },
         onPrimaryAction: () => scheduleRender(true),
