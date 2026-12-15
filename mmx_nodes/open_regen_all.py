@@ -111,29 +111,52 @@ def _reference_for_lock(draft, plan, real):
     return ref
 
 
+def _is_dynamic(vae):
+    patcher = getattr(vae, "patcher", None)
+    return bool(patcher is not None and callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic())
+
+
 def _fp32_blocker(vae):
-    """Why the core VAE cannot be switched to float32 for one decode (None = it can)."""
+    """Why the core VAE cannot decode in float32 (None = it can)."""
     model = getattr(vae, "first_stage_model", None)
     if model is None or not hasattr(vae, "vae_dtype"):
         return "the VAE object has no first_stage_model / vae_dtype"
-    patcher = getattr(vae, "patcher", None)
-    if patcher is not None and callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic():
-        return "the VAE uses dynamic (lazy) weights"
+    dynamic = _is_dynamic(vae)
     for p in model.parameters():
-        if not p.dtype.is_floating_point or type(p.data) is not torch.Tensor:
+        quant = type(p).__name__ == "QuantizedTensor" or type(getattr(p, "data", p)).__name__ == "QuantizedTensor"
+        if not p.dtype.is_floating_point or quant or (not dynamic and type(p.data) is not torch.Tensor):
             return f"the decoder holds {p.dtype} / quantized weights"
     return None
 
 
 def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
-    """Core H3 VAE decode (the model tiles internally: 256 px spatial, 17-frame chunks). precision fp32 = the
-    weights and the latent run in float32 for this decode only, then the VAE's own dtype is restored."""
+    """Core H3 VAE decode (the model tiles internally: 256 px spatial, 17-frame chunks). precision fp32:
+    - legacy ModelPatcher: the weights and the latent run in float32 for this decode, then the dtype is restored;
+    - ModelPatcherDynamic (comfy-aimdo, the default NVIDIA stack): weights are never moved; the core comfy ops cast
+      each weight to the INPUT dtype at use (comfy.ops.cast_bias_weight, cast_to_input in the H3 VAE), so only
+      vae.vae_dtype is raised to float32 for this decode (the latent and every layer then run in float32).
+      If that decode raises a dtype error, it is redone at the VAE dtype and the report says fp32 was NOT applied."""
     note = ""
     if precision == DECODE_PRECISIONS[1]:
         why = _fp32_blocker(vae)
         old = getattr(vae, "vae_dtype", None)
         if why is None and old == torch.float32:
             note = "; fp32 decode (the VAE is already float32)"
+        elif why is None and _is_dynamic(vae):
+            vae.vae_dtype = torch.float32
+            try:
+                images = vae.decode(video)
+            except RuntimeError as e:
+                if "dtype" not in str(e).lower() and "type" not in str(e).lower():
+                    raise
+                images = None
+                err = str(e).splitlines()[0][:120]
+            finally:
+                vae.vae_dtype = old
+            if images is not None:
+                return images, "; fp32 decode (dynamic VRAM: weights cast to float32 per layer, VAE dtype " + \
+                    str(old).replace("torch.", "") + " kept)"
+            note = f"; fp32 decode NOT applied (dynamic VRAM: {err}), decoded at the VAE dtype"
         elif why is None:
             model = vae.first_stage_model
             model.to(torch.float32)
@@ -153,6 +176,8 @@ def _decode(samples, decoder, fast_vae_name, vae, precision=None):
     video, _ = OR._h3_video(samples, "H3 Open Regen decode")
     if decoder == DECODERS[1]:
         images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae)
+        if precision == DECODE_PRECISIONS[1]:
+            rep += "; fp32 decode NOT applied (the fast decoder has no precision switch)"
         return images, rep
     if precision is None or precision == DECODE_PRECISIONS[0]:
         images, note = vae.decode(video), ""

@@ -304,9 +304,12 @@ def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
     x = torch.arange(-r, r + 1, dtype=torch.float32, device=m.device)
     k = torch.exp(-0.5 * (x / float(sigma)) ** 2)
     k = k / k.sum()
-    m = torch.nn.functional.pad(m, (r, r, 0, 0), mode="reflect")
+    # reflect needs pad < dim; a 1 px side cannot reflect, so it falls back to replicate (Priority A fix, L9.543)
+    pad_w = "reflect" if m.shape[-1] > r else "replicate"
+    pad_h = "reflect" if m.shape[-2] > r else "replicate"
+    m = torch.nn.functional.pad(m, (r, r, 0, 0), mode=pad_w)
     m = torch.nn.functional.conv2d(m, k.view(1, 1, 1, -1))
-    m = torch.nn.functional.pad(m, (0, 0, r, r), mode="reflect")
+    m = torch.nn.functional.pad(m, (0, 0, r, r), mode=pad_h)
     return torch.nn.functional.conv2d(m, k.view(1, 1, -1, 1))
 
 
@@ -340,14 +343,39 @@ def hybrid_composite(gen_lin, regen_srgb, mode, mask):
     return (base * (1.0 - m) + inside * m).float()
 
 
+HALF_MAX = 65504.0
+HALF_MIN_NORMAL = 2.0 ** -14
+
+
+def _dither_chunk(x, tri):
+    mag = x.abs().clamp_min(HALF_MIN_NORMAL)
+    step = torch.exp2(torch.floor(torch.log2(mag)) - 10.0)
+    y = torch.where(x == 0, x, x + tri * step)
+    # below the smallest normal half the noise is larger than the value (it could flip the sign of light) and at
+    # the top it could push past HALF_MAX: those values are left undithered (L9.543 LOW fix)
+    keep = (x.abs() < HALF_MIN_NORMAL) | ((y.abs() > HALF_MAX) & (x.abs() <= HALF_MAX))
+    return torch.where(keep, x, y)
+
+
 def tpdf_dither16(x: torch.Tensor, seed: int = 0) -> torch.Tensor:
     """Triangular (TPDF) anti-banding noise of +/-1 half-float step (10-bit mantissa) at each value's magnitude;
-    deterministic for a given seed. Zero stays zero."""
-    g = torch.Generator(device="cpu").manual_seed(int(seed))
-    tri = (torch.rand(x.shape, generator=g) - torch.rand(x.shape, generator=g)).to(x.device, torch.float32)
-    mag = x.abs().clamp_min(2.0 ** -14)
-    step = torch.exp2(torch.floor(torch.log2(mag)) - 10.0)
-    return torch.where(x == 0, x, x + tri * step)
+    deterministic for a given seed. Zero stays zero. Runs one frame (dim 0 slice) at a time so peak RAM stays near
+    one frame of temporaries; the noise is bit-identical to drawing rand(x.shape) twice from one seeded CPU
+    generator (the 2nd generator is advanced past the 1st draw in the same frame-sized pieces)."""
+    out = torch.empty(x.shape, dtype=torch.promote_types(x.dtype, torch.float32), device=x.device)
+    if x.numel() == 0:
+        return out
+    rows = x.reshape(x.shape[0], -1) if x.ndim > 1 else x.reshape(1, -1)
+    flat = out.view(rows.shape)
+    g_a = torch.Generator(device="cpu").manual_seed(int(seed))
+    g_b = torch.Generator(device="cpu").manual_seed(int(seed))
+    n = rows.shape[1]
+    for _ in range(rows.shape[0]):
+        torch.rand(n, generator=g_b)       # skip the first draw (same piece sizes = same stream)
+    for i in range(rows.shape[0]):
+        tri = (torch.rand(n, generator=g_a) - torch.rand(n, generator=g_b)).to(x.device, torch.float32)
+        flat[i] = _dither_chunk(rows[i], tri)
+    return out
 
 
 class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
