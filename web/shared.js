@@ -374,6 +374,21 @@ export function vueSyncNodeWidgets(node) {
   }));
 }
 
+function _vueChromeHeight(el) {
+  const fallback = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+  if (!el) return fallback;
+  const headerH = el.querySelector?.(".lg-node-header")?.offsetHeight || 0;
+  let padBorder = 0;
+  try {
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    if (cs) {
+      padBorder = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+        + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    }
+  } catch (_e) { /* ignore */ }
+  return headerH > 0 ? Math.round(headerH + padBorder) : fallback;
+}
+
 export function vueFitNodeHeight(node) {
   if (!node || !vueNodesActive() || node.__mecVueFitPending) return;
   node.__mecVueFitPending = true;
@@ -386,7 +401,7 @@ export function vueFitNodeHeight(node) {
     if (!el || !node.graph) { done(); return; }
     const width = node.size[0];
     const before = node.size[1];
-    const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+    const chrome = _vueChromeHeight(el);
     let targetH = 0;
     try {
       const prevHeight = el.style.height;
@@ -396,13 +411,13 @@ export function vueFitNodeHeight(node) {
       const measured = el.offsetHeight || 0;
       el.style.height = prevHeight;
       el.style.minHeight = prevMinHeight;
-      if (measured > title) targetH = measured - title;
+      if (measured > chrome) targetH = measured - chrome;
     } catch (_e) { /* keep current height on error */ }
     done();
     try {
       if (!node.graph) return;
       const nextH = targetH > 0 ? targetH : before;
-      if (Math.abs(nextH - before) >= 1) {
+      if (Math.abs(nextH - before) >= 3) {
         node.setSize([width, nextH]);
         node.setDirtyCanvas?.(true, true);
       }
