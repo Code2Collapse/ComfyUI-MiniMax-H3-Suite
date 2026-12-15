@@ -413,6 +413,75 @@ export function openHdrTonemapViewer(node = null) {
     if (st.path) scheduleRender(true);
 }
 
+const HDR_GAIN_MASK_WIDGETS = ["mask_threshold", "mask_grow_px", "mask_blur_sigma", "sdr_clip_mask"];
+
+function isPromotedInSubgraph(node, widgetName) {
+    try {
+        const g = node?.graph;
+        if (!g || !g.inputNode) return false;
+        const inp = (node.inputs || []).find((i) => i?.name === widgetName || i?.widget?.name === widgetName);
+        if (!inp || inp.link == null) return false;
+        const link = g.links instanceof Map ? g.links.get(inp.link) : g.links?.[inp.link];
+        return !!link && link.origin_id === g.inputNode.id;
+    } catch (_e) {
+        return false;
+    }
+}
+
+function setWidgetVisible(node, w, visible) {
+    if (!w) return;
+    if (!visible && isPromotedInSubgraph(node, w.name)) visible = true;
+    if (!w._mmxOrigType && w.type !== "hidden") w._mmxOrigType = w.type;
+    if (!w._mmxOrigComputeSize && typeof w.computeSize === "function") w._mmxOrigComputeSize = w.computeSize;
+    if (visible) {
+        if (w._mmxOrigType) w.type = w._mmxOrigType;
+        w.hidden = false;
+        if (w.options) w.options.hidden = false;
+        if (w._mmxOrigComputeSize) w.computeSize = w._mmxOrigComputeSize;
+        else delete w.computeSize;
+    } else {
+        w.type = "hidden";
+        w.hidden = true;
+        if (w.options) w.options.hidden = true;
+        w.computeSize = () => [0, -4];
+    }
+}
+
+function attachGainMapJoinVisibility(node) {
+    if (!node || node._mmxGainMapVisAttached) return;
+    node._mmxGainMapVisAttached = true;
+    const sync = () => {
+        const hm = (node.widgets || []).find((w) => w?.name === "hybrid_mode");
+        if (!hm) return;
+        const showMask = String(hm.value || "full_gain") !== "full_gain";
+        for (const name of HDR_GAIN_MASK_WIDGETS) {
+            const w = (node.widgets || []).find((x) => x?.name === name);
+            if (w) setWidgetVisible(node, w, showMask);
+        }
+        try {
+            const sz = node.computeSize?.();
+            if (sz && node.size) node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+            node.setDirtyCanvas?.(true, true);
+        } catch (_e) { /* ignore */ }
+    };
+    const hm = (node.widgets || []).find((w) => w?.name === "hybrid_mode");
+    if (hm) {
+        const origCb = hm.callback;
+        hm.callback = function () {
+            const r = origCb?.apply(this, arguments);
+            sync();
+            return r;
+        };
+    }
+    const origCfg = node.onConfigure;
+    node.onConfigure = function () {
+        const r = origCfg?.apply(this, arguments);
+        setTimeout(sync, 0);
+        return r;
+    };
+    sync();
+}
+
 if (!(app.extensions || []).some((e) => e?.name === EXT_NAME)) {
     app.registerExtension({
         name: EXT_NAME,
@@ -439,6 +508,7 @@ if (!(app.extensions || []).some((e) => e?.name === EXT_NAME)) {
             if (/hdr|exr|tonemap/i.test(cls) && cls.startsWith("MiniMaxH3")) {
                 setTimeout(() => {
                     if (node.graph || node.widgets) addOpenEditorButton(node, "Open HDR Viewer");
+                    if (cls === "MiniMaxH3_HDRGainMapJoin") attachGainMapJoinVisibility(node);
                 }, 40);
             }
         },
