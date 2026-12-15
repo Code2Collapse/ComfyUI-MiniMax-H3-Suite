@@ -39,6 +39,7 @@ LOG = logging.getLogger("MiniMaxSuite.open_regen_all")
 CATEGORY = "MiniMax H3/Regenerate"
 MODE_REGEN, MODE_IC = "Regenerate (rdh9616)", "IC (2K IC)"
 DECODERS = ("core H3 VAE (best quality)", "fast decoder (StreamRender-H3)")
+DECODE_PRECISIONS = ("vae dtype", "fp32")  # L9.540: fp32 = float32 core decode (HDR / 2K-4K plates)
 DRAFT_AREA = 1344 * 768            # the draft canvas both recipes were trained on (768p); smaller drafts stay native
 ONE_PASS_AREA = 2560 * 1440        # above this the upscaler runs two passes (its trained range, as upstream does 4K)
 IC_SHIFT = (12.0, 3.0)             # slmonker's ModelSamplingMiniMaxH3 values
@@ -110,21 +111,62 @@ def _reference_for_lock(draft, plan, real):
     return ref
 
 
-def _decode(samples, decoder, fast_vae_name, vae):
+def _fp32_blocker(vae):
+    """Why the core VAE cannot be switched to float32 for one decode (None = it can)."""
+    model = getattr(vae, "first_stage_model", None)
+    if model is None or not hasattr(vae, "vae_dtype"):
+        return "the VAE object has no first_stage_model / vae_dtype"
+    patcher = getattr(vae, "patcher", None)
+    if patcher is not None and callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic():
+        return "the VAE uses dynamic (lazy) weights"
+    for p in model.parameters():
+        if not p.dtype.is_floating_point or type(p.data) is not torch.Tensor:
+            return f"the decoder holds {p.dtype} / quantized weights"
+    return None
+
+
+def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
+    """Core H3 VAE decode (the model tiles internally: 256 px spatial, 17-frame chunks). precision fp32 = the
+    weights and the latent run in float32 for this decode only, then the VAE's own dtype is restored."""
+    note = ""
+    if precision == DECODE_PRECISIONS[1]:
+        why = _fp32_blocker(vae)
+        old = getattr(vae, "vae_dtype", None)
+        if why is None and old == torch.float32:
+            note = "; fp32 decode (the VAE is already float32)"
+        elif why is None:
+            model = vae.first_stage_model
+            model.to(torch.float32)
+            vae.vae_dtype = torch.float32
+            try:
+                images = vae.decode(video)
+            finally:
+                vae.vae_dtype = old
+                model.to(old)
+            return images, "; fp32 decode (weights restored to " + str(old).replace("torch.", "") + ")"
+        else:
+            note = f"; fp32 decode NOT applied ({why}), decoded at the VAE dtype"
+    return vae.decode(video), note
+
+
+def _decode(samples, decoder, fast_vae_name, vae, precision=None):
     video, _ = OR._h3_video(samples, "H3 Open Regen decode")
     if decoder == DECODERS[1]:
         images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae)
         return images, rep
-    images = vae.decode(video)
+    if precision is None or precision == DECODE_PRECISIONS[0]:
+        images, note = vae.decode(video), ""
+    else:
+        images, note = _core_decode(vae, video, precision)
     if images.ndim == 5:
         images = images.reshape(-1, *images.shape[-3:])
-    return images, f"core H3 VAE decode: {tuple(video.shape)} latent -> {images.shape[0]} frames"
+    return images, f"core H3 VAE decode: {tuple(video.shape)} latent -> {images.shape[0]} frames" + note
 
 
 def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
         custom_ratio, fit, anchor, upscaler, max_frames=0, seed=REGEN_SEED, decoder=DECODERS[0],
         fast_vae_name="", colour_lock=1.0, upscale_precision="bf16", save_latent=False, audio=None,
-        lora_dtype="bf16", sampler_fn=None, colour_method="global"):
+        lora_dtype="bf16", sampler_fn=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0]):
     """The whole pipeline; returns (images, audio, latent, report). `sampler_fn` is injectable for tests."""
     choice = mode.get("mode") if isinstance(mode, dict) else mode
     if choice not in (MODE_REGEN, MODE_IC):
@@ -219,7 +261,7 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
         lines.append("refined latent saved to output/open_h3_latents/ before decoding")
 
     # 5. decode, finish, colour lock
-    decoded, drep = _decode(refined, decoder, fast_vae_name, vae)
+    decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision)
     lines.append(drep)
     kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
     lines.append(frep)
@@ -350,6 +392,13 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                                  tooltip="Save the refined latent to output/open_h3_latents/ before decoding, so a "
                                          "failed decode never costs the refine."),
                 io.Audio.Input("audio", optional=True, tooltip="The draft's soundtrack; cut to the kept frames."),
+                io.Combo.Input("decode_precision", options=list(DECODE_PRECISIONS), default=DECODE_PRECISIONS[0],
+                               optional=True, advanced=True,
+                               tooltip="decoder = core: 'vae dtype' decodes as loaded (unchanged). fp32 runs this "
+                                       "decode in float32 (the core H3 VAE tiles internally: 256 px tiles, 17-frame "
+                                       "chunks) for 2K / 4K and HDR plates; more VRAM and time. Quantized or "
+                                       "dynamic-weight VAEs stay at their dtype (said in the report).",
+                               extra_dict={"c2c_show_if": {"decoder": [DECODERS[0]]}}),
             ],
             outputs=[io.Image.Output("images", tooltip="Regenerated frames at 24 fps, real frames only."),
                      io.Audio.Output("audio", tooltip="The draft's soundtrack cut to the kept frames (None when "
@@ -362,11 +411,12 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
     def execute(cls, model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, megapixels, aspect,
                 custom_ratio, width, height, fit, upscaler, max_frames, seed, decoder, colour_lock,
                 anchor="center", fast_vae_name="", upscale_precision="bf16", lora_dtype="bf16", save_latent=False,
-                audio=None, colour_method="global") -> io.NodeOutput:
+                audio=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0]) -> io.NodeOutput:
         imgs, sound, latent, report = run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width,
                                           height, megapixels, aspect, custom_ratio, fit, anchor, upscaler,
                                           max_frames, seed, decoder, fast_vae_name, colour_lock, upscale_precision,
-                                          save_latent, audio, lora_dtype, colour_method=colour_method)
+                                          save_latent, audio, lora_dtype, colour_method=colour_method,
+                                          decode_precision=decode_precision or DECODE_PRECISIONS[0])
         LOG.info(report)
         return io.NodeOutput(imgs, sound, latent, report, ui={"text": [report]})
 
