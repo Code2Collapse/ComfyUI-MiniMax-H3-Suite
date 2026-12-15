@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -129,6 +130,16 @@ def _fp32_blocker(vae):
     return None
 
 
+_DTYPE_MISMATCH = re.compile(
+    r"expected scalar type|dtype|mismatch.*type|type.*mismatch|input type \(|should be the same"
+    r"|not implemented for '(?:float|bfloat16|half)'")
+
+
+def _is_dtype_mismatch(err):
+    """True only for real dtype mismatches (L9.546); 'NoneType' or other errors that merely say 'type' are not."""
+    return bool(_DTYPE_MISMATCH.search(str(err).lower()))
+
+
 def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
     """Core H3 VAE decode (the model tiles internally: 256 px spatial, 17-frame chunks). precision fp32:
     - legacy ModelPatcher: the weights and the latent run in float32 for this decode, then the dtype is restored;
@@ -147,7 +158,7 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
             try:
                 images = vae.decode(video)
             except RuntimeError as e:
-                if "dtype" not in str(e).lower() and "type" not in str(e).lower():
+                if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
                     raise
                 images = None
                 err = str(e).splitlines()[0][:120]
