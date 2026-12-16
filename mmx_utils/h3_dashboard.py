@@ -1,4 +1,4 @@
-"""H3 task dashboard - read model and read routes (L9.99 slices 1 + 2; design docs/research/
+"""H3 task dashboard - read model and routes (L9.99 slices 1, 2, 6, 7, 9; design docs/research/
 l999_task_dashboard_design_2026-12-08.md in the C2C workspace).
 
 No new store: every view is derived from the job's own ``job.json`` (``mmx_utils/h3_job.py``). Reading never writes:
@@ -9,12 +9,16 @@ secret-looking values (keys matching ``_SECRET``), the raw attempt ``inputs`` (o
 (history 200, retry history 100).
 
 Routes (``register_routes``): ``GET /mmx/h3/jobs`` and ``GET /mmx/h3/jobs/{name}``; ``?since=<token>`` answers
-``{"unchanged": true, "token": ...}`` when nothing changed. Loopback clients only (an SSH tunnel arrives as loopback);
+``{"unchanged": true, "token": ...}`` when nothing changed. ``.../frame`` and ``.../ref/{i}`` send thumbnails,
+``GET /mmx/h3/resources`` the machine's free memory, and ``POST .../action`` changes the job (mmx_utils/
+h3_job_actions.py). An action must be sent as application/json: another web page cannot do that without this server's
+permission. Loopback clients only (an SSH tunnel arrives as loopback);
 ``MMX_H3_DASHBOARD_REMOTE=1`` opens them to other hosts. A job name must be a plain folder name directly inside the job
 root, resolved without leaving it (symlinks included).
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -24,11 +28,18 @@ import time
 from typing import Any, Callable
 
 from . import h3_job as J
+from . import h3_job_actions as A
+from . import h3_job_media as M
 
 LOG = logging.getLogger("MiniMaxH3.Dashboard")
 
 ROUTE_LIST = "/mmx/h3/jobs"
 ROUTE_JOB = "/mmx/h3/jobs/{name}"
+ROUTE_FRAME = ROUTE_JOB + "/frame"
+ROUTE_REF = ROUTE_JOB + "/ref/{i}"
+ROUTE_ACTION = ROUTE_JOB + "/action"
+ROUTE_RESOURCES = "/mmx/h3/resources"
+CHECKS_MAX = 40
 HISTORY_MAX = 200
 RETRY_MAX = 100
 LIST_MAX = 500
@@ -135,7 +146,11 @@ def list_jobs(base: str) -> dict:
 def _qc_summary(qc: Any) -> Any:
     if not isinstance(qc, dict):
         return qc
-    return {k: qc[k] for k in _QC_KEYS if k in qc}
+    out = {k: qc[k] for k in _QC_KEYS if k in qc}
+    if isinstance(qc.get("checks"), list):                      # H3 QC Gate: [{name, ok, value, expected | max}]
+        out["checks"] = [{k: c.get(k) for k in ("name", "ok", "value", "expected", "max") if c.get(k) is not None}
+                         for c in qc["checks"][:CHECKS_MAX] if isinstance(c, dict)]
+    return out
 
 
 def _outputs_view(outputs: Any, root: str) -> Any:
@@ -182,6 +197,9 @@ def job_view(job: J.Job) -> dict:
     for k, s in segs.items():
         v = {key: redact(val, root) for key, val in s.items() if key not in ("attempts", "takes")}
         v["attempts"] = [_attempt_view(a, root) for a in (s.get("attempts") or [])]
+        for a in v["attempts"]:
+            if str(k).isdigit() and isinstance(a["n"], int):
+                a["frames"] = len(M.frame_files(root, int(k), a["n"]))
         v["takes"] = dict(s.get("takes") or {})
         seg_view[str(k)] = v
         if s.get("takes"):
@@ -193,7 +211,7 @@ def job_view(job: J.Job) -> dict:
     history = list(m.get("history") or [])
     recovered = [h for h in history if "interrupted" in str(h.get("reason", ""))]
     spec = m.get("spec") or {}
-    bank = spec.get("bank", spec.get("reference_bank", spec.get("references")))
+    bank = M.bank_view(root)
     summary = job.summary()
     summary.pop("path", None)
     return {
@@ -210,7 +228,14 @@ def job_view(job: J.Job) -> dict:
                        "recovered": redact(recovered[-20:], root)},
         "outputs": _outputs_view(m.get("outputs"), root), "versions": redact(m.get("versions") or {}, root),
         "auto_runs": m.get("auto_runs", 0), "token": job.state_token(),
+        "actions": A.available(job), "run": run_view(job),
     }
+
+
+def run_view(job: J.Job) -> dict:
+    """The server's side of the job: is a run rendering it, is one queued, can one be started from here."""
+    r = A.job_runs(str(job.m.get("name")), root=job.root)
+    return {"running": bool(r["running"]), "queued": r["queued"], "can_start": A.last_run(job.root) is not None}
 
 
 # ── routes ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -234,8 +259,17 @@ def _loopback(remote: str | None) -> bool:
         return False
 
 
-def add_routes(routes, base_fn: Callable[[], str | None] = _default_base) -> None:
-    """Add both GET routes to an aiohttp ``RouteTableDef``-like object (``routes.get(path)`` decorator)."""
+def _post_prompt(prompt: dict, extra: dict | None, client_id: str | None) -> str:
+    """H3 Job's own POST /prompt helper, whichever way this pack was imported."""
+    try:
+        from ..mmx_nodes.h3_job_nodes import post_prompt
+    except ImportError:
+        from mmx_nodes.h3_job_nodes import post_prompt
+    return post_prompt(prompt, extra, client_id=client_id)
+
+
+def add_routes(routes, base_fn: Callable[[], str | None] = _default_base, post: Callable[..., str] = _post_prompt) -> None:
+    """Add the routes to an aiohttp ``RouteTableDef``-like object (``routes.get(path)`` decorator)."""
     from aiohttp import web
 
     def _deny(request):
@@ -260,6 +294,8 @@ def add_routes(routes, base_fn: Callable[[], str | None] = _default_base) -> Non
         name = request.match_info.get("name", "")
         base = base_fn()
         if not base:
+            if request.rel_url.query.get("missing") == "ok":
+                return web.json_response({"missing": True})
             return web.json_response({"error": f"no job {name!r}"}, status=404)
         try:
             job = open_job(base, name)
@@ -268,6 +304,8 @@ def add_routes(routes, base_fn: Callable[[], str | None] = _default_base) -> Non
                 return web.json_response({"error": "not a job name"}, status=400)
             return web.json_response({"error": f"job {name!r} is unreadable"}, status=422)
         except FileNotFoundError:
+            if request.rel_url.query.get("missing") == "ok":    # a node whose job has not run yet asks quietly
+                return web.json_response({"missing": True})
             return web.json_response({"error": f"no job {name!r}"}, status=404)
         token = job.state_token()
         if request.rel_url.query.get("since") == token:
@@ -277,6 +315,85 @@ def add_routes(routes, base_fn: Callable[[], str | None] = _default_base) -> Non
         except Exception as exc:  # noqa: BLE001 - a malformed manifest must not 500 without a word
             LOG.warning("H3 dashboard view of %s failed: %s", name, exc)
             return web.json_response({"error": f"job {name!r} could not be shown"}, status=422)
+
+    async def _picture(path: str | None, request):
+        if path is None:
+            return web.json_response({"error": "no such picture"}, status=404)
+        try:
+            width = int(request.rel_url.query.get("w", "240"))
+            data = await asyncio.get_running_loop().run_in_executor(None, M.thumb, path, width)
+        except (OSError, ValueError):
+            return web.json_response({"error": "the picture could not be read"}, status=422)
+        # the page puts the frames' hash in ?v=, so a kept copy can never be out of date
+        keep = "private, max-age=86400" if request.rel_url.query.get("v") else "no-store"
+        return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": keep})
+
+    def _root(request) -> str | None:
+        base = base_fn()
+        try:
+            root = job_dir(base, request.match_info.get("name", "")) if base else None
+        except J.JobError:
+            return None
+        return root if root and os.path.isfile(os.path.join(root, "job.json")) else None
+
+    @routes.get(ROUTE_FRAME)
+    async def _mmx_h3_frame(request):
+        if (d := _deny(request)) is not None:
+            return d
+        q, root = request.rel_url.query, _root(request)
+        try:
+            seg, attempt, i = (int(q.get(k, "")) for k in ("seg", "attempt", "i"))
+        except ValueError:
+            return web.json_response({"error": "seg, attempt and i must be whole numbers"}, status=400)
+        files = M.frame_files(root, seg, attempt) if root and min(seg, attempt, i) >= 0 else []
+        return await _picture(files[i] if i < len(files) else None, request)
+
+    @routes.get(ROUTE_REF)
+    async def _mmx_h3_ref(request):
+        if (d := _deny(request)) is not None:
+            return d
+        root, i = _root(request), request.match_info.get("i", "")
+        path = M.bank_file(root, int(i), os.path.dirname(os.path.dirname(root))) if root and i.isdigit() else None
+        return await _picture(path, request)
+
+    @routes.get(ROUTE_RESOURCES)
+    async def _mmx_h3_resources(request):
+        if (d := _deny(request)) is not None:
+            return d
+        return web.json_response(await asyncio.get_running_loop().run_in_executor(None, M.resources, base_fn()))
+
+    @routes.post(ROUTE_ACTION)
+    async def _mmx_h3_action(request):
+        if (d := _deny(request)) is not None:
+            return d
+        if request.content_type != "application/json":
+            return web.json_response({"error": "send JSON", "code": "bad_request"}, status=415)
+        name, base = request.match_info.get("name", ""), base_fn()
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            return web.json_response({"error": "the request is not a JSON object", "code": "bad_request"}, status=400)
+
+        def work():
+            if not base:
+                raise FileNotFoundError(name)
+            res = A.perform(base, name, body, open_job, post)
+            return {"ok": True, **res, "job": job_view(open_job(base, name))}
+
+        try:
+            return web.json_response(await asyncio.get_running_loop().run_in_executor(None, work))
+        except A.ActionError as exc:
+            return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
+        except FileNotFoundError:
+            return web.json_response({"error": f"no job {name!r}", "code": "missing"}, status=404)
+        except J.JobError as exc:
+            return web.json_response({"error": redact(str(exc), base or ""), "code": "refused"}, status=400)
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("H3 dashboard action on %s failed", name)
+            return web.json_response({"error": f"the action failed ({type(exc).__name__}) - see the server log",
+                                      "code": "failed"}, status=500)
 
 
 def register_routes(server) -> bool:
