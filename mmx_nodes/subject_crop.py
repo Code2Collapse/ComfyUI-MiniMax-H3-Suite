@@ -302,7 +302,11 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
     })
     # The emitted crop size rides along with every box (core's BoundingBoxes use the same "metadata" key), so the
     # composite knows what the VAE was given and can undo its centre cut exactly (zero-offset plan, Z1).
-    out_boxes = [[{**b, "metadata": {**(b.get("metadata") or {}), "mmx_crop_size": [out_w, out_h]}}] for b in boxes]
+    # L9.569: the plate size rides along too, so a consumer cutting an anchor / context of ANOTHER resolution (H3 Remake
+    # Replace) scales the box by image / plate instead of cutting the wrong region with raw plate coordinates.
+    plate_wh = [int(masks.shape[2]), int(masks.shape[1])]
+    out_boxes = [[{**b, "metadata": {**(b.get("metadata") or {}), "mmx_crop_size": [out_w, out_h],
+                                     "mmx_plate_size": plate_wh}}] for b in boxes]
     return io.NodeOutput(cropped_images, cropped_masks,
                          out_boxes, report, cropped_room.to(cropped_masks.dtype),
                          ui={"mmx_crop_plan": [plan_json]})

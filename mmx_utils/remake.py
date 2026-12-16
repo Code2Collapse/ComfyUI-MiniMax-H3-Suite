@@ -96,6 +96,84 @@ def framing_canvas(h: int, w: int, se: int) -> tuple[int, int]:
     return se, max(CANVAS, round(h * se / w / CANVAS) * CANVAS)
 
 
+MAX_SHORT_EDGE = 2048              # the short_edge inputs' max (H3 native ceiling): also bounds short_edge 0 (native)
+CANVAS_MODES = ("preserve_aspect", "viggle_16_9 (legacy)")
+
+
+def resolve_short_edge(h: int, w: int, se: int) -> int:
+    """L9.569: se > 0 as given; se == 0 = the source's own short edge rounded to the 32 grid, capped at
+    MAX_SHORT_EDGE (the same cap the short_edge input has)."""
+    se = int(se)
+    if se > 0:
+        return se
+    s = min(int(h), int(w), MAX_SHORT_EDGE)
+    return max(CANVAS, round(s / CANVAS) * CANVAS)
+
+
+def remake_canvas(h: int, w: int, se: int, mode: str = CANVAS_MODES[0]) -> tuple[int, int] | None:
+    """L9.569: H3 Remake Conditioning's canvas, (width, height) or None = the source is used as is.
+
+    preserve_aspect (default): the source's own aspect at short edge se (framing_canvas, any aspect: 1:1, portrait,
+    ultrawide); the node cover-fits onto it, so at most half a 32 cell per side is cut and nothing is stretched.
+    viggle_16_9 (legacy): the reference's 16:9-class canvas (viggle_canvas). A source already on its canvas (short
+    edge == se, both sides multiples of 32) is None in both modes."""
+    if mode not in CANVAS_MODES:
+        raise RemakeError(f"canvas_mode must be one of {', '.join(CANVAS_MODES)}; got {mode!r}.")
+    h, w = int(h), int(w)
+    se = resolve_short_edge(h, w, se)
+    if mode == CANVAS_MODES[1]:
+        return viggle_canvas(h, w, se)
+    cw, ch = framing_canvas(h, w, se)
+    return None if (cw, ch) == (w, h) else (cw, ch)
+
+
+def scale_box(box: dict, img_w: int, img_h: int, plate_wh: tuple[int, int] | None) -> tuple[dict, str]:
+    """L9.569: a box in PLATE pixels (H3 Subject Crop's bboxes) mapped onto an image of another size (an anchor or
+    context frame upscaled / downscaled from the plate): x and y scaled by img / plate. Returns (box, note); the note
+    says what was applied. plate_wh None = unknown: the box is taken in the image's own pixels when it fits, otherwise
+    the plate is estimated as the smallest image-aspect frame holding the box (said loudly in the note). The result
+    is clamped to the image, never outside it."""
+    img_w, img_h = int(img_w), int(img_h)
+    x, y, bw, bh = (float(box[k]) for k in ("x", "y", "width", "height"))
+    if plate_wh is not None:
+        pw, ph = int(plate_wh[0]), int(plate_wh[1])
+        how = f"plate {pw}x{ph}"
+    elif x + bw <= img_w + 0.5 and y + bh <= img_h + 0.5:
+        return dict(box), (f"box taken in the {img_w}x{img_h} image's own pixels (the boxes carry no plate size; "
+                           "assumed the image is plate-sized)")
+    else:
+        f = max((x + bw) / img_w, (y + bh) / img_h)
+        pw, ph = img_w * f, img_h * f
+        how = (f"ESTIMATED plate {pw:.0f}x{ph:.0f} (the box exceeds the {img_w}x{img_h} image and carries no plate "
+               "size - re-run H3 Subject Crop so its boxes carry mmx_plate_size, or match the resolutions)")
+    if pw <= 0 or ph <= 0:
+        raise RemakeError(f"plate size {pw}x{ph} is empty.")
+    sx, sy = img_w / pw, img_h / ph
+    nx, ny, nw, nh = x * sx, y * sy, bw * sx, bh * sy
+    x0, y0 = min(max(0.0, nx), img_w - 1.0), min(max(0.0, ny), img_h - 1.0)
+    x1, y1 = min(float(img_w), max(x0 + 1.0, nx + nw)), min(float(img_h), max(y0 + 1.0, ny + nh))
+    out = {**box, "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}
+    if (sx, sy) == (1.0, 1.0) and (x0, y0, x1, y1) == (nx, ny, nx + nw, ny + nh):
+        return out, f"box at the image's size ({how})"
+    note = (f"box scaled x{sx:.4f} / y{sy:.4f} ({how} -> image {img_w}x{img_h}): "
+            f"({x:g},{y:g} {bw:g}x{bh:g}) -> ({x0:.1f},{y0:.1f} {x1 - x0:.1f}x{y1 - y0:.1f})")
+    if abs(sx - sy) > 0.01 * max(sx, sy):
+        note += "; WARNING the image and the plate have different aspects (non-uniform scale)"
+    if (x0, y0, x1, y1) != (nx, ny, nx + nw, ny + nh):
+        note += "; clamped to the image"
+    return out, note
+
+
+def plate_size_of(boxes: list[dict]) -> tuple[int, int] | None:
+    """The plate (width, height) H3 Subject Crop recorded in its boxes' metadata (mmx_plate_size), else None."""
+    for b in boxes:
+        meta = b.get("metadata") if isinstance(b, dict) else None
+        size = meta.get("mmx_plate_size") if isinstance(meta, dict) else None
+        if isinstance(size, (list, tuple)) and len(size) == 2 and int(size[0]) > 0 and int(size[1]) > 0:
+            return int(size[0]), int(size[1])
+    return None
+
+
 def ref_canvas(rh: int, rw: int, se: int) -> tuple[int, int]:
     """A <Picture N>'s size: its own aspect at short edge se, each side rounded to 32, no area cap: (width, height)."""
     s = min(rh, rw)
