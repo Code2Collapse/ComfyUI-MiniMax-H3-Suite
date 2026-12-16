@@ -5,15 +5,21 @@
 ### Fixed (L9.569, 2026-12-16) - this changes results
 - **H3 Remake Conditioning (Viggle) squeezed 1:1 / portrait / ultrawide clips onto a 16:9 canvas.** A 2048x2048 or
   1536x1536 plate at short_edge 480 became 832x480 (cover-cropped) and a 1:1 ref_1 was stretched onto it. The canvas
-  now keeps the source's own aspect (2048x2048 -> 480x480, 1080x1920 -> 480x864, 2560x1080 -> 1152x480) and every
-  pinned picture is cover-fit, never stretched. A clip already on its canvas (for example 832x480 at 480) gives the
-  same output as before. The old canvas stays available: new input `canvas_mode` = "viggle_16_9 (legacy)".
+  now keeps the source's own aspect (2048x2048 -> 480x480, 1440x1080 portrait -> 480x640, 2560x1080 -> 1152x480) and
+  a pinned ref_1 of another aspect is cover-fit, never stretched. Near-16:9 clips (within 3%: 1920x1080, 1280x720,
+  3840x2160, 9:16 portrait) and 16:9 pictures keep Viggle's trained 832x480 / 1280x736 and give the same output as
+  before, as does a clip already on its canvas (for example 832x480 at 480). A canvas long side above 4096 (absurd
+  aspects only) is scaled down keeping the aspect; short_edge below 480 is reported as outside Viggle's training. The old canvas stays available: new input `canvas_mode` = "viggle_16_9 (legacy)".
 - **short_edge 0** on H3 Remake Conditioning and H3 Remake Replace keeps the source / window at its native size on the
   32 grid (short edge capped at 2048, the input's maximum), for H3 Subject Crop windows of unknown size.
 - **H3 Remake Replace cut the wrong region when the anchor's resolution differed from the plate** the H3 Subject Crop
   boxes refer to (for example a 2048 anchor with boxes from a 1536 plate). The box is now scaled by anchor / plate
-  size; H3 Subject Crop's boxes carry the plate size (`mmx_plate_size`). The report says which scaling was applied; a
-  box beyond an anchor of unknown plate size is estimated and flagged instead of failing.
+  size; H3 Subject Crop's boxes carry the plate size (`mmx_plate_size`). The report says which scaling was applied.
+  Boxes without a plate size (older saves) are used exactly as before, with a report note; a box wholly outside the
+  anchor is refused in words.
+- **H3 Subject Uncrop pasted plate-pixel boxes unscaled into original_images of another resolution.** When the boxes'
+  `mmx_plate_size` differs from original_images, the boxes (and the pasted crop) are scaled to original_images and the
+  report says so; boxes without a plate size paste as before.
 
 ### Fixed (bug hunt 2026-12-11, L9.447)
 - **Seeds:** H3 Director, H3 Director Studio, NG Chunk Sequence, Enhance Prompt, H3 Vision and Detail Match start with a

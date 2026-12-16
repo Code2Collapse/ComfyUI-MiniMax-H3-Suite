@@ -612,6 +612,37 @@ _SKIN_INPUTS = [
 ]
 
 
+def _scale_paste_boxes(boxes: list[dict], img_w: int, img_h: int) -> tuple[list[dict], str | None]:
+    """L9.569: Subject Crop's boxes are in PLATE pixels (metadata mmx_plate_size). When original_images is another
+    resolution (an upscaled / downscaled plate), each box is scaled by original / plate (edges rounded, so adjacent
+    boxes stay gap-free) and the crop is then resized into the scaled box by the paste as usual. Boxes without a plate
+    size, or whose plate size equals original_images, are returned unchanged (the old behaviour)."""
+    img_w, img_h = int(img_w), int(img_h)
+    out, plates = [], set()
+    for b in boxes:
+        meta = b.get("metadata") if isinstance(b, dict) else None
+        size = meta.get("mmx_plate_size") if isinstance(meta, dict) else None
+        try:
+            pw, ph = (int(size[0]), int(size[1])) if isinstance(size, (list, tuple)) and len(size) == 2 else (0, 0)
+        except (TypeError, ValueError):
+            pw, ph = 0, 0
+        if pw <= 0 or ph <= 0 or (pw, ph) == (img_w, img_h):
+            out.append(b)
+            continue
+        sx, sy = img_w / pw, img_h / ph
+        x0, y0 = round(float(b["x"]) * sx), round(float(b["y"]) * sy)
+        x1 = round((float(b["x"]) + float(b["width"])) * sx)
+        y1 = round((float(b["y"]) + float(b["height"])) * sy)
+        out.append({**b, "x": x0, "y": y0, "width": max(1, x1 - x0), "height": max(1, y1 - y0),
+                    "metadata": {**meta, "mmx_plate_size": [img_w, img_h], "mmx_scaled_from_plate": [pw, ph]}})
+        plates.add((pw, ph))
+    if not plates:
+        return out, None
+    note = ("boxes scaled from plate " + ", ".join(f"{pw}x{ph}" for pw, ph in sorted(plates))
+            + f" to original_images {img_w}x{img_h} (the boxes' mmx_plate_size differs from original_images)")
+    return out, note
+
+
 def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, dtype):
     alphas = []
     for i, b in enumerate(boxes):
@@ -693,6 +724,9 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             boxes = [bboxes] * n
         else:
             boxes = [f[0] for f in (frames * n if len(frames) == 1 else frames[:n])]
+        boxes, scale_note = _scale_paste_boxes(boxes, original_images.shape[2], original_images.shape[1])
+        if scale_note:
+            logging.info(f"MiniMaxH3 Subject Uncrop: {scale_note}")
 
         if skin not in SKIN_MODES:
             raise ValueError(f"skin must be one of {', '.join(SKIN_MODES)}, got {skin!r}")
@@ -716,6 +750,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             return out.to(home), f"{report}\n{skin_report(infos, skin)}"
 
         def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
+            if scale_note:                                      # L9.569
+                report = f"{report}\nL9.569: {scale_note}"
             if n < max(counts.values()):
                 return (f"WARNING: frame counts differ ({got}): only the first {n} frames were pasted and returned, "
                         f"the rest of the plate is missing from this output.\n{report}")

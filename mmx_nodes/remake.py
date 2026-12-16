@@ -119,11 +119,13 @@ def _cover(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
 
 def _fit_keyframe(r: torch.Tensor, width: int, height: int, i: int, legacy: bool) -> torch.Tensor:
     """A picture pinned as a keyframe, onto the canvas. legacy (the reference): picture 1 stretched, the rest
-    cover-cropped. L9.569 default: every picture cover-fit (same geometry as the source's cover-fit; a picture of the
-    source's aspect is a plain resize), so a 1:1 ref_1 on any canvas is never squeezed."""
-    if (int(r.shape[1]), int(r.shape[2])) == (int(height), int(width)):
+    cover-cropped. L9.569 default: picture 1 is stretched exactly as before when its aspect is within
+    R.ASPECT_TOLERANCE of the canvas (a 16:9 ref_1 on 832x480 is unchanged); any real aspect mismatch is cover-fit
+    instead, so a 1:1 ref_1 on any canvas is never squeezed. The rest are cover-cropped in both modes."""
+    rh, rw = int(r.shape[1]), int(r.shape[2])
+    if (rh, rw) == (int(height), int(width)):
         return r
-    if legacy and i == 0:
+    if i == 0 and (legacy or R.near_aspect(rw, rh, width, height)):
         return _resize(r, width, height)
     return _cover(r, width, height)
 
@@ -302,10 +304,12 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                 *_l9532_inputs(),
                 # L9.569 (appended last, optional)
                 io.Combo.Input("canvas_mode", options=list(R.CANVAS_MODES), default=R.CANVAS_MODES[0], optional=True,
-                               tooltip="preserve_aspect: the canvas keeps the source's own aspect (1:1, portrait, "
-                                       "ultrawide ...) at short_edge, cover-fit (at most half a 32 cell cut per side, "
-                                       "nothing stretched); pictures pinned as keyframes are cover-fit too, never "
-                                       "squeezed. viggle_16_9 (legacy): the reference node exactly - off-size sources "
+                               tooltip="preserve_aspect: near-16:9 sources (within 3%, e.g. 1920x1080) use "
+                                       "Viggle's own 832x480 / 1280x736 exactly as before; any other aspect (1:1, 4:3, "
+                                       "portrait, ultrawide ...) keeps its own aspect at short_edge, cover-fit (at most "
+                                       "half a 32 cell cut per side, nothing stretched); a pinned ref_1 of another "
+                                       "aspect is cover-fit, never squeezed. viggle_16_9 (legacy): the reference node "
+                                       "exactly - off-size sources "
                                        "cover-cropped onto 832x480 / 1280x736 and ref_1 stretched onto it. A source "
                                        "already on its canvas is used as is in both modes."),
             ],
@@ -357,16 +361,18 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         h, w = int(source.shape[1]), int(source.shape[2])
         legacy = canvas_mode == R.CANVAS_MODES[1]
         try:
-            canvas = R.remake_canvas(h, w, se, str(canvas_mode))      # L9.569: the source's aspect unless legacy
+            canvas, cnotes = R.remake_canvas_info(h, w, se, str(canvas_mode))   # L9.569: the source's aspect unless legacy
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
-        note = "as is" if se > 0 else f"as is (short_edge 0: native {w}x{h})"
+        note = "as is"
         if canvas is not None:
-            note = (f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}" if legacy else
-                    f"aspect kept: {w}x{h} cover-fit -> {canvas[0]}x{canvas[1]}"
-                    + (" (short_edge 0: native size on the 32 grid)" if se <= 0 else ""))
+            viggle = canvas == R.viggle_canvas(h, w, R.resolve_short_edge(h, w, se))   # legacy or near-16:9
+            note = (f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}" if viggle else
+                    f"aspect kept: {w}x{h} cover-fit -> {canvas[0]}x{canvas[1]}")
             w, h = canvas
             source = _resize(source, w, h, "bicubic", "center")
+        if cnotes:
+            note += "; " + "; ".join(cnotes)
 
         if keyframe_mode not in R.KEYFRAME_MODES:
             raise ValueError(f"{who}: unknown keyframe_mode {keyframe_mode!r}.")
@@ -623,14 +629,13 @@ def _mask_to_canvas(mask: torch.Tensor, nf: int, cw: int, ch: int, who: str) -> 
     return m.clamp(0, 1)
 
 
-def _plate_size(boxes: list[dict], plate_wh=None):
-    """L9.569: the plate size the boxes are in - H3 Subject Crop's mmx_plate_size, else plate_wh (plate-sized context
-    frames), else None (unknown)."""
-    return R.plate_size_of(boxes) or plate_wh
+def _plate_size(boxes: list[dict]):
+    """L9.569: the plate size the boxes are in - H3 Subject Crop's mmx_plate_size, else None (unknown: the boxes are
+    used as is, exactly the old behaviour; never estimated or guessed from other inputs)."""
+    return R.plate_size_of(boxes)
 
 
-def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str,
-                  plate_wh=None):
+def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str):
     a = anchor[:1, ..., :3]
     wh, ww = int(window.shape[1]), int(window.shape[2])
     ah, aw = int(a.shape[1]), int(a.shape[2])
@@ -642,7 +647,7 @@ def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_fra
         # L9.569: the boxes are in PLATE pixels; an anchor at another resolution (an upscaled / edited plate frame)
         # is cut with the box scaled by anchor / plate, never with raw plate coordinates.
         try:
-            sbox, how = R.scale_box(box, aw, ah, _plate_size(boxes, plate_wh))
+            sbox, how = R.scale_box(box, aw, ah, _plate_size(boxes))
             cut = R.crop_box(a, sbox)
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
@@ -653,7 +658,7 @@ def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_fra
                      "is a crop (H3 Subject Crop), connect its bboxes so the plate-sized anchor is cut the same way.")
 
 
-def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int, who: str, plate_wh=None):
+def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int, who: str):
     """The accepted context frames as the window's first k frames: as is at the window's size, or - when the window is
     a crop and the Job Controller hands plate-sized frames - each cut with THIS window's box of the same frame (so a
     crop window that moved since the previous segment still lines up)."""
@@ -667,7 +672,7 @@ def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int
         boxes = R.normalize_boxes(bboxes, nf)
         if len(boxes) < k:
             raise ValueError(f"{who}: {k} context frames but only {len(boxes)} boxes.")
-        plate = _plate_size(boxes, plate_wh)
+        plate = _plate_size(boxes)
         cut, hows = [], set()
         for t in range(k):
             try:
@@ -795,8 +800,10 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, R.resolve_short_edge(wh, ww, se))      # L9.569: se 0 = native
+        cw, ch, cap_note = R.cap_long_side(cw, ch)                                  # absurd aspects only
         notes = [f"{nf} frames, window {ww}x{wh} -> canvas {cw}x{ch} (stretch "
                  f"{cw / ww:.4f} x {ch / wh:.4f}, no crop: <Video 1> and the output share the canvas)"]
+        notes += R.short_edge_notes(wh, ww, se) + ([cap_note] if cap_note else [])
         if not 90 <= nf <= 345:
             notes.append(f"{nf} frames is outside Remake's trained 90-345")
         source = _to_canvas(win_pass, cw, ch)
@@ -885,11 +892,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 R.check_frames(nf)
             except R.RemakeError as exc:
                 raise _err(who, exc) from exc
-            plate_wh = None                 # L9.569: plate-sized context frames tell the plate size the boxes are in
-            if bboxes is not None and not R.is_placeholder_context(context_images):
-                cs = (int(context_images.shape[2]), int(context_images.shape[1]))
-                plate_wh = None if cs == (int(window.shape[2]), int(window.shape[1])) else cs
-            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who, plate_wh)
+            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
             res = cls._build_pass(
                 clip, vae, audio_vae, window, anchor_raw, how, mode, prompt, subject, se,
                 mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who, **lk,

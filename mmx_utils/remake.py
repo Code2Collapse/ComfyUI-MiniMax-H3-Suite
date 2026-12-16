@@ -110,56 +110,108 @@ def resolve_short_edge(h: int, w: int, se: int) -> int:
     return max(CANVAS, round(s / CANVAS) * CANVAS)
 
 
-def remake_canvas(h: int, w: int, se: int, mode: str = CANVAS_MODES[0]) -> tuple[int, int] | None:
-    """L9.569: H3 Remake Conditioning's canvas, (width, height) or None = the source is used as is.
+ASPECT_TOLERANCE = 0.03           # L9.569 review: near-16:9 sources / pictures within 3% keep the reference's geometry
+MAX_LONG_SIDE = 4096               # L9.569 review: a guard against absurd canvases only (e.g. 500x8000 at 2048 = 32768)
+TRAINED_SHORT_EDGE = 480           # Remake was trained at 480 / 736
 
-    preserve_aspect (default): the source's own aspect at short edge se (framing_canvas, any aspect: 1:1, portrait,
-    ultrawide); the node cover-fits onto it, so at most half a 32 cell per side is cut and nothing is stretched.
-    viggle_16_9 (legacy): the reference's 16:9-class canvas (viggle_canvas). A source already on its canvas (short
-    edge == se, both sides multiples of 32) is None in both modes."""
+
+def near_aspect(w1: int, h1: int, w2: int, h2: int, tol: float = ASPECT_TOLERANCE) -> bool:
+    """True when w1:h1 is within tol (relative) of w2:h2."""
+    a, b = float(w1) / float(h1), float(w2) / float(h2)
+    return abs(a - b) <= tol * b
+
+
+def cap_long_side(cw: int, ch: int, cap: int = MAX_LONG_SIDE) -> tuple[int, int, str | None]:
+    """A canvas whose long side exceeds cap, scaled down keeping its aspect (both sides multiples of 32, floored so
+    the long side is <= cap). Returns (width, height, note or None)."""
+    cw, ch = int(cw), int(ch)
+    long = max(cw, ch)
+    if long <= cap:
+        return cw, ch, None
+    f = cap / long
+    nw = max(CANVAS, int(cw * f) // CANVAS * CANVAS)
+    nh = max(CANVAS, int(ch * f) // CANVAS * CANVAS)
+    return nw, nh, (f"canvas {cw}x{ch} exceeds the {cap} px long-side guard: scaled to {nw}x{nh} (aspect kept)")
+
+
+def short_edge_notes(h: int, w: int, se: int) -> list[str]:
+    """Report notes for the short_edge input (L9.569 review): below Remake's training range, and what 0 resolved to."""
+    h, w, se = int(h), int(w), int(se)
+    notes = []
+    if 0 < se < TRAINED_SHORT_EDGE:
+        notes.append(f"short_edge {se} is below Remake's training range (480 / 736): expect softer results")
+    if se <= 0:
+        r = resolve_short_edge(h, w, se)
+        if min(h, w) > MAX_SHORT_EDGE:
+            notes.append(f"short_edge 0: the {w}x{h} source is scaled to the {MAX_SHORT_EDGE} cap (short edge {r})")
+        else:
+            notes.append(f"short_edge 0: native {w}x{h} on the 32 grid (short edge {r})")
+    return notes
+
+
+def remake_canvas_info(h: int, w: int, se: int, mode: str = CANVAS_MODES[0]) -> tuple[tuple[int, int] | None, list[str]]:
+    """L9.569: H3 Remake Conditioning's canvas, (width, height) or None = the source is used as is, plus report notes.
+
+    viggle_16_9 (legacy): the reference's 16:9-class canvas (viggle_canvas).
+    preserve_aspect (default): a source already on its canvas is None (as in legacy); a source within
+    ASPECT_TOLERANCE of the legacy canvas's aspect (1920x1080, 1280x720, 3840x2160 ...) gets the legacy canvas, so
+    near-16:9 clips are bit-identical to the reference; any other aspect (1:1, 4:3, portrait, ultrawide) gets its own
+    aspect at short edge se (framing_canvas, cover-fit by the node), long side guarded by MAX_LONG_SIDE."""
     if mode not in CANVAS_MODES:
         raise RemakeError(f"canvas_mode must be one of {', '.join(CANVAS_MODES)}; got {mode!r}.")
     h, w = int(h), int(w)
+    notes = short_edge_notes(h, w, se)
     se = resolve_short_edge(h, w, se)
-    if mode == CANVAS_MODES[1]:
-        return viggle_canvas(h, w, se)
+    legacy = viggle_canvas(h, w, se)
+    if mode == CANVAS_MODES[1] or legacy is None:
+        return legacy, notes
+    if near_aspect(w, h, legacy[0], legacy[1]):
+        notes.append(f"near-16:9 source (within {ASPECT_TOLERANCE:.0%}): the Viggle canvas {legacy[0]}x{legacy[1]}")
+        return legacy, notes
     cw, ch = framing_canvas(h, w, se)
-    return None if (cw, ch) == (w, h) else (cw, ch)
+    cw, ch, cap_note = cap_long_side(cw, ch)
+    if cap_note:
+        notes.append(cap_note)
+    return (None if (cw, ch) == (w, h) else (cw, ch)), notes
+
+
+def remake_canvas(h: int, w: int, se: int, mode: str = CANVAS_MODES[0]) -> tuple[int, int] | None:
+    """remake_canvas_info without the notes."""
+    return remake_canvas_info(h, w, se, mode)[0]
 
 
 def scale_box(box: dict, img_w: int, img_h: int, plate_wh: tuple[int, int] | None) -> tuple[dict, str]:
     """L9.569: a box in PLATE pixels (H3 Subject Crop's bboxes) mapped onto an image of another size (an anchor or
-    context frame upscaled / downscaled from the plate): x and y scaled by img / plate. Returns (box, note); the note
-    says what was applied. plate_wh None = unknown: the box is taken in the image's own pixels when it fits, otherwise
-    the plate is estimated as the smallest image-aspect frame holding the box (said loudly in the note). The result
-    is clamped to the image, never outside it."""
+    context frame upscaled / downscaled from the plate): x and y scaled by img / plate. Returns (box, note).
+
+    plate_wh None (boxes without mmx_plate_size): the box is used as is - exactly the old behaviour (crop_box clamps);
+    the plate size is never estimated. plate == image: the box as is. A box lying wholly outside the image raises
+    RemakeError ("lies outside"). Clamping to the image is left to crop_box (unchanged)."""
     img_w, img_h = int(img_w), int(img_h)
     x, y, bw, bh = (float(box[k]) for k in ("x", "y", "width", "height"))
-    if plate_wh is not None:
-        pw, ph = int(plate_wh[0]), int(plate_wh[1])
-        how = f"plate {pw}x{ph}"
-    elif x + bw <= img_w + 0.5 and y + bh <= img_h + 0.5:
-        return dict(box), (f"box taken in the {img_w}x{img_h} image's own pixels (the boxes carry no plate size; "
-                           "assumed the image is plate-sized)")
+    scaled = ""
+    if plate_wh is None:
+        out, nx, ny, nw, nh = dict(box), x, y, bw, bh
+        note = "boxes carry no plate size; anchor assumed plate-sized"
     else:
-        f = max((x + bw) / img_w, (y + bh) / img_h)
-        pw, ph = img_w * f, img_h * f
-        how = (f"ESTIMATED plate {pw:.0f}x{ph:.0f} (the box exceeds the {img_w}x{img_h} image and carries no plate "
-               "size - re-run H3 Subject Crop so its boxes carry mmx_plate_size, or match the resolutions)")
-    if pw <= 0 or ph <= 0:
-        raise RemakeError(f"plate size {pw}x{ph} is empty.")
-    sx, sy = img_w / pw, img_h / ph
-    nx, ny, nw, nh = x * sx, y * sy, bw * sx, bh * sy
-    x0, y0 = min(max(0.0, nx), img_w - 1.0), min(max(0.0, ny), img_h - 1.0)
-    x1, y1 = min(float(img_w), max(x0 + 1.0, nx + nw)), min(float(img_h), max(y0 + 1.0, ny + nh))
-    out = {**box, "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}
-    if (sx, sy) == (1.0, 1.0) and (x0, y0, x1, y1) == (nx, ny, nx + nw, ny + nh):
-        return out, f"box at the image's size ({how})"
-    note = (f"box scaled x{sx:.4f} / y{sy:.4f} ({how} -> image {img_w}x{img_h}): "
-            f"({x:g},{y:g} {bw:g}x{bh:g}) -> ({x0:.1f},{y0:.1f} {x1 - x0:.1f}x{y1 - y0:.1f})")
-    if abs(sx - sy) > 0.01 * max(sx, sy):
-        note += "; WARNING the image and the plate have different aspects (non-uniform scale)"
-    if (x0, y0, x1, y1) != (nx, ny, nx + nw, ny + nh):
+        pw, ph = int(plate_wh[0]), int(plate_wh[1])
+        if pw <= 0 or ph <= 0:
+            raise RemakeError(f"plate size {pw}x{ph} is empty.")
+        if (pw, ph) == (img_w, img_h):
+            out, nx, ny, nw, nh = dict(box), x, y, bw, bh
+            note = f"box at the image's size (plate {pw}x{ph})"
+        else:
+            sx, sy = img_w / pw, img_h / ph
+            nx, ny, nw, nh = x * sx, y * sy, bw * sx, bh * sy
+            out = {**box, "x": nx, "y": ny, "width": nw, "height": nh}
+            scaled = f" (scaled from plate {pw}x{ph} to ({nx:.1f},{ny:.1f} {nw:.1f}x{nh:.1f}))"
+            note = (f"box scaled x{sx:.4f} / y{sy:.4f} (plate {pw}x{ph} -> image {img_w}x{img_h}): "
+                    f"({x:g},{y:g} {bw:g}x{bh:g}) -> ({nx:.1f},{ny:.1f} {nw:.1f}x{nh:.1f})")
+            if abs(sx - sy) > 0.01 * max(sx, sy):
+                note += "; WARNING the image and the plate have different aspects (non-uniform scale)"
+    if nw <= 0 or nh <= 0 or nx >= img_w or ny >= img_h or nx + nw <= 0 or ny + nh <= 0:
+        raise RemakeError(f"the box {box}{scaled} lies outside the {img_w}x{img_h} image.")
+    if nx < 0 or ny < 0 or nx + nw > img_w or ny + nh > img_h:
         note += "; clamped to the image"
     return out, note
 
