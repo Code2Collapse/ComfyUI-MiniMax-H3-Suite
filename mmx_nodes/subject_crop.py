@@ -700,13 +700,16 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                   original_images.shape[2], out.device, torch.float32)
             # L9.564: skin_frames moves one frame's box of the plate at a time (not the whole clip); an
             # accelerator OOM retries on the CPU like the colour lock does.
+            home = out.device
             out, infos = run_with_cpu_fallback(
                 lambda dev: skin_frames(out.to(dev), original_images, boxes, [a.to(dev) for a in alphas], skin,
                                         strength=float(skin_strength), colour=bool(skin_colour),
                                         protect_mouth_eyes=bool(protect_mouth_eyes), fresh_grain=bool(fresh_grain),
                                         grain_seed=int(grain_seed)),
                 device=out.device, label="H3 Subject Uncrop skin")
-            return out, f"{report}\n{skin_report(infos, skin)}"
+            # a CPU retry hands back CPU tensors: return on the device the image came in on (review L9.564: a CPU
+            # IMAGE under --gpu-only breaks the next node, as in L7.93)
+            return out.to(home), f"{report}\n{skin_report(infos, skin)}"
 
         def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
             if n < max(counts.values()):
