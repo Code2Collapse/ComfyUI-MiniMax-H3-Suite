@@ -650,8 +650,6 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   outside it the plate stays exact. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
   after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
   that needs a larger mask and a new render, no composite can fix it.
-- **Menu** (L9.542, ids unchanged): the Spectrum nodes moved to `MiniMax H3/Sampling/Spectrum`, `Masking` merged into
-  `Mask`, and H3 Reference to Video HiRes left core's inherited `model/conditioning/minimax` for `MiniMax H3/Conditioning`.
 - **H3 Subject Uncrop** `skin` (appended, **experimental**, `Off` by default = old output bit for bit; L9.515):
   measured on one real plate, H3's finest skin band (2-4 px) has the plate's energy but barely changes from frame to
   frame, and the 4-32 px bands come out 8-13 % stronger. `Same actor (keep plate skin)` puts the plate's own fine
