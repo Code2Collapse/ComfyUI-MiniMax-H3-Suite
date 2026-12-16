@@ -698,11 +698,21 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 return out, report
             alphas = _skin_alphas(cropped_masks, boxes, feather, protect, original_images.shape[1],
                                   original_images.shape[2], out.device, torch.float32)
-            out, infos = skin_frames(out, original_images.to(out.device), boxes, alphas, skin,
-                                     strength=float(skin_strength), colour=bool(skin_colour),
-                                     protect_mouth_eyes=bool(protect_mouth_eyes), fresh_grain=bool(fresh_grain),
-                                     grain_seed=int(grain_seed))
+            # L9.564: skin_frames moves one frame's box of the plate at a time (not the whole clip); an
+            # accelerator OOM retries on the CPU like the colour lock does.
+            out, infos = run_with_cpu_fallback(
+                lambda dev: skin_frames(out.to(dev), original_images, boxes, [a.to(dev) for a in alphas], skin,
+                                        strength=float(skin_strength), colour=bool(skin_colour),
+                                        protect_mouth_eyes=bool(protect_mouth_eyes), fresh_grain=bool(fresh_grain),
+                                        grain_seed=int(grain_seed)),
+                device=out.device, label="H3 Subject Uncrop skin")
             return out, f"{report}\n{skin_report(infos, skin)}"
+
+        def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
+            if n < max(counts.values()):
+                return (f"WARNING: frame counts differ ({got}): only the first {n} frames were pasted and returned, "
+                        f"the rest of the plate is missing from this output.\n{report}")
+            return report
 
         if colour_lock not in LOCK_MODES:
             raise ValueError(f"colour_lock must be one of {', '.join(LOCK_MODES)}, got {colour_lock!r}")
@@ -716,6 +726,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
             report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
             out, report = add_skin(out, report)
+            report = add_banner(report)
             return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")),
                                  out if view is None else view.to(output_device()), ui={"text": [report]})
 
@@ -731,7 +742,5 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         )
         report = ledger_report(ledger, protect)
         out, report = add_skin(out, report)
-        if n < max(counts.values()):                            # L9.447: was only in the log
-            report = (f"WARNING: frame counts differ ({got}): only the first {n} frames were pasted and returned, "
-                      f"the rest of the plate is missing from this output.\n{report}")
+        report = add_banner(report)                             # L9.447: was only in the log
         return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")), out, ui={"text": [report]})

@@ -173,9 +173,12 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     if info["region_px"] < MIN_REGION_PX:
         info["skipped"] = "not measurable (skin area too small)"
         return gen, info
-    same = mode == SKIN_MODES[1]
     g = gen[..., :3].float()
     p = plate[..., :3].float()
+    if float(strength) == 0.0:          # L9.564: mixing by 0 returned g; skip the flow / pyramids / grain
+        info["skipped"] = "strength 0 (output unchanged)"
+        return _finish(g, gen, p), info
+    same = mode == SKIN_MODES[1]
     yg, yp = _luma(g), _luma(p)
     bg, bp = _bands(yg), _bands(yp)
     info["bands_before"] = [_band_rms(b, region) for b in bg]
@@ -228,9 +231,17 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     if settle:
         res = _settle_bands(res, region, alpha, info, float(strength), (0, 1, 2, 3) if grain else (1, 2, 3))
     info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
+    return _finish(res, gen, p), info
+
+
+def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+    """Clamp to [0, 1], or to [0, brightest input] when the generated frame or the plate is HDR (> 1.0), so the
+    float Lanczos crop path keeps its highlights (L9.564). SDR inputs: the old clamp(0, 1), bit for bit."""
+    hi = max(1.0, float(gen[..., :3].max()) if gen.numel() else 1.0, float(p.max()) if p.numel() else 1.0)
+    res = res.clamp(0, hi)
     if gen.shape[-1] > 3:
-        res = torch.cat([res, gen[..., 3:].float()], dim=-1)
-    return res.clamp(0, 1).to(gen.dtype), info
+        res = torch.cat([res, gen[..., 3:].float().clamp(0, 1)], dim=-1)
+    return res.to(gen.dtype)
 
 
 def b0_frame_corr(frames_y: list[torch.Tensor], region: torch.Tensor) -> float:
@@ -257,7 +268,8 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
     for i, b in enumerate(boxes):
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         seed = int(grain_seed) + (i if fresh_grain else 0)
-        new, info = skin_frame(out[i, y:y + h, x:x + w], plate[i, y:y + h, x:x + w], alphas[i], mode,
+        pl = plate[i, y:y + h, x:x + w].to(out.device)          # L9.564: only this frame's box goes to the device
+        new, info = skin_frame(out[i, y:y + h, x:x + w], pl, alphas[i], mode,
                                strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
                                seed=seed, flow_fn=flow_fn)
         res[i, y:y + h, x:x + w] = new
@@ -268,6 +280,8 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
 
 def skin_report(infos: list[dict], mode: str) -> str:
     done = [d for d in infos if "skipped" not in d]
+    if not done and any(d.get("skipped", "").startswith("strength 0") for d in infos):
+        return f"Skin ({mode}, experimental): strength 0 - output unchanged, nothing computed."
     if not done:
         return f"Skin ({mode}, experimental): not measurable - the skin area was too small in every frame."
 
