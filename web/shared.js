@@ -302,6 +302,15 @@ export function drawLoadingSpinner(ctx, w, h) {
 
 export function setWidgetVisible(widget, visible) {
   if (!widget) return;
+  // L9.426 / 1.61.21: a widget card (c2c_ui/widget_card.js) stands in for this widget. Route owner intent to the card
+  // row so mmx_node_layout.js never leaves folded rows expanded or unhides raw LiteGraph widgets over the card.
+  if (widget.__c2cCard && !widget.__c2cCard.disposed) {
+    widget.__c2cWanted = !!visible;
+    if (visible) delete widget.__mec_hidden;
+    else widget.__mec_hidden = true;
+    widget.__c2cCard.refreshSoon?.();
+    return;
+  }
   if (visible) {
     if ("__mec_origType" in widget) {
       const t = widget.__mec_origType;

@@ -431,6 +431,13 @@ function isPromotedInSubgraph(node, widgetName) {
 function setWidgetVisible(node, w, visible) {
     if (!w) return;
     if (!visible && isPromotedInSubgraph(node, w.name)) visible = true;
+    if (w.__c2cCard && !w.__c2cCard.disposed) {
+        w.__c2cWanted = !!visible;
+        if (visible) delete w.__mec_hidden;
+        else w.__mec_hidden = true;
+        w.__c2cCard.refreshSoon?.();
+        return;
+    }
     if (!w._mmxOrigType && w.type !== "hidden") w._mmxOrigType = w.type;
     if (!w._mmxOrigComputeSize && typeof w.computeSize === "function") w._mmxOrigComputeSize = w.computeSize;
     if (visible) {
