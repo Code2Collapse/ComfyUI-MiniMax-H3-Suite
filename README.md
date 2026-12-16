@@ -6,6 +6,8 @@ GPL-3.0 node pack (see `LICENSE`) for MiniMax H3 production workflows (V3 `io.Co
 
 > **Recent changes (2026-11-30).** New **H3 Frame-Count Schedule** (MiniMax H3/Sampling): steps and shift_video from the clip length for base / turbo / refine, plus a megapixel budget check. The values are the Varanasi R&D doc's starting points, not measured; the node only outputs numbers.
 
+> **Recent changes (2026-12-17, L9.564).** **Subject Crop skin pass**: HDR plates keep values above 1.0 (the ceiling follows the plate, so SDR plates stay clamped against Lanczos ringing); `skin_strength` 0 returns the frame unchanged and skips RAFT, pyramids and grain; the plate is staged on the GPU one box at a time with a CPU fallback on out-of-memory, and the retry returns on the input device; the colour-lock path also warns when frame counts differ. Full test suite on Linux: 0 new failures, 5 fixed.
+
 ## Nodes
 
 Every node shows its stage, its run status and H3 errors in plain English. That status follows the node inside (nested) subgraphs too: the server names such a node `outer:inner`, and the root graph alone never finds it.
