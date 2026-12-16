@@ -800,7 +800,11 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, R.resolve_short_edge(wh, ww, se))      # L9.569: se 0 = native
-        cw, ch, cap_note = R.cap_long_side(cw, ch)                                  # absurd aspects only
+        if int(se) == 0:                                    # new native mode only: absurd aspects capped
+            cw, ch, cap_note = R.cap_long_side(cw, ch)
+        else:                                               # an explicit short_edge renders as before (review LOW)
+            cap_note = (f"canvas {cw}x{ch} has a long side over {R.MAX_LONG_SIDE} px (heavy on memory)"
+                        if max(cw, ch) > R.MAX_LONG_SIDE else None)
         notes = [f"{nf} frames, window {ww}x{wh} -> canvas {cw}x{ch} (stretch "
                  f"{cw / ww:.4f} x {ch / wh:.4f}, no crop: <Video 1> and the output share the canvas)"]
         notes += R.short_edge_notes(wh, ww, se) + ([cap_note] if cap_note else [])
