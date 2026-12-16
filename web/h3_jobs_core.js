@@ -212,3 +212,104 @@ export function configLines(obj, max = 40) {
         return [k, t];
     });
 }
+
+/* ── slices 6-9: pictures, actions, resources ─────────────────────────────────────────────────────────────────── */
+
+/** The job folder name for a typed job name (mmx_utils/h3_job.py safe_name); "" when nothing usable is left. */
+export function safeJobName(name) {
+    return String(name ?? "").trim().replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+|[._]+$/g, "").slice(0, 80);
+}
+
+/** Thumbnail of kept frame `i`. `v` (the frames' hash) lets the browser keep it. */
+export function frameRoute(job, seg, attempt, i, w, v) {
+    const q = new URLSearchParams({ seg, attempt, i, w });
+    if (v) q.set("v", String(v).slice(0, 16));
+    return `/mmx/h3/jobs/${encodeURIComponent(job)}/frame?${q}`;
+}
+
+export function refRoute(job, i, w, v) {
+    const q = new URLSearchParams({ w });
+    if (v) q.set("v", v);
+    return `/mmx/h3/jobs/${encodeURIComponent(job)}/ref/${i}?${q}`;
+}
+
+/** `k` frame numbers spread over 0..n-1, first and last included. */
+export function spread(n, k) {
+    if (!(n > 0) || !(k > 0)) return [];
+    if (n <= k) return Array.from({ length: n }, (_, i) => i);
+    if (k === 1) return [0];
+    return Array.from({ length: k }, (_, i) => Math.round((i * (n - 1)) / (k - 1)));
+}
+
+/**
+ * The job's own buttons, most useful first: [{action, label, primary?, danger?}].
+ * While a run renders or waits in the queue there is nothing to start; after a stop without a save (an interrupt, a
+ * server restart) the job still says GENERATING and "start" is how to go on.
+ */
+export function jobButtons(view) {
+    const a = view?.actions || {}, run = view?.run || {};
+    const out = [];
+    if (a.resume) out.push({ action: "resume", label: "Resume", primary: true });
+    const idle = !run.running && !run.queued;
+    if (a.start && idle && run.can_start) out.push({ action: "start", label: "Start next run", primary: true });
+    if (a.pause && !(a.start && idle)) out.push({ action: "pause", label: "Pause" });
+    if (a.cancel) out.push({ action: "cancel", label: "Cancel job...", danger: true });
+    return out;
+}
+
+/** One line on what the server is doing with the job now; "" for a job that is simply over. */
+export function runLine(view) {
+    const run = view?.run || {}, a = view?.actions || {};
+    const st = view?.state;
+    if (run.running) return st === "PAUSED" ? "rendering - stops after this segment" : "rendering";
+    if (run.queued) return `queued (${run.queued})`;
+    if (st === "COMPLETED" || st === "CANCELLED") return "";
+    if (a.held != null) return `stopped - segment ${a.held} waits for your decision`;
+    if (st === "PAUSED") return "stopped - paused";
+    return run.can_start ? "stopped - nothing is queued" : "stopped - queue its workflow to go on";
+}
+
+/** The attempt whose pictures to show first: the one in use, else the newest with kept frames. null = none kept. */
+export function previewAttempt(seg) {
+    const atts = (Array.isArray(seg?.attempts) ? seg.attempts : []).filter((a) => a?.frames > 0);
+    if (!atts.length) return null;
+    const used = seg?.status === "accepted" ? seg?.takes?.[seg?.take] : null;
+    return (atts.find((a) => a.n === used) || atts[atts.length - 1]).n;
+}
+
+/** QC Gate checks -> {text, failed: [{name, value, limit}], passed: [name]} or null without a check list. */
+export function checkSummary(qc) {
+    const checks = Array.isArray(qc?.checks) ? qc.checks : null;
+    if (!checks?.length) return null;
+    const failed = checks.filter((c) => !c.ok).map((c) => ({ name: String(c.name), value: c.value ?? null,
+        limit: c.max ?? c.expected ?? null }));
+    const passed = checks.filter((c) => c.ok).map((c) => String(c.name));
+    return { text: `${passed.length} of ${checks.length} checks passed`, failed, passed };
+}
+
+/** Segment count per status class of the legend ({accepted: 3, dead: 1, ...}). */
+export function classCounts(byStatus) {
+    const out = {};
+    for (const [st, n] of Object.entries(byStatus || {})) out[segClass(st)] = (out[segClass(st)] || 0) + (+n || 0);
+    return out;
+}
+
+export function fmtBytes(n) {
+    if (n == null || !Number.isFinite(+n)) return "?";
+    const gb = +n / 2 ** 30;
+    return gb >= 100 ? `${Math.round(gb)} GB` : gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(+n / 2 ** 20)} MB`;
+}
+
+/** [{label, used, text, tight}] for the resource bars; parts the server could not read are left out. */
+export function resourceRows(r) {
+    const rows = [];
+    const add = (label, p, tightFree) => {
+        if (!p || !(p.total > 0) || p.free == null) return;
+        rows.push({ label, used: Math.min(1, Math.max(0, 1 - p.free / p.total)),
+            text: `${fmtBytes(p.free)} free of ${fmtBytes(p.total)}`, tight: p.free < tightFree });
+    };
+    for (const d of r?.devices || []) add(d.name || d.device, d, 2 * 2 ** 30);
+    add("RAM", r?.ram, 4 * 2 ** 30);
+    add("Disk (jobs folder)", r?.disk, 10 * 2 ** 30);
+    return rows;
+}
