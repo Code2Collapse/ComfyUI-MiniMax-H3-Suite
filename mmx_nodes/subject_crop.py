@@ -25,6 +25,8 @@ from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
 from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
                                      protected_paste_frames)
+# L9.574: the box scaling moved to mmx_utils (shared with H3 Plate Restore); the old name stays importable here.
+from mmx_utils.plate_restore import scale_paste_boxes as _scale_paste_boxes  # noqa: F401
 from mmx_utils.skin import SKIN_MODES, skin_frames, skin_report
 from mmx_utils.pose_interop import pose_keypoint_to_wholebody
 from mmx_utils.resample import common_upscale_float
@@ -610,37 +612,6 @@ _SKIN_INPUTS = [
                          "Change it to re-roll the grain pattern.",
                  extra_dict={"c2c_section": "Skin details", "c2c_show_if": _SKIN_ON}),
 ]
-
-
-def _scale_paste_boxes(boxes: list[dict], img_w: int, img_h: int) -> tuple[list[dict], str | None]:
-    """L9.569: Subject Crop's boxes are in PLATE pixels (metadata mmx_plate_size). When original_images is another
-    resolution (an upscaled / downscaled plate), each box is scaled by original / plate (edges rounded, so adjacent
-    boxes stay gap-free) and the crop is then resized into the scaled box by the paste as usual. Boxes without a plate
-    size, or whose plate size equals original_images, are returned unchanged (the old behaviour)."""
-    img_w, img_h = int(img_w), int(img_h)
-    out, plates = [], set()
-    for b in boxes:
-        meta = b.get("metadata") if isinstance(b, dict) else None
-        size = meta.get("mmx_plate_size") if isinstance(meta, dict) else None
-        try:
-            pw, ph = (int(size[0]), int(size[1])) if isinstance(size, (list, tuple)) and len(size) == 2 else (0, 0)
-        except (TypeError, ValueError):
-            pw, ph = 0, 0
-        if pw <= 0 or ph <= 0 or (pw, ph) == (img_w, img_h):
-            out.append(b)
-            continue
-        sx, sy = img_w / pw, img_h / ph
-        x0, y0 = round(float(b["x"]) * sx), round(float(b["y"]) * sy)
-        x1 = round((float(b["x"]) + float(b["width"])) * sx)
-        y1 = round((float(b["y"]) + float(b["height"])) * sy)
-        out.append({**b, "x": x0, "y": y0, "width": max(1, x1 - x0), "height": max(1, y1 - y0),
-                    "metadata": {**meta, "mmx_plate_size": [img_w, img_h], "mmx_scaled_from_plate": [pw, ph]}})
-        plates.add((pw, ph))
-    if not plates:
-        return out, None
-    note = ("boxes scaled from plate " + ", ".join(f"{pw}x{ph}" for pw, ph in sorted(plates))
-            + f" to original_images {img_w}x{img_h} (the boxes' mmx_plate_size differs from original_images)")
-    return out, note
 
 
 def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, dtype):

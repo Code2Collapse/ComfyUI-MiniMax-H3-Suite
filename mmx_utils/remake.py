@@ -310,10 +310,16 @@ def normalize_boxes(bboxes: Any, n: int) -> list[dict]:
 
 
 def crop_box(image: torch.Tensor, box: dict) -> torch.Tensor:
-    """[1, H, W, C] cut to box {x, y, width, height} (clamped to the image)."""
+    """[1, H, W, C] cut to box {x, y, width, height} (clamped to the image: the part of the box inside the image).
+
+    L9.574: a box starting left of / above the image used to keep its full width / height from 0 (x=-100, w=200 on a
+    300 px image cut [0:200], 100 px of picture the box does not cover). It now ends where the box ends ([0:100]), the
+    same as the right / bottom side always did. H3 Subject Crop never emits such boxes (its planner keeps every box
+    inside the frame, its given boxes must fit), so its workflows are unchanged."""
     h, w = int(image.shape[1]), int(image.shape[2])
-    x0, y0 = max(0, int(round(box["x"]))), max(0, int(round(box["y"])))
-    x1, y1 = min(w, x0 + int(round(box["width"]))), min(h, y0 + int(round(box["height"])))
+    bx, by = int(round(box["x"])), int(round(box["y"]))
+    x0, y0 = max(0, bx), max(0, by)
+    x1, y1 = min(w, bx + int(round(box["width"]))), min(h, by + int(round(box["height"])))
     if x1 <= x0 or y1 <= y0:
         raise RemakeError(f"the anchor box {box} lies outside the {w}x{h} anchor.")
     return image[:, y0:y1, x0:x1]

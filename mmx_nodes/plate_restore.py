@@ -16,7 +16,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.device import run_with_cpu_fallback
-from mmx_utils.plate_restore import restore_frames
+from mmx_utils.plate_restore import restore_frames, scale_paste_boxes
 
 try:
     import comfy.model_management as mm
@@ -242,6 +242,13 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
         cropped_images = cropped_images[:n]
         original_images = original_images[:n]
         boxes = _normalize_boxes(bboxes, n)
+        # L9.574: Subject Crop's boxes are in PLATE pixels (mmx_plate_size). An original_images of another resolution
+        # (an upscaled / downscaled plate) gets the boxes scaled by original / plate, exactly like H3 Subject Uncrop;
+        # the crop is then resized into the scaled box as usual. No plate size, or the same size: boxes unchanged.
+        # grow_px / feather_px are not scaled (Uncrop does not scale its feather either).
+        boxes, scale_note = scale_paste_boxes(boxes, original_images.shape[2], original_images.shape[1])
+        if scale_note:
+            logging.info(f"MiniMaxH3 Plate Restore: {scale_note}")
         if edit_mask is not None:
             edit_mask = edit_mask.expand(n, -1, -1) if edit_mask.shape[0] == 1 else edit_mask[:n]
 
@@ -280,5 +287,9 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
             )
             report_dict["grain_match"] = grain_rep
             report_dict["summary"] = report_dict["summary"] + "\n" + summary_text(grain_rep)
+        if scale_note:
+            report_dict["box_scale"] = scale_note
+            report_dict["summary"] = (report_dict["summary"] + f"\nL9.574: {scale_note}; grow_px / feather_px "
+                                      "are in original_images pixels (not scaled)")
         report_text = json.dumps(report_dict, separators=(",", ":")) + "\n\n" + report_dict["summary"]
         return io.NodeOutput(images, restore_mask, report_text)
