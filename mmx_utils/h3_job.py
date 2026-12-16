@@ -20,6 +20,7 @@ Original code, GPL-3.0.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -28,6 +29,7 @@ import re
 import sys
 import threading
 import time
+import types
 from typing import Any
 
 SCHEMA = 1
@@ -372,6 +374,42 @@ def _notify_saved(job: "Job") -> None:
         _push_send(payload)
 
 
+# ── one writer at a time (L9.99 slice 7) ─────────────────────────────────────────────────────────────────────────
+
+def _process_state():
+    """State shared by every copy of this module in the process. The pack's nodes import it as ``mmx_utils.h3_job`` and
+    the dashboard routes as a submodule of the pack, so a plain module global would exist twice and lock nothing."""
+    name = "_mmx_h3_job_process_state"
+    mod = sys.modules.get(name)
+    if mod is None:
+        fresh = types.ModuleType(name)
+        fresh.guard = threading.Lock()
+        fresh.locks = {}                # job folder -> RLock
+        fresh.last_runs = {}            # job folder -> the last queued run (mmx_utils/h3_job_actions.py)
+        mod = sys.modules.setdefault(name, fresh)
+    return mod
+
+
+class JobBusy(RuntimeError):
+    """Another part of this server is writing the job right now."""
+
+
+@contextlib.contextmanager
+def exclusive(root: str, timeout: float | None = None):
+    """Hold the job folder ``root`` while reading, changing and saving its job.json. The nodes hold it without a
+    timeout; a dashboard action gives up after ``timeout`` seconds with ``JobBusy``."""
+    key = os.path.normcase(os.path.realpath(root))
+    st = _process_state()
+    with st.guard:
+        lk = st.locks.setdefault(key, threading.RLock())
+    if not lk.acquire(timeout=-1 if timeout is None else max(0.0, float(timeout))):
+        raise JobBusy("the job is writing its files")
+    try:
+        yield
+    finally:
+        lk.release()
+
+
 # ── the job ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Job:
@@ -689,6 +727,13 @@ class Job:
 
     # -- commit / completion ------------------------------------------------------------------------------------------
     def _commit_state(self, reason: str) -> None:
+        if self.state == "CANCELLED":                           # cancelled while this segment rendered: keep its frames
+            self.save()
+            return
+        if self.state == "PAUSED":                              # paused while it rendered: stay paused, resume past it
+            self.m["paused_from"] = "ASSEMBLING" if self.next_segment() is None else "GENERATING"
+            self.save()
+            return
         if self.state in ("GENERATING", "SEGMENT_QC", "WAITING_FOR_REVIEW"):
             self.transition("COMMITTING", reason)
         if self.next_segment() is None:
@@ -697,7 +742,10 @@ class Job:
             self.transition("GENERATING", reason + "; next segment")
 
     def _to(self, state: str, reason: str) -> None:
-        if self.state == state:
+        if self.state == "PAUSED" and state == "GENERATING":    # a retry after a pause waits for the resume
+            self.m["paused_from"] = "GENERATING"
+            self.save()
+        elif self.state in (state, "CANCELLED"):
             self.save()
         else:
             self.transition(state, reason)
