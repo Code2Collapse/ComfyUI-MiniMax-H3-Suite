@@ -764,7 +764,11 @@ class MiniMaxH3Extension(ComfyExtension):
         try:
             from ._c2c_menu import rebrand_v3
 
-            rebrand_v3(nodes, "\U0001F39E\uFE0F MiniMax H3", strip=("MiniMax H3",))
+            rebrand_v3(nodes, "\U0001F39E\uFE0F MiniMax H3", strip=("MiniMax H3",),
+                       # L9.542: one Mask menu, Spectrum under Sampling, and the HiRes
+                       # node out of core's inherited "model/conditioning/minimax".
+                       rename={"Masking": "Mask", "Spectrum": "Sampling/Spectrum",
+                               "model/conditioning/minimax": "Conditioning"})
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("C2C menu root not applied: %s", exc)
         return nodes
