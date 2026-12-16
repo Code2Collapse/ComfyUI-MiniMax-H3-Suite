@@ -117,6 +117,17 @@ def _cover(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
     return _resize(image, sw, sh)[:, top:top + height, left:left + width]
 
 
+def _fit_keyframe(r: torch.Tensor, width: int, height: int, i: int, legacy: bool) -> torch.Tensor:
+    """A picture pinned as a keyframe, onto the canvas. legacy (the reference): picture 1 stretched, the rest
+    cover-cropped. L9.569 default: every picture cover-fit (same geometry as the source's cover-fit; a picture of the
+    source's aspect is a plain resize), so a 1:1 ref_1 on any canvas is never squeezed."""
+    if (int(r.shape[1]), int(r.shape[2])) == (int(height), int(width)):
+        return r
+    if legacy and i == 0:
+        return _resize(r, width, height)
+    return _cover(r, width, height)
+
+
 def _text(clip, nf: int, n_refs: int, prompt: str):
     """Text only: one label per 2 fps block of the source, one per reference, then the prompt, each tokenized alone."""
     segments = R.remake_segments(nf, n_refs, prompt)
@@ -126,14 +137,16 @@ def _text(clip, nf: int, n_refs: int, prompt: str):
 
 def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int, ref_se: int = 0) -> list[dict]:
     """The source on the canvas as the video reference, then the images at their own short edge (rounded to 32).
-    ref_se > 0 (L9.532): the pictures at that short edge instead of the video's (e.g. 2048 keeps skin texture)."""
+    ref_se > 0 (L9.532): the pictures at that short edge instead of the video's (e.g. 2048 keeps skin texture).
+    L9.569: with ref_se and se both 0 (native) the pictures follow the canvas's short edge."""
     h, w = int(source.shape[1]), int(source.shape[2])
+    pic_se = int(ref_se) if int(ref_se) > 0 else (int(se) if int(se) > 0 else min(h, w))
     z = vae.encode(source)
     blocks = [{"kind": "video", "latent_t": z.shape[2], "latent_h": h // 16, "latent_w": w // 16,
                "ref_audio_t": 0, "latent": z, "audio_latent": None}]
     for r in refs:
         rh, rw = int(r.shape[1]), int(r.shape[2])
-        tw, th = R.ref_canvas(rh, rw, int(ref_se) if int(ref_se) > 0 else se)
+        tw, th = R.ref_canvas(rh, rw, pic_se)
         r = r if (rh, rw) == (th, tw) else _resize(r, tw, th)
         blocks.append({"kind": "image", "latent_h": th // 16, "latent_w": tw // 16, "latent": vae.encode(r)})
     return blocks
@@ -231,8 +244,9 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             node_id="MiniMaxH3_RemakeConditioning", display_name="H3 Remake Conditioning (Viggle)", category=CATEGORY,
             description="Viggle Remake's conditioning, ported faithfully: the source clip as <Video 1> (text-only "
                         "labels), each image as <Picture N> and, with pins, also a keyframe at that output frame; the "
-                        "source soundtrack held clean. Needs the Remake LoRA (Load LoRA bypass). For plate work prefer "
-                        "H3 Remake Replace: this node cover-crops off-size sources onto 832x480 / 1280x736.",
+                        "source soundtrack held clean. Needs the Remake LoRA (Load LoRA bypass). The canvas keeps the "
+                        "source's aspect at short_edge (canvas_mode; 'viggle_16_9 (legacy)' = the reference's 832x480 "
+                        "/ 1280x736 cover-crop). For plate work prefer H3 Remake Replace.",
             inputs=[
                 io.Clip.Input("clip", tooltip="The H3 text encoder (Qwen3-VL). Encodes the text-only labels (<Video 1>, "
                                               "time stamps, <Picture N>) and the prompt, each segment "
@@ -251,8 +265,10 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                                             "'12, 190'. Each reference is then pinned as a keyframe at "
                                                             "that frame for the first part of the denoise."),
                 io.Int.Input("frames", default=124, min=90, max=345, step=17, tooltip="Output length at 24 fps, 17n+5."),
-                io.Int.Input("short_edge", default=480, min=480, max=2048, step=32,
-                             tooltip="480 (832x480), 736 (1280x736), or up to 2048 for full H3 native / 1:1 plates."),
+                io.Int.Input("short_edge", default=480, min=0, max=R.MAX_SHORT_EDGE, step=32,
+                             tooltip="The canvas's short edge: 480, 736, or up to 2048 for full H3 native / 1:1 "
+                                     "plates; the long side follows the source's own aspect (canvas_mode). 0 = the "
+                                     "source's native size, rounded to the 32 grid (short edge capped at 2048)."),
                 io.Audio.Input("audio", optional=True, tooltip="The soundtrack kept in the output, usually the source's "
                                                                "own. Silence when not connected."),
                 io.Image.Input("ref_2", optional=True,
@@ -284,6 +300,14 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                tooltip="EXPERIMENTAL, only with stage1_latent: how the stage-1 video latent is "
                                        "resized (H3 Latent Upscale (Model) interpolation path, no model)."),
                 *_l9532_inputs(),
+                # L9.569 (appended last, optional)
+                io.Combo.Input("canvas_mode", options=list(R.CANVAS_MODES), default=R.CANVAS_MODES[0], optional=True,
+                               tooltip="preserve_aspect: the canvas keeps the source's own aspect (1:1, portrait, "
+                                       "ultrawide ...) at short_edge, cover-fit (at most half a 32 cell cut per side, "
+                                       "nothing stretched); pictures pinned as keyframes are cover-fit too, never "
+                                       "squeezed. viggle_16_9 (legacy): the reference node exactly - off-size sources "
+                                       "cover-cropped onto 832x480 / 1280x736 and ref_1 stretched onto it. A source "
+                                       "already on its canvas is used as is in both modes."),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -302,14 +326,13 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
 
     @classmethod
     def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note,
-                    ref_se=0):
+                    ref_se=0, legacy=True):
         h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
         positive = _text(clip, nf, len(refs), prompt)
         blocks = _ref_blocks(vae, source_pass, refs, se, ref_se)
         keyframes = []
         for i, (r, p) in enumerate(zip(refs, pin_list)):
-            if (r.shape[1], r.shape[2]) != (h, w):
-                r = _resize(r, w, h) if i == 0 else _cover(r, w, h)      # the first stretched, the rest cover-cropped
+            r = _fit_keyframe(r, w, h, i, legacy)
             keyframes.append({"resolved_frame_index": p, "latent": vae.encode(r)})
         positive = _condition(positive, blocks, keyframes)
         za = _audio_latent(audio_vae, audio_pass, nf)
@@ -322,7 +345,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
                 ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
                 stage2_method="bilinear", lock_anchor_frame=False, anchor_lock_strength=1.0,
-                backward_audio_mode="reversed", ref_short_edge=0) -> io.NodeOutput:
+                backward_audio_mode="reversed", ref_short_edge=0, canvas_mode=R.CANVAS_MODES[0]) -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         lock, lock_s, rse = bool(lock_anchor_frame), float(anchor_lock_strength), int(ref_short_edge)
@@ -332,10 +355,16 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         refs = [r[:1, ..., :3] for r in (ref_1, ref_2, ref_3, ref_4) if r is not None]
         source = source[..., :3]
         h, w = int(source.shape[1]), int(source.shape[2])
-        canvas = R.viggle_canvas(h, w, se)
-        note = "as is"
+        legacy = canvas_mode == R.CANVAS_MODES[1]
+        try:
+            canvas = R.remake_canvas(h, w, se, str(canvas_mode))      # L9.569: the source's aspect unless legacy
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        note = "as is" if se > 0 else f"as is (short_edge 0: native {w}x{h})"
         if canvas is not None:
-            note = f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}"
+            note = (f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}" if legacy else
+                    f"aspect kept: {w}x{h} cover-fit -> {canvas[0]}x{canvas[1]}"
+                    + (" (short_edge 0: native size on the 32 grid)" if se <= 0 else ""))
             w, h = canvas
             source = _resize(source, w, h, "bicubic", "center")
 
@@ -352,7 +381,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             if int(source.shape[0]) != nf:
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
             pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note,
-                                            rse)
+                                            rse, legacy)
             if stage1_latent is not None:
                 video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
                 video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
@@ -364,8 +393,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                 if 0 in pin_list:
                     i0 = pin_list.index(0)
                     r0 = refs[i0]
-                    if (r0.shape[1], r0.shape[2]) != (h, w):
-                        r0 = _resize(r0, w, h) if i0 == 0 else _cover(r0, w, h)
+                    r0 = _fit_keyframe(r0, w, h, i0, legacy)
                     lat = _lock_lat(lat, vae.encode(r0), lock_s, who)
                     rep += f" Anchor locked: picture {i0 + 1} in latent frame 0 (mask {1.0 - lock_s:g})."
                 elif not pin_list:
@@ -418,12 +446,12 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                         p_pins.append(p - af)
             pos, lat, rep = cls._build_pass(
                 clip, vae, audio_vae, p_src, prompt, refs, [], p_nf, se, p_aud,
-                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)", rse,
+                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)", rse, legacy,
             )
             # Re-attach keyframes mapped to this pass's frame indices (anchor at frame 0)
             keyframes = []
             for i, (r, p) in enumerate(zip(p_refs, p_pins)):
-                rk = r if (r.shape[1], r.shape[2]) == (h, w) else (_resize(r, w, h) if i == 0 else _cover(r, w, h))
+                rk = _fit_keyframe(r, w, h, i, legacy)
                 keyframes.append({"resolved_frame_index": p, "latent": vae.encode(rk)})
             pos = node_helpers.conditioning_set_values(pos, {"minimax_keyframes": keyframes})
             if lock:                                    # ref_1 is p_refs[0] (its pin is the anchor) -> frame 0
@@ -595,7 +623,14 @@ def _mask_to_canvas(mask: torch.Tensor, nf: int, cw: int, ch: int, who: str) -> 
     return m.clamp(0, 1)
 
 
-def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str):
+def _plate_size(boxes: list[dict], plate_wh=None):
+    """L9.569: the plate size the boxes are in - H3 Subject Crop's mmx_plate_size, else plate_wh (plate-sized context
+    frames), else None (unknown)."""
+    return R.plate_size_of(boxes) or plate_wh
+
+
+def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str,
+                  plate_wh=None):
     a = anchor[:1, ..., :3]
     wh, ww = int(window.shape[1]), int(window.shape[2])
     ah, aw = int(a.shape[1]), int(a.shape[2])
@@ -604,14 +639,21 @@ def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_fra
     if bboxes is not None:
         boxes = R.normalize_boxes(bboxes, nf)
         box = boxes[min(max(0, int(anchor_frame)), len(boxes) - 1)]
-        return R.crop_box(a, box), f"anchor cut with the window's box of frame {anchor_frame} ({box})"
+        # L9.569: the boxes are in PLATE pixels; an anchor at another resolution (an upscaled / edited plate frame)
+        # is cut with the box scaled by anchor / plate, never with raw plate coordinates.
+        try:
+            sbox, how = R.scale_box(box, aw, ah, _plate_size(boxes, plate_wh))
+            cut = R.crop_box(a, sbox)
+        except R.RemakeError as exc:
+            raise _err(who, exc) from exc
+        return cut, f"anchor {aw}x{ah} cut with the window's box of frame {anchor_frame} ({box}); {how}"
     if abs(aw / ah - ww / wh) <= 0.01 * (ww / wh):
         return a, f"anchor {aw}x{ah} stretched to the window's framing"
     raise ValueError(f"{who}: the anchor is {aw}x{ah} but the window is {ww}x{wh} with another aspect. When the window "
                      "is a crop (H3 Subject Crop), connect its bboxes so the plate-sized anchor is cut the same way.")
 
 
-def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int, who: str):
+def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int, who: str, plate_wh=None):
     """The accepted context frames as the window's first k frames: as is at the window's size, or - when the window is
     a crop and the Job Controller hands plate-sized frames - each cut with THIS window's box of the same frame (so a
     crop window that moved since the previous segment still lines up)."""
@@ -625,9 +667,17 @@ def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int
         boxes = R.normalize_boxes(bboxes, nf)
         if len(boxes) < k:
             raise ValueError(f"{who}: {k} context frames but only {len(boxes)} boxes.")
-        cut = [R.crop_box(ctx[t:t + 1], boxes[t]) for t in range(k)]
+        plate = _plate_size(boxes, plate_wh)
+        cut, hows = [], set()
+        for t in range(k):
+            try:
+                sbox, how = R.scale_box(boxes[t], cw_, ch_, plate)        # L9.569: plate px -> context px
+                cut.append(R.crop_box(ctx[t:t + 1], sbox))
+            except R.RemakeError as exc:
+                raise _err(who, exc) from exc
+            hows.add(how.split(":")[0])
         return torch.cat([_resize(c, ww, wh, "lanczos", "disabled") for c in cut]), \
-            "context cut with this window's boxes"
+            "context cut with this window's boxes (" + "; ".join(sorted(hows)) + ")"
     if abs(cw_ / ch_ - ww / wh) <= 0.01 * (ww / wh):
         return ctx, "context stretched to the window's framing"
     raise ValueError(f"{who}: the context frames are {cw_}x{ch_} but the window is {ww}x{wh}. When the window is a crop, "
@@ -684,8 +734,11 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                 tooltip="Empty: a six-section prompt written for the mode. Otherwise used verbatim."),
                 io.String.Input("subject", default="the new character",
                                 tooltip="Who / what the anchor shows, for the default prompt."),
-                io.Int.Input("short_edge", default=480, min=480, max=2048, step=32,
-                             tooltip="Trained at 480 / 736; supports up to 2048 (full H3 native ceiling) for 1:1 / high-res plate crops without downscale blur. Long side follows window aspect."),
+                io.Int.Input("short_edge", default=480, min=0, max=R.MAX_SHORT_EDGE, step=32,
+                             tooltip="Trained at 480 / 736; supports up to 2048 (full H3 native ceiling) for 1:1 / "
+                                     "high-res plate crops without downscale blur. Long side follows window aspect. "
+                                     "0 = the window's native size, rounded to the 32 grid (short edge capped at "
+                                     "2048) - for H3 Subject Crop windows of unknown size."),
                 io.Mask.Input("mask", optional=True, tooltip="What is replaced, one mask per window frame (face / head, "
                                                              "item / prop; optional for character)."),
                 io.Image.Input("references", optional=True,
@@ -741,7 +794,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                     who, extra_report=None, lock=False, lock_s=1.0, ref_se=0):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
-        cw, ch = R.framing_canvas(wh, ww, se)
+        cw, ch = R.framing_canvas(wh, ww, R.resolve_short_edge(wh, ww, se))      # L9.569: se 0 = native
         notes = [f"{nf} frames, window {ww}x{wh} -> canvas {cw}x{ch} (stretch "
                  f"{cw / ww:.4f} x {ch / wh:.4f}, no crop: <Video 1> and the output share the canvas)"]
         if not 90 <= nf <= 345:
@@ -832,7 +885,11 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 R.check_frames(nf)
             except R.RemakeError as exc:
                 raise _err(who, exc) from exc
-            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
+            plate_wh = None                 # L9.569: plate-sized context frames tell the plate size the boxes are in
+            if bboxes is not None and not R.is_placeholder_context(context_images):
+                cs = (int(context_images.shape[2]), int(context_images.shape[1]))
+                plate_wh = None if cs == (int(window.shape[2]), int(window.shape[1])) else cs
+            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who, plate_wh)
             res = cls._build_pass(
                 clip, vae, audio_vae, window, anchor_raw, how, mode, prompt, subject, se,
                 mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who, **lk,
