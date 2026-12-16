@@ -726,7 +726,7 @@ class MiniMaxH3Extension(ComfyExtension):
             register_routes(getattr(PromptServer, "instance", None))
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("node status route not registered: %s", exc)
-        # L9.99: read-only H3 task dashboard routes GET /mmx/h3/jobs[/{name}] (mmx_utils/h3_dashboard.py). Guarded.
+        # L9.99: H3 task dashboard routes /mmx/h3/jobs... (mmx_utils/h3_dashboard.py). Guarded.
         try:
             from server import PromptServer
 

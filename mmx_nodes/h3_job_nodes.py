@@ -41,7 +41,9 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import h3_constants as HC  # noqa: E402
 from mmx_utils import h3_job as J  # noqa: E402
+from mmx_utils import h3_job_actions as JA  # noqa: E402
 from mmx_utils._c2c_saved_setting import get as _c2c_setting  # noqa: E402
+from mmx_utils.h3_job_actions import apply_action  # noqa: E402
 from mmx_utils.h3_session import frame_stats  # noqa: E402
 from mmx_vendor.c2c_core.timeline import ledger as L  # noqa: E402
 from mmx_vendor.c2c_core.video import media as _media  # noqa: E402
@@ -380,44 +382,6 @@ def _blocked():
     return ExecutionBlocker(None)
 
 
-def apply_action(job: J.Job, action: str, seg_n: int, take: str) -> str:
-    """A user action on the job, before this run picks its segment. Returns a note."""
-    if action == "pause":
-        job.pause()
-        return "paused"
-    if action == "cancel":
-        job.cancel()
-        return "cancelled"
-    if action == "resume":
-        job.resume()
-        return "resumed"
-    if action in ("approve held segment", "reject held segment"):
-        held = [p["id"] for p in job.m["plan"] if job.seg(p["id"])["status"] == "waiting review"]
-        if not held:
-            return "nothing is waiting for review"
-        sid = held[0]
-        if action.startswith("approve"):
-            att = job.seg(sid)["attempts"][-1]
-            job.accept(sid, {k: v.get("path") if isinstance(v, dict) else v
-                             for k, v in (att.get("outputs") or {}).items()}, note="approved by the user")
-            return f"segment {sid} approved"
-        job.seg(sid)["status"] = "rejected"
-        job.transition("GENERATING", f"segment {sid} rejected by the user")
-        return f"segment {sid} rejected - generating it again"
-    if action == "retry segment (new seed)":
-        job.rollback(seg_n - 1 if seg_n > 0 else None)          # it and the segments continuing from it
-        return f"segment {seg_n} (and the segments after it) will be generated again with a new seed"
-    if action == "rollback to segment":
-        gone = job.rollback(seg_n)
-        return f"rolled back to segment {seg_n} ({len(gone)} later segment(s) superseded)"
-    if action == "choose take":
-        stale = job.choose_take(seg_n, take)
-        return f"segment {seg_n} uses take {take}; {len(stale)} later segment(s) to redo"
-    if job.state == "PAUSED":
-        job.resume("run")
-    return ""
-
-
 class MiniMaxH3_JobController(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -478,7 +442,8 @@ class MiniMaxH3_JobController(io.ComfyNode):
                 C2C_VIDEO.Output("driving_window", tooltip="The driving performance, cut exactly like window."),
             ],
             # the auto-continue token rides in the queued run's extra_pnginfo: no widget for anyone to edit
-            hidden=[io.Hidden.unique_id, io.Hidden.extra_pnginfo],
+            # prompt: kept in memory so the H3 Jobs dashboard can start the next run (h3_job_actions.remember_run)
+            hidden=[io.Hidden.unique_id, io.Hidden.extra_pnginfo, io.Hidden.prompt],
         )
 
     @classmethod
@@ -492,10 +457,18 @@ class MiniMaxH3_JobController(io.ComfyNode):
     @classmethod
     def execute(cls, task_spec, segment_plan, job="h3_job", action="run", action_segment=0, action_take="",
                 media=None, matte=None, driving=None) -> io.NodeOutput:
+        with J.exclusive(os.path.join(_jobs_dir(), J.safe_name(job))):      # a dashboard action waits its turn
+            return cls._run(task_spec, segment_plan, job, action, action_segment, action_take, media, matte, driving)
+
+    @classmethod
+    def _run(cls, task_spec, segment_plan, job, action, action_segment, action_take, media, matte,
+             driving) -> io.NodeOutput:
         auto_token = str(((getattr(cls.hidden, "extra_pnginfo", None) or {}).get("h3_auto_token")) or "")
         spec = _json(task_spec, SPEC, "H3 Job Controller")
         plan = _json(segment_plan, PLAN, "H3 Job Controller")
         j = J.Job.open(_jobs_dir(), job, spec=spec)
+        JA.remember_run(j.root, getattr(cls.hidden, "prompt", None), getattr(cls.hidden, "extra_pnginfo", None),
+                        str(getattr(cls.hidden, "unique_id", None) or ""))
         if not j.m["plan"] or [J.plan_key(s) for s in j.m["plan"]] != [J.plan_key(s) for s in plan["segments"]]:
             j.set_plan(plan["segments"])
         auto = bool(auto_token) and auto_token == j.m.get("auto_token")
@@ -937,8 +910,9 @@ class MiniMaxH3_QCGate(io.ComfyNode):
             rep["checks"].append(ident_check)
             rep["verdict"] = "pass" if all(c["ok"] for c in rep["checks"]) else "fail"
             ident = json.dumps(ident_check)
-        j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
-        j.record_qc(int(seg["segment"]), rep)
+        with J.exclusive(os.path.dirname(seg["job_path"])):
+            j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
+            j.record_qc(int(seg["segment"]), rep)
         return io.NodeOutput(json.dumps(rep), rep["verdict"] == "pass", images, ident)
 
 
@@ -968,14 +942,15 @@ def _client_id() -> str | None:
         return None
 
 
-def post_prompt(prompt: dict, extra_pnginfo: dict | None) -> str:
+def post_prompt(prompt: dict, extra_pnginfo: dict | None, client_id: str | None = None) -> str:
     """Queue ``prompt`` through the server's own public POST /prompt (validation, ids, on_prompt hooks all apply).
-    ``extra_pnginfo`` carries the workflow (for saved files) and the auto-continue token."""
+    ``extra_pnginfo`` carries the workflow (for saved files) and the auto-continue token. ``client_id``: the browser
+    that asked (the dashboard); without one, the browser of the running prompt."""
     import ssl
     import urllib.request
 
     payload = {"prompt": prompt, "extra_data": {"extra_pnginfo": extra_pnginfo or {}}}
-    cid = _client_id()
+    cid = client_id or _client_id()
     if cid:
         payload["client_id"] = cid
     body = json.dumps(payload).encode("utf-8")
@@ -1002,13 +977,7 @@ def auto_continue(j: J.Job, spec: dict, seg: dict, prompt: dict | None, extra_pn
     if not isinstance(prompt, dict) or not seg.get("controller") or seg["controller"] not in prompt:
         return "auto-continue could not find the Job Controller in this prompt - queue the next run yourself"
     token = uuid.uuid4().hex
-    nxt = json.loads(json.dumps(prompt))
-    for node in nxt.values():
-        # core's IsChangedCache writes each node's fingerprint INTO the running prompt; a copy that kept them would
-        # replay this run's values and the next run would come entirely from the cache (seen live, source-free job)
-        if isinstance(node, dict):
-            node.pop("is_changed", None)
-    nxt[seg["controller"]].setdefault("inputs", {})["action"] = "run"     # an approve / retry is not repeated
+    nxt = JA.next_prompt(prompt, seg["controller"], {"action": "run"})     # an approve / retry is not repeated
     extra = dict(extra_pnginfo or {}, h3_auto_token=token)
     j.m["auto_token"], j.m["auto_chain"] = token, chain + 1
     j.m["auto_runs"] = int(j.m.get("auto_runs", 0)) + 1
@@ -1091,6 +1060,34 @@ def _plate_audio(spec: dict):
     return wave[0].float(), int(la["sample_rate"])
 
 
+def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, latent) -> dict:
+    """Keep an attempt's accepted frames (16-bit PNG per global frame), its tail and its latent; returns its outputs."""
+    d = _attempt_dir(j, sid, n)
+    os.makedirs(d, exist_ok=True)
+    a0, a1 = p["accepted"]
+    off, _n = accepted_slice(p)
+    keep = images[off: off + (a1 - a0)]
+    if keep.shape[0] != a1 - a0:
+        raise ValueError(f"H3 Job Commit: segment {sid} must cover frames {a0}-{a1 - 1}, the images give "
+                         f"{keep.shape[0]} of {a1 - a0} (generate {p['model_frames']} frames).")
+    for k in range(keep.shape[0]):
+        _write_png16(os.path.join(d, f"frame_{a0 + k:07d}.png"), keep[k])
+    # the frames generated past the accepted end (blend / dissolve tail): the assembly cross-fades the next
+    # segment's first overlap_head frames with them
+    tail = images[off + (a1 - a0): off + (a1 - a0) + int(p.get("overlap_tail") or 0)]
+    if tail.shape[0]:
+        os.makedirs(os.path.join(d, "tail"), exist_ok=True)
+        for k in range(tail.shape[0]):
+            _write_png16(os.path.join(d, "tail", f"frame_{a1 + k:07d}.png"), tail[k])
+    digest = hashlib.sha256("".join(J.sha256_file(os.path.join(d, f))
+                                    for f in sorted(os.listdir(d)) if f.endswith(".png")).encode()).hexdigest()
+    outputs = {"frames_dir": d, "frames": int(keep.shape[0]), "frames_sha256": digest,
+               "tail_frames": int(tail.shape[0])}
+    if latent is not None:
+        outputs["latent"] = save_latent(d, latent)
+    return outputs
+
+
 class MiniMaxH3_JobCommit(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -1130,6 +1127,11 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
     @classmethod
     def execute(cls, segment, images, qc_report="", decision=DECISIONS[0], latent=None) -> io.NodeOutput:
         seg = _segment(segment, "H3 Job Commit", ("job_path", "job", "segment", "attempt", "plan"))
+        with J.exclusive(os.path.dirname(seg["job_path"])):     # a dashboard action waits until this is written
+            return cls._commit(seg, images, qc_report, decision, latent)
+
+    @classmethod
+    def _commit(cls, seg, images, qc_report, decision, latent) -> io.NodeOutput:
         j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
         spec = j.m["spec"]
         sid, n, p = int(seg["segment"]), int(seg["attempt"]), seg["plan"]
@@ -1147,29 +1149,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
             choice = {"accept": "accept", "reject (retry)": "reject", "hold for review": "review"}[decision]
         notes = []
         if choice in ("accept", "review"):
-            d = _attempt_dir(j, sid, n)
-            os.makedirs(d, exist_ok=True)
             a0, a1 = p["accepted"]
-            off, _n = accepted_slice(p)
-            keep = images[off: off + (a1 - a0)]
-            if keep.shape[0] != a1 - a0:
-                raise ValueError(f"H3 Job Commit: segment {sid} must cover frames {a0}-{a1 - 1}, the images give "
-                                 f"{keep.shape[0]} of {a1 - a0} (generate {p['model_frames']} frames).")
-            for k in range(keep.shape[0]):
-                _write_png16(os.path.join(d, f"frame_{a0 + k:07d}.png"), keep[k])
-            # the frames generated past the accepted end (blend / dissolve tail): the assembly cross-fades the next
-            # segment's first overlap_head frames with them
-            tail = images[off + (a1 - a0): off + (a1 - a0) + int(p.get("overlap_tail") or 0)]
-            if tail.shape[0]:
-                os.makedirs(os.path.join(d, "tail"), exist_ok=True)
-                for k in range(tail.shape[0]):
-                    _write_png16(os.path.join(d, "tail", f"frame_{a1 + k:07d}.png"), tail[k])
-            digest = hashlib.sha256("".join(J.sha256_file(os.path.join(d, f))
-                                            for f in sorted(os.listdir(d)) if f.endswith(".png")).encode()).hexdigest()
-            outputs = {"frames_dir": d, "frames": int(keep.shape[0]), "frames_sha256": digest,
-                       "tail_frames": int(tail.shape[0])}
-            if latent is not None:
-                outputs["latent"] = save_latent(d, latent)
+            outputs = _save_attempt(j, sid, n, p, images, latent)
             if seg.get("alternate"):                            # kept as a named take; nothing else moves
                 j.accept(sid, outputs, take=seg["alternate"])
                 notes.append(f"segment {sid}: take '{seg['alternate']}' kept beside the chosen one")
@@ -1179,10 +1160,16 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
             else:
                 j.seg(sid)["attempts"][-1]["outputs"] = outputs
                 j.hold_for_review(sid, f"QC {verdict}" if verdict != "pass" else "review every segment")
-                notes.append(f"segment {sid} waits for review: {d}")
+                notes.append(f"segment {sid} waits for review: {outputs['frames_dir']}")
         else:
             res = j.reject(sid, f"QC {verdict}" if decision.startswith("auto") else "rejected",
                            max_retries=int(spec.get("max_retries", 2)))
+            if res == "review":                                 # a person decides now: keep the pictures to look at
+                try:
+                    j.seg(sid)["attempts"][-1]["outputs"] = J._with_hashes(_save_attempt(j, sid, n, p, images, latent))
+                    j.save()
+                except ValueError as exc:                       # too few frames: nothing to approve, only to reject
+                    notes.append(str(exc))
             notes.append(f"segment {sid}: alternate take rejected, the chosen take stays accepted" if res == "alternate"
                          else f"segment {sid} rejected - " + ("retrying with a new seed" if res == "retry"
                                                               else "retries used up, waiting for review"))
@@ -1493,7 +1480,9 @@ def subject_memory(j: J.Job, bank: dict | None, seg_id: int | None, *, max_ancho
     mem = {"c2c_contract": MEMORY, "c2c_contract_version": "1.0", "job": j.m["name"], "segment": seg_id,
            "scene": scene, "identity": identity, "anchors": anchors, "examples": examples, "baseline": baseline,
            "baseline_frames": sampled, "notes": notes}
-    J._atomic_json(os.path.join(j.root, "memory.json"), mem)
+    bank_view = [{k: e.get(k) for k in ("id", "role", "path", "sha256", "width", "height", "duplicate_of")}
+                 for e in entries]
+    J._atomic_json(os.path.join(j.root, "memory.json"), {**mem, "bank": bank_view})    # bank: for the H3 Jobs tab
     return mem
 
 
