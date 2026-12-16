@@ -650,6 +650,13 @@ ComfyUI's own layout code; the effect on real outputs still needs a GPU run).
   outside it the plate stays exact. `steady_mask` calms a mask whose edge jumps (it may then move the mask edge). `check_view` shows before |
   after, the colour change or the ring used, and the report gives the numbers and warns when H3 drew past the mask -
   that needs a larger mask and a new render, no composite can fix it.
+- **H3 Subject Uncrop** `skin` (appended, **experimental**, `Off` by default = old output bit for bit; L9.515):
+  measured on one real plate, H3's finest skin band (2-4 px) has the plate's energy but barely changes from frame to
+  frame, and the 4-32 px bands come out 8-13 % stronger. `Same actor (keep plate skin)` puts the plate's own fine
+  skin texture back (warped onto the new face, eyes and mouth left alone with `protect_mouth_eyes`); `New actor
+  (match plate grain)` only matches the texture strength. Both add fresh grain per frame (`fresh_grain`, `grain_seed`)
+  and can move the skin colour to the plate's (`skin_colour`, red-green change clamped to +-3 code values);
+  `skin_strength` mixes the result. No image-quality A/B on a full render yet: treat it as experimental.
 - **H3 Drift QC** placement (appended inputs `source_subject_mask`, `output_subject_mask`, `bboxes`; output
   `placement_json`): where the new subject sits against the old one - centre and box-edge shift per frame, in plate
   pixels with the crop boxes.
