@@ -235,9 +235,11 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
 
 
 def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-    """Clamp to [0, 1], or to [0, brightest input] when the generated frame or the plate is HDR (> 1.0), so the
-    float Lanczos crop path keeps its highlights (L9.564). SDR inputs: the old clamp(0, 1), bit for bit."""
-    hi = max(1.0, float(gen[..., :3].max()) if gen.numel() else 1.0, float(p.max()) if p.numel() else 1.0)
+    """Clamp to [0, 1], or to [0, the plate's brightest value] when the plate is HDR (> 1.0), so an HDR plate keeps
+    its highlights (L9.564). The ceiling follows the PLATE only: the generated crop comes from the float Lanczos
+    resize, whose ringing overshoots 1.0 on SDR footage (review: up to 1.10), and the old code clamped that away.
+    SDR plates: the old clamp(0, 1), bit for bit."""
+    hi = max(1.0, float(p.max()) if p.numel() else 1.0)
     res = res.clamp(0, hi)
     if gen.shape[-1] > 3:
         res = torch.cat([res, gen[..., 3:].float().clamp(0, 1)], dim=-1)
