@@ -1,0 +1,286 @@
+"""H3 skin texture (L9.515): replace H3's frozen finest band with plate-matched fresh grain (experimental).
+
+Measured on the L9.507 NASA plate (docs/research/h3_skin_texture_2026-12-12.md): on regenerated skin H3's
+finest luma band (2-4 px) has the plate's energy but is far more static frame to frame (corr 0.35 vs 0.21), and
+bands 4-32 px come out 8-13 % stronger than the plate. So, per frame, inside the paste region and at plate size:
+
+1. split generated and plate luma into Laplacian bands (frequency.laplacian_pyramid, 5 levels),
+2. drop the generated b0,
+3. same actor: replace b1-b2 with plate b1-b2 warped onto the generated face (flow gen -> plate; dark features
+   such as eyes, brows and the mouth opening are left alone when protect_mouth_eyes is on), b3 gained to the plate;
+   new actor: gain b1-b3 so their energy matches the plate's skin region,
+4. colour (optional): move the generated skin mean to the plate's, the R-G change clamped to +-3 code values,
+5. fresh grain last: what the plate's luma-dependent noise level has and the result lacks, new seed per frame,
+6. mix the change by strength,
+7. settle b0-b3 to the energy the strength asks for (mixing unaligned textures lost ~8 % in b0-b1).
+
+"Off" is not handled here: the caller does not call this module at all, so Off is the old output bit for bit.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+import torch
+import torch.nn.functional as F
+
+from .color_space import linear_luma, srgb_to_linear
+from .detail_match import _NLF_BINS, _add_grain, _flat_mask, _nlf_per_bin
+from .frequency import laplacian_pyramid, reconstruct_pyramid
+
+SKIN_MODES = ("Off", "Same actor (keep plate skin)", "New actor (match plate grain)")
+LEVELS = 5
+GAIN_MIN, GAIN_MAX = 0.5, 2.0
+RG_CLAMP = 3.0 / 255.0          # R-G change limit, code values on the 8-bit scale
+MIN_REGION_PX = 256             # below this the plate skin is "not measurable"
+_LUMA_W = (0.2126, 0.7152, 0.0722)
+
+FlowFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+
+
+def _luma(rgb_hwc: torch.Tensor) -> torch.Tensor:
+    w = torch.tensor(_LUMA_W, device=rgb_hwc.device, dtype=torch.float32)
+    return (rgb_hwc[..., :3].float() * w).sum(-1)
+
+
+def _bands(y_hw: torch.Tensor) -> list[torch.Tensor]:
+    return laplacian_pyramid(y_hw.unsqueeze(-1).expand(-1, -1, 3).contiguous(), levels=LEVELS)
+
+
+def _band_rms(band: torch.Tensor, mask_hw: torch.Tensor) -> float:
+    """RMS of channel 0 of an NCHW band over the region (mask resized to the band)."""
+    h, w = band.shape[-2:]
+    m = mask_hw if mask_hw.shape == (h, w) else F.interpolate(
+        mask_hw[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+    sel = m > 0.5
+    if not bool(sel.any()):
+        return 0.0
+    v = band[0, 0][sel]
+    return float(torch.sqrt((v * v).mean()).item())
+
+
+def band_rms(y_hw: torch.Tensor, mask_hw: torch.Tensor) -> list[float]:
+    """Per-band RMS of a luma image inside a region (finest first), the measure of the research table."""
+    return [_band_rms(b, mask_hw) for b in _bands(y_hw)]
+
+
+def warp_backward(img_hwc: torch.Tensor, flow_2hw: torch.Tensor) -> torch.Tensor:
+    """out(x) = img(x + flow(x)), bilinear, border clamp. flow in pixels, [2,H,W] (dx, dy)."""
+    h, w = img_hwc.shape[:2]
+    yy, xx = torch.meshgrid(torch.arange(h, device=img_hwc.device, dtype=torch.float32),
+                            torch.arange(w, device=img_hwc.device, dtype=torch.float32), indexing="ij")
+    gx = (xx + flow_2hw[0].float()) / max(w - 1, 1) * 2 - 1
+    gy = (yy + flow_2hw[1].float()) / max(h - 1, 1) * 2 - 1
+    grid = torch.stack([gx, gy], dim=-1)[None]
+    src = img_hwc.float().permute(2, 0, 1)[None]
+    out = F.grid_sample(src, grid, mode="bilinear", padding_mode="border", align_corners=True)
+    return out[0].permute(1, 2, 0)
+
+
+def raft_flow(gen_hwc: torch.Tensor, plate_hwc: torch.Tensor) -> torch.Tensor:
+    """Flow gen -> plate ([2,H,W]); warping the plate by it lays plate texture onto the generated face."""
+    from .optical_flow import compute_flow
+    pair = torch.stack([gen_hwc[..., :3].float(), plate_hwc[..., :3].float()]).clamp(0, 1)
+    return compute_flow(pair, size="small", direction="forward")[0].to(gen_hwc.device)
+
+
+def feature_mask(y_hw: torch.Tensor, region: torch.Tensor) -> torch.Tensor:
+    """Eyes, brows, nostrils and the mouth opening: clearly darker than the skin around them (heuristic).
+
+    Low-passed luma below the region median by more than 3 robust deviations, grown by 4 px. No landmarks are
+    available in Subject Uncrop, so this is a darkness rule, not a face parser; it is reported as such.
+    """
+    sel = region > 0.5
+    if int(sel.sum()) < MIN_REGION_PX:
+        return torch.zeros_like(y_hw)
+    k = 7
+    lp = F.avg_pool2d(F.pad(y_hw[None, None], (k // 2,) * 4, mode="reflect"), k, stride=1)[0, 0]
+    vals = lp[sel]
+    med = vals.median()
+    mad = (vals - med).abs().median().clamp_min(1e-4) * 1.4826
+    dark = ((lp < med - 3.0 * mad) & sel).float()
+    return F.max_pool2d(dark[None, None], 9, stride=1, padding=4)[0, 0]
+
+
+def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], torch.Tensor]:
+    lp = linear_luma(srgb_to_linear(plate[..., :3].float()))
+    sel = region > 0.5
+    lo, hi = float(lp[sel].min()), float(lp[sel].max())
+    edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate.device)
+    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges), edges
+
+
+def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,
+                 seed: int) -> tuple[torch.Tensor, float]:
+    """Grain shaped by the plate's luma-dependent noise level, scaled so the result's b0 RMS in the region
+    reaches the plate's. Calibrated on b0 itself: the median-residual NLF also counts structure, so using its
+    difference directly added only a fraction of what the plate has (measured on the NASA plate, 2026-12-14)."""
+    have = _band_rms(_bands(_luma(result))[0], region)
+    need = math.sqrt(max(target_b0 * target_b0 - have * have, 0.0))
+    if need <= 1e-6:
+        return result, 0.0
+    nlf, edges = _plate_nlf(plate, region)
+    top = max(nlf)
+    if top <= 1e-8:
+        nlf = [1.0] * len(nlf)
+        top = 1.0
+    shape = [x / top for x in nlf]
+    zero = torch.zeros_like(result[..., :3].float())
+    g = _add_grain(zero + result[..., :3].float(), torch.ones_like(region), shape, edges, 1.0, int(seed))
+    g = g - result[..., :3].float()
+    unit = _band_rms(_bands(_luma(g))[0], region)
+    if unit <= 1e-8:
+        return result, 0.0
+    k = need / unit
+    return result[..., :3].float() + g * k * region[..., None], need
+
+
+def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
+                  strength: float, levels: tuple[int, ...] = (0, 1, 2, 3)) -> torch.Tensor:
+    """Step 7: mixing by strength blends two textures that do not line up, so the energies add in quadrature and
+    bands 0-1 ended ~8 % below the plate at strength 0.8 (measured on the 32 NASA frames, 2026-12-14). Gain b0-b3
+    of the mixed result (b0 only when grain is on) to the energy the strength asks for
+    (H3 -> plate, linear in RMS), only where pasted."""
+    if strength <= 0:
+        return res
+    w = alpha.float().clamp(0, 1)[..., None]
+    for _ in range(3):                    # bands leak into each other on re-split: a few passes converge
+        bands = _bands(_luma(res))
+        corr = []
+        new = [b.clone() for b in bands]
+        for lvl in levels:
+            want = info["bands_before"][lvl] * (1 - strength) + info["bands_plate"][lvl] * strength
+            have = _band_rms(bands[lvl], region)
+            k = 1.0 if have < 1e-6 else min(max(want / have, GAIN_MIN), GAIN_MAX)
+            corr.append(round(k, 4))
+            new[lvl] = new[lvl] * k
+        info.setdefault("settle_gains", []).append(corr)
+        dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bands)[0, 0]
+        res = res + dy[..., None] * w
+    return res
+
+
+def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode: str, *, strength: float = 0.8,
+               colour: bool = True, protect_mouth_eyes: bool = True, grain: bool = True, seed: int = 0,
+               flow_fn: FlowFn | None = None, settle: bool = True) -> tuple[torch.Tensor, dict]:
+    """One frame: gen / plate [H,W,C] float 0-1 at the same size, alpha [H,W] = the paste weight. Returns the new
+    gen (outside alpha > 0 unchanged) and a measured info dict."""
+    if mode not in SKIN_MODES[1:]:
+        raise ValueError(f"skin must be one of {SKIN_MODES}, got {mode!r}")
+    region = (alpha > 0.5).float()
+    info: dict = {"region_px": int(region.sum())}
+    if info["region_px"] < MIN_REGION_PX:
+        info["skipped"] = "not measurable (skin area too small)"
+        return gen, info
+    same = mode == SKIN_MODES[1]
+    g = gen[..., :3].float()
+    p = plate[..., :3].float()
+    yg, yp = _luma(g), _luma(p)
+    bg, bp = _bands(yg), _bands(yp)
+    info["bands_before"] = [_band_rms(b, region) for b in bg]
+    info["bands_plate"] = [_band_rms(b, region) for b in bp]
+
+    new = [b.clone() for b in bg]
+    new[0] = torch.zeros_like(new[0])                             # 2: drop H3's frozen finest band
+    gains = [0.0, 1.0, 1.0, 1.0, 1.0]
+    if same:
+        flow = (flow_fn or raft_flow)(g, p)
+        pw = warp_backward(p, flow)
+        bw = _bands(_luma(pw))
+        keep = region * (1.0 - feature_mask(yg, region)) if protect_mouth_eyes else region
+        for lvl in (1, 2):
+            h, w = new[lvl].shape[-2:]
+            m = F.interpolate(keep[None, None], size=(h, w), mode="bilinear", align_corners=False)
+            new[lvl] = bw[lvl] * m + new[lvl] * (1 - m)
+        gain_levels = (3,)
+        info["flow_max_px"] = round(float(flow.abs().max()), 2)
+    else:
+        gain_levels = (1, 2, 3)
+    for lvl in gain_levels:                                       # 3: band energy to the plate's skin
+        pr, gr = info["bands_plate"][lvl], _band_rms(new[lvl], region)
+        gains[lvl] = 1.0 if gr < 1e-6 else min(max(pr / gr, GAIN_MIN), GAIN_MAX)
+        new[lvl] = new[lvl] * gains[lvl]
+    info["gains"] = [round(x, 4) for x in gains]
+    dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bg)[0, 0]
+    out = g + dy[..., None]
+
+    shift = [0.0, 0.0, 0.0]
+    if colour:                                                    # 4: skin mean to the plate, R-G change clamped
+        sel = region > 0.5
+        d = p[sel].mean(0) - out[sel].mean(0)
+        rg = float(d[0] - d[1])
+        if abs(rg) > RG_CLAMP:
+            excess = (rg - math.copysign(RG_CLAMP, rg)) / 2.0
+            d = d.clone()
+            d[0] -= excess
+            d[1] += excess
+        out = out + d
+        shift = [round(float(x) * 255, 2) for x in d]
+    info["colour_shift_8bit"] = shift
+
+    if grain:                                                     # 5: fresh grain up to the plate's b0
+        out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed))
+        info["grain_added_b0_rms"] = round(added, 5)
+
+    a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted
+    res = g + (out - g) * a
+    if settle:
+        res = _settle_bands(res, region, alpha, info, float(strength), (0, 1, 2, 3) if grain else (1, 2, 3))
+    info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
+    if gen.shape[-1] > 3:
+        res = torch.cat([res, gen[..., 3:].float()], dim=-1)
+    return res.clamp(0, 1).to(gen.dtype), info
+
+
+def b0_frame_corr(frames_y: list[torch.Tensor], region: torch.Tensor) -> float:
+    """Mean frame-to-frame correlation of b0 inside the region (low = fresh grain, high = frozen texture)."""
+    vals = []
+    prev = None
+    sel = region > 0.5
+    for y in frames_y:
+        b0 = _bands(y)[0][0, 0][sel]
+        b0 = b0 - b0.mean()
+        if prev is not None:
+            den = float(torch.sqrt((b0 * b0).sum() * (prev * prev).sum()))
+            vals.append(float((b0 * prev).sum()) / den if den > 0 else 0.0)
+        prev = b0
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alphas: list[torch.Tensor], mode: str,
+                *, strength: float, colour: bool, protect_mouth_eyes: bool, fresh_grain: bool, grain_seed: int,
+                flow_fn: FlowFn | None = None) -> tuple[torch.Tensor, list[dict]]:
+    """Every frame, inside its box, at plate size. fresh_grain off = the same seed every frame."""
+    res = out.clone()
+    infos = []
+    for i, b in enumerate(boxes):
+        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        seed = int(grain_seed) + (i if fresh_grain else 0)
+        new, info = skin_frame(out[i, y:y + h, x:x + w], plate[i, y:y + h, x:x + w], alphas[i], mode,
+                               strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
+                               seed=seed, flow_fn=flow_fn)
+        res[i, y:y + h, x:x + w] = new
+        info["frame"] = i
+        infos.append(info)
+    return res, infos
+
+
+def skin_report(infos: list[dict], mode: str) -> str:
+    done = [d for d in infos if "skipped" not in d]
+    if not done:
+        return f"Skin ({mode}, experimental): not measurable - the skin area was too small in every frame."
+
+    def avg(key):
+        return [sum(d[key][k] for d in done) / len(done) for k in range(len(done[0][key]))]
+
+    f = lambda v: " ".join(f"{x:.4f}" for x in v[:4])  # noqa: E731
+    sh = avg("colour_shift_8bit")
+    lines = [f"Skin ({mode}, experimental): {len(done)}/{len(infos)} frames.",
+             f"  band RMS b0-b3  plate {f(avg('bands_plate'))} | H3 {f(avg('bands_before'))} | "
+             f"after {f(avg('bands_after'))}",
+             f"  gains b1-b3 {' '.join(f'{x:.2f}' for x in avg('gains')[1:4])}; colour shift RGB "
+             f"{sh[0]:+.1f} {sh[1]:+.1f} {sh[2]:+.1f} (8-bit, R-G change clamped to +-3)"]
+    if len(done) < len(infos):
+        lines.append(f"  {len(infos) - len(done)} frames skipped: skin area too small to measure.")
+    return "\n".join(lines)

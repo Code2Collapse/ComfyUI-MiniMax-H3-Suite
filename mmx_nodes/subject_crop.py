@@ -23,7 +23,9 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
-from mmx_utils.plate_restore import PROTECT_MODES, ledger_report, protected_paste_frames
+from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
+                                     protected_paste_frames)
+from mmx_utils.skin import SKIN_MODES, skin_frames, skin_report
 from mmx_utils.pose_interop import pose_keypoint_to_wholebody
 from mmx_utils.resample import common_upscale_float
 from mmx_utils.seam_lock import LOCK_MODES, VIEWS, LockSettings, lock_report, locked_paste_frames
@@ -572,6 +574,49 @@ _LOCK_INPUTS = [
 ]
 
 
+# L9.515: the Skin row (experimental), appended after every existing input; "Off" never calls the skin code.
+_SKIN_ON = {"skin": {"not": [SKIN_MODES[0]]}}
+_SKIN_INPUTS = [
+    io.Combo.Input("skin", options=list(SKIN_MODES), default=SKIN_MODES[0], optional=True,
+                   tooltip="Experimental (A/B not done yet). Replaces H3's frozen finest skin texture with "
+                           "plate-matched detail and fresh grain inside the pasted region. Off: untouched (exact "
+                           "original output). Same actor (keep plate skin): warps the plate's own fine skin detail "
+                           "onto the new face and matches grain. New actor (match plate grain): keeps the new face's "
+                           "detail, matched to the plate's contrast and grain. The report shows the before/after "
+                           "numbers.",
+                   extra_dict={"c2c_section": "Skin (experimental)"}),
+    io.Float.Input("skin_strength", default=0.8, min=0.0, max=1.0, step=0.05, optional=True,
+                   tooltip="How strongly the skin pass is blended in over the pasted area. 0 = no change, 0.8 = safe "
+                           "starting point, 1.0 = full plate-matched detail and grain.",
+                   extra_dict={"c2c_section": "Skin (experimental)", "c2c_show_if": _SKIN_ON}),
+    io.Boolean.Input("skin_colour", default=True, optional=True,
+                     tooltip="Nudges the generated skin's average tone toward the plate's, with the red-green shift "
+                             "clamped to +-3 (8-bit) so real lighting and blush stay intact.",
+                     extra_dict={"c2c_section": "Skin details", "c2c_show_if": _SKIN_ON}),
+    io.Boolean.Input("protect_mouth_eyes", default=True, optional=True,
+                     tooltip="Same actor only. Leaves eyes, brows, nostrils and the mouth opening as generated instead "
+                             "of warping plate detail over them (found by darkness, not a face parser).",
+                     extra_dict={"c2c_section": "Skin details", "c2c_show_if": {"skin": [SKIN_MODES[1]]}}),
+    io.Boolean.Input("fresh_grain", default=True, optional=True,
+                     tooltip="Uses a new grain seed on every frame, like a real camera. Off keeps the same grain "
+                             "pattern fixed across every frame (does not disable grain).",
+                     extra_dict={"c2c_section": "Skin details", "c2c_show_if": _SKIN_ON}),
+    io.Int.Input("grain_seed", default=0, min=0, max=0xFFFFFFFF, optional=True,
+                 tooltip="Starting seed for the plate-matched grain (advances by 1 per frame when fresh_grain is on). "
+                         "Change it to re-roll the grain pattern.",
+                 extra_dict={"c2c_section": "Skin details", "c2c_show_if": _SKIN_ON}),
+]
+
+
+def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, dtype):
+    alphas = []
+    for i, b in enumerate(boxes):
+        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        m = _resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
+        alphas.append(protect_alpha(protect, h, w, x, y, img_h, img_w, feather, m, device, dtype))
+    return alphas
+
+
 class MiniMaxH3_SubjectUncrop(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -598,6 +643,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "runs INSIDE the mask edge. soft mask edge: the mask's own soft values are the "
                                        "blend. whole crop: the crop replaces the box, no feather."),
                 *_LOCK_INPUTS,
+                *_SKIN_INPUTS,
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -613,7 +659,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
     def execute(cls, cropped_images, original_images, bboxes, feather, cropped_masks=None,
                 protect=PROTECT_MODES[0], colour_lock=LOCK_MODES[0], lock_strength=1.0, hide_old_subject=1.0,
                 steady_mask=0.0, check_view=VIEWS[0], time_smooth=0.65, ring_gap=12, ring_width=32,
-                edge_reach=48, rim_colour_cleanup=0.0) -> io.NodeOutput:
+                edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
+                protect_mouth_eyes=True, fresh_grain=True, grain_seed=0) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -643,6 +690,20 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         else:
             boxes = [f[0] for f in (frames * n if len(frames) == 1 else frames[:n])]
 
+        if skin not in SKIN_MODES:
+            raise ValueError(f"skin must be one of {', '.join(SKIN_MODES)}, got {skin!r}")
+
+        def add_skin(out, report):
+            if skin == SKIN_MODES[0]:
+                return out, report
+            alphas = _skin_alphas(cropped_masks, boxes, feather, protect, original_images.shape[1],
+                                  original_images.shape[2], out.device, torch.float32)
+            out, infos = skin_frames(out, original_images.to(out.device), boxes, alphas, skin,
+                                     strength=float(skin_strength), colour=bool(skin_colour),
+                                     protect_mouth_eyes=bool(protect_mouth_eyes), fresh_grain=bool(fresh_grain),
+                                     grain_seed=int(grain_seed))
+            return out, f"{report}\n{skin_report(infos, skin)}"
+
         if colour_lock not in LOCK_MODES:
             raise ValueError(f"colour_lock must be one of {', '.join(LOCK_MODES)}, got {colour_lock!r}")
         if colour_lock != LOCK_MODES[0]:
@@ -654,6 +715,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                                 resize_image=_resize_image, resize_mask=_resize_mask, device=dev),
                 device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
             report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
+            out, report = add_skin(out, report)
             return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")),
                                  out if view is None else view.to(output_device()), ui={"text": [report]})
 
@@ -668,6 +730,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             resize_mask=_resize_mask,
         )
         report = ledger_report(ledger, protect)
+        out, report = add_skin(out, report)
         if n < max(counts.values()):                            # L9.447: was only in the log
             report = (f"WARNING: frame counts differ ({got}): only the first {n} frames were pasted and returned, "
                       f"the rest of the plate is missing from this output.\n{report}")
