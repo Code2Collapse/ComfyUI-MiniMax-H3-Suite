@@ -969,6 +969,9 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                                        "audio output is this track cut to the joined frame count (use it with "
                                        "backward_audio_mode='silence', whose backward pass decodes silence). "
                                        "Not connected = unchanged."),
+                io.Float.Input("detail_match", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="L9.588, optional: blend high-frequency anchor detail smoothly across the "
+                                       "bidirectional seam (+/-3 frames) to prevent sharpness pop. 0 = off (unchanged)."),
             ],
             outputs=[
                 io.Image.Output(display_name="images",
@@ -980,17 +983,37 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, report, seam_blend=None, audio=None, original_audio=None) -> io.NodeOutput:
+    def execute(cls, images, report, seam_blend=None, audio=None, original_audio=None, detail_match=None) -> io.NodeOutput:
         who = "H3 Bidirectional Join"
         img_list = list(images) if isinstance(images, (list, tuple)) else [images]
         rep_val = report[0] if isinstance(report, (list, tuple)) and report else report
         blend_val = seam_blend[0] if isinstance(seam_blend, (list, tuple)) and seam_blend else (seam_blend or "average_keyframe")
+        dm_raw = detail_match[0] if isinstance(detail_match, (list, tuple)) and detail_match else detail_match
+        dm_val = float(dm_raw or 0.0)
         aud_list = (list(audio) if isinstance(audio, (list, tuple)) else [audio]) if audio is not None else None
         try:
             meta = R.parse_bidirectional_meta(rep_val)
             if meta:
                 _emit_stage(_node_id(cls), "join", "seam_join")
             out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
+            if dm_val > 1e-4 and isinstance(meta, dict):
+                k = int(meta.get("keyframe_index", meta.get("anchor", -1)))
+                n_f = int(out_img.shape[0])
+                if 0 <= k < n_f and n_f > 2:
+                    import torch.nn.functional as _F
+                    out_img = out_img.clone()
+                    anchor_x = out_img[k:k + 1].permute(0, 3, 1, 2).float()
+                    anchor_lo = _F.avg_pool2d(_F.pad(anchor_x, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
+                    anchor_hi = anchor_x - anchor_lo
+                    for d in (-3, -2, -1, 1, 2, 3):
+                        idx = k + d
+                        if 0 <= idx < n_f:
+                            w = dm_val * (1.0 - abs(d) / 4.0)
+                            fx = out_img[idx:idx + 1].permute(0, 3, 1, 2).float()
+                            flo = _F.avg_pool2d(_F.pad(fx, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
+                            fhi = fx - flo
+                            blended = (fx + w * (anchor_hi - fhi)).clamp(0.0, 1.0)
+                            out_img[idx:idx + 1] = blended.permute(0, 2, 3, 1).to(dtype=out_img.dtype)
             out_aud = R.bidirectional_join_audio(aud_list, meta)
             orig = original_audio[0] if isinstance(original_audio, (list, tuple)) and original_audio else original_audio
             if orig is not None:

@@ -214,9 +214,9 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "normal speech, raise it for shouting.",
                             extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
                 io.Combo.Input(
-                    "render_style", options=list(RENDER_STYLES), default="swap_lines",
+                    "render_style", options=list(RENDER_STYLES), default="openpose_dots",
                     optional=True,
-                    tooltip="swap_lines (default): coloured face polylines. openpose_dots: discrete white dots (no jaw wire). "
+                    tooltip="openpose_dots (default): discrete white dots (no jaw wire). swap_lines: coloured face polylines. "
                             "dense_620_mesh: full 620-pt Delaunay facial mesh + jaw + eyelids + upper/lower teeth + pupils "
                             "(reads c2c_facepoints_620 from Face Landmarks). dense_620_plus_micro_texture: fuses 620-pt mesh "
                             "with face-masked speaking creases from source_video. speaking_micro_texture: pure face-masked "
