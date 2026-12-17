@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -521,14 +522,24 @@ class MiniMaxH3_HDRTonemapPreview(io.ComfyNode):
                                                       "for all frames; the node's own preview shows at most 16. For "
                                                       "viewing only - do not save it as HDR.")],
             is_output_node=True,
+            hidden=[io.Hidden.unique_id],   # L9.594: the viewer cache key (one entry per node, re-runs overwrite)
         )
 
     @classmethod
     def execute(cls, image, exposure_ev=0.0, shoulder=0.5) -> io.NodeOutput:
-        out = HM.tonemap_preview(_img(image), exposure_ev, shoulder).contiguous()
+        lin = _img(image)
+        out = HM.tonemap_preview(lin, exposure_ev, shoulder).contiguous()
         n = out.shape[0]
         idx = sorted({round(i * (n - 1) / max(1, PREVIEW_MAX_FRAMES - 1)) for i in range(min(n, PREVIEW_MAX_FRAMES))})
-        return io.NodeOutput(out, ui=ui.PreviewImage(out[idx], cls=cls))
+        # L9.594: the scene-linear first frame for the HDR viewer's {type: "node_cache", key} source
+        # (POST /c2c/hdr/tonemap_preview); the key travels in the UI message as hdr_cache_key.
+        uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
+        key = f"MiniMaxH3_HDRTonemapPreview:{uid}" if uid not in (None, "") else \
+            f"MiniMaxH3_HDRTonemapPreview:{uuid.uuid4().hex}"
+        _TMP.put_cache(key, lin[0])
+        msg = ui.PreviewImage(out[idx], cls=cls).as_dict()
+        msg["hdr_cache_key"] = [key]
+        return io.NodeOutput(out, ui=msg)
 
 
 # ----------------------------------------------------------------------------------------------- 8 load EXR sequence

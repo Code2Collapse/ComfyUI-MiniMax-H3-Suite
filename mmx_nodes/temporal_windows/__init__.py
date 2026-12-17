@@ -289,9 +289,11 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                              tooltip="Frames per window (17k+5), including the carried frames. Keep it inside what works "
                                      "natively for you, e.g. <= 192."),
                 io.Boolean.Input("short_final_window", default=False,
-                                 tooltip="Let the last window be shorter than window_frames instead of pulling it back to full length."),
+                                 tooltip="Let the last window be shorter than window_frames instead of pulling it back to full length.",
+                                 extra_dict={"c2c_section": "Windows"}),
                 io.Int.Input("min_final_window_frames", default=22, min=5, max=3600, step=17,
-                             tooltip="With short_final_window on: the last window is never shorter than this (17k+5)."),
+                             tooltip="With short_final_window on: the last window is never shorter than this (17k+5).",
+                             extra_dict={"c2c_section": "Windows"}),
                 io.Combo.Input("carry_mode", options=["prefix", "carry_frames"], default="prefix",
                                tooltip="How each window continues from the previous one. "
                                        "prefix (default): the previous window's last carry_prefix_frames are put into the start "
@@ -299,14 +301,17 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "exact (no crossfade, no ghosting at the join) and they add no extra tokens. "
                                        "carry_frames: the 1.4.0 method. Windows overlap by overlap_frames, the next window "
                                        "regenerates the overlap guided by the previous window's last carry_prefix_frames "
-                                       "(extra tokens), and the two versions are crossfaded."),
+                                       "(extra tokens), and the two versions are crossfaded.",
+                               extra_dict={"c2c_section": "Windows"}),
                 io.Int.Input("carry_prefix_frames", default=22, min=5, max=1000, step=17,
                              tooltip="prefix: how many frames of the previous window start the next one, frozen (5, 22, 39...). "
                                      "Must be less than window_frames. "
-                                     "carry_frames: how many of the overlap frames guide the next window (capped at overlap_frames)."),
+                                     "carry_frames: how many of the overlap frames guide the next window (capped at overlap_frames).",
+                             extra_dict={"c2c_section": "Windows"}),
                 io.Int.Input("overlap_frames", default=22, min=5, max=1000, step=17,
                              tooltip="carry_mode = carry_frames only: frames shared by neighbouring windows (5, 22, 39...). "
-                                     "The next window regenerates them and they are crossfaded."),
+                                     "The next window regenerates them and they are crossfaded.",
+                             extra_dict={"c2c_section": "Windows"}),
                 io.Boolean.Input("spatial_tiles", default=False,
                                  tooltip="Split each window into overlapping tiles, for stage 1 or stage 2. Each tile follows its "
                                          "crop of the plate. Without a reference video, a full-denoise pass in tiles repeats the subject."),
@@ -316,71 +321,88 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "the piece is used only at a size whose patch grid still lines up with the tile "
                                        "(within 0.5 px); H3 places a smaller piece half a coarse patch off (measured 30.8 px "
                                        "at 0.5 on a 960x544 tile), so otherwise the tile's own size is used, unless "
-                                       "allow_plate_offset is on."),
+                                       "allow_plate_offset is on.", extra_dict={"c2c_section": "Plate"}),
                 io.Combo.Input("tile_carry", options=["sync", "own_tile", "blended"], default="sync",
                                tooltip="How tiles are sampled and continued. sync (recommended) = all tiles take every sampling step "
                                        "together and their overlaps are averaged after each step, so neighbouring tiles agree "
                                        "(no ghosting on fast motion); each window continues from the agreed picture. "
                                        "own_tile = each tile is sampled on its own, blended at the end, and continues from its own "
-                                       "frames. blended = like own_tile but continues from the blended picture."),
+                                       "frames. blended = like own_tile but continues from the blended picture.",
+                               extra_dict={"c2c_section": "Tiles"}),
                 io.Combo.Input("tile_audio", options=["generate_once", "keep_input"], default="generate_once",
                                tooltip="With tiles: generate_once = use the soundtrack generated by the first tile. "
-                                       "keep_input = output the incoming audio latent untouched (stage 2, when stage 1's audio is final)."),
+                                       "keep_input = output the incoming audio latent untouched (stage 2, when stage 1's audio is final).",
+                               extra_dict={"c2c_section": "Tiles"}),
                 io.Combo.Input("tile_mode", options=["tile_size", "tile_count"], default="tile_size",
                                tooltip="How tiles are set. tile_size: use tile_width / tile_height (pixels). tile_count: split the "
-                                       "frame into tiles_across x tiles_down tiles. Both use tile_overlap."),
+                                       "frame into tiles_across x tiles_down tiles. Both use tile_overlap.",
+                               extra_dict={"c2c_section": "Tiles"}),
                 io.Int.Input("tile_width", default=960, min=256, max=16384, step=32,
-                             tooltip="Tile width in pixels (tile_mode = tile_size)."),
+                             tooltip="Tile width in pixels (tile_mode = tile_size).",
+                             extra_dict={"c2c_section": "Tiles"}),
                 io.Int.Input("tile_height", default=544, min=256, max=16384, step=32,
-                             tooltip="Tile height in pixels (tile_mode = tile_size)."),
+                             tooltip="Tile height in pixels (tile_mode = tile_size).",
+                             extra_dict={"c2c_section": "Tiles"}),
                 io.Int.Input("tiles_across", default=2, min=1, max=16,
-                             tooltip="With tile_mode = tile_count: number of tiles horizontally."),
+                             tooltip="With tile_mode = tile_count: number of tiles horizontally.",
+                             extra_dict={"c2c_section": "Tiles"}),
                 io.Int.Input("tiles_down", default=2, min=1, max=16,
-                             tooltip="With tile_mode = tile_count: number of tiles vertically."),
+                             tooltip="With tile_mode = tile_count: number of tiles vertically.",
+                             extra_dict={"c2c_section": "Tiles"}),
                 io.Int.Input("tile_overlap", default=256, min=0, max=8192, step=32,
-                             tooltip="Pixels shared by neighbouring tiles, used in both tile modes."),
+                             tooltip="Pixels shared by neighbouring tiles, used in both tile modes.",
+                             extra_dict={"c2c_section": "Tiles"}),
                 io.Boolean.Input("crop_ref_images_per_tile", default=True,
                                  tooltip="With tiles, crop <Picture N> to each tile too. On when the picture is a frame of this "
-                                         "shot; off for character/style references."),
+                                         "shot; off for character/style references.",
+                                 extra_dict={"c2c_section": "Tiles"}),
                 io.Boolean.Input("color_match", default=False,
                                  tooltip="Remove a small colour/brightness offset (per-channel median, clamped) between tiles "
-                                         "(own_tile/blended) and between a window and the previous one over their overlap."),
+                                         "(own_tile/blended) and between a window and the previous one over their overlap.",
+                                 extra_dict={"c2c_section": "Tiles"}),
                 io.Image.Input("start_frames", optional=True, tooltip=START_TIP),
                 io.Audio.Input("start_audio", optional=True, tooltip=START_AUDIO_TIP),
                 io.Vae.Input("audio_vae", optional=True, tooltip="Audio VAE, needed with start_audio."),
-                io.Combo.Input("start_fit", options=["center", "stretch"], default="center", tooltip=START_FIT_TIP),
+                io.Combo.Input("start_fit", options=["center", "stretch"], default="center", tooltip=START_FIT_TIP,
+                               extra_dict={"c2c_section": "Start"}),
                 io.Combo.Input("plate_fit", options=["stretch", "crop", "pad"], default="stretch",
                                tooltip="How the generation canvas relates to the plate, so each tile's piece is cut from "
                                        "the right place (float box, sub-pixel). stretch (default): the canvas is the plate "
                                        "resized (Reference to Video). crop: the canvas is the plate centre-cropped to the "
                                        "canvas aspect (also core's VAE crop of a 1080 plate to 1072). pad: the canvas is "
-                                       "the plate centre-padded. The pre-flight log says when the aspects differ."),
+                                       "the plate centre-padded. The pre-flight log says when the aspects differ.",
+                               extra_dict={"c2c_section": "Plate"}),
                 io.Boolean.Input("allow_plate_offset", default=False,
                                  tooltip="Only with plate and plate_scale below 1.0. Off (default): a smaller plate piece "
                                          "is used only when its RoPE grid lines up with the tile (within 0.5 px), "
                                          "otherwise the tile's own size. On: keep the smaller piece (faster) and accept "
-                                         "its offset; the pre-flight log prints it in pixels."),
+                                         "its offset; the pre-flight log prints it in pixels.",
+                                 extra_dict={"c2c_section": "Plate"}),
                 io.Combo.Input("ref_tail", options=["keep", "pad_last"], default="keep",
                                tooltip="When the reference video is shorter than the generation (core trims it down to "
                                        "17k+5 frames). keep (default): the last window gets the reference's tail, shorter "
                                        "or starting earlier than the window. pad_last: every window gets the reference "
                                        "from its own first frame; past the end the last reference frame is held. "
-                                       "Best fix: pad the plate with H3 Frame Handles."),
-                io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP),
-                io.Combo.Input("ref_rope_phase", options=list(h3_rope_phase.MODES), default="off", tooltip=ROPE_PHASE_TIP),
+                                       "Best fix: pad the plate with H3 Frame Handles.",
+                               extra_dict={"c2c_section": "Windows"}),
+                io.Boolean.Input("av_exact_windows", default=False, tooltip=AV_EXACT_TIP,
+                                 extra_dict={"c2c_section": "Windows"}),
+                io.Combo.Input("ref_rope_phase", options=list(h3_rope_phase.MODES), default="off", tooltip=ROPE_PHASE_TIP,
+                               extra_dict={"c2c_section": "Advanced"}),
                 io.Combo.Input("tile_shift", options=["off", "spot"], default="off",
                                tooltip="Experimental, tile_carry = sync only. off (default): tile overlaps are "
                                        "feather-averaged every step. spot: SpotDiffusion (arXiv 2407.15507): each step "
                                        "every pixel comes from one tile, and the seam moves across the overlap from step "
                                        "to step, so it never stays in one place. No extra model calls. Not yet A/B "
-                                       "tested on GPU."),
+                                       "tested on GPU.", extra_dict={"c2c_section": "Tiles"}),
                 io.Combo.Input("guide_resample", options=["latent", "pixels"], default="latent",
                                tooltip="Experimental, only with spatial tiles and plate + vae connected. How guide "
                                        "latents (frame guides) and reference latents on another grid than the canvas "
                                        "reach each tile. latent (default): bilinear resample of the latent, unchanged. "
                                        "pixels: decoded with the vae, resampled in float pixels (Lanczos, no clamp) "
                                        "and encoded again; slower (one decode + encode per guide and tile). The first "
-                                       "reference video is taken from the plate either way. Not yet A/B tested on GPU."),
+                                       "reference video is taken from the plate either way. Not yet A/B tested on GPU.",
+                               extra_dict={"c2c_section": "Plate"}),
             ],
             outputs=[io.Model.Output(), io.Clip.Output()],
         )

@@ -404,18 +404,20 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                 io.Combo.Input("upscaler", options=upscalers, default=pick(upscalers, "minimax_h3_latent_upscaler_3d"),
                                tooltip="The H3 3D latent upscaler (models/latent_upscale_models)."),
                 io.Int.Input("max_frames", default=0, min=0, max=3600,
-                             tooltip="Frames kept after resampling to 24 fps; 0 = all (H3: 5-15 s per pass)."),
+                             tooltip="Frames kept after resampling to 24 fps; 0 = all (H3: 5-15 s per pass).",
+                             extra_dict={"c2c_section": "Frames"}),
                 io.Int.Input("seed", default=REGEN_SEED, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True,
                              tooltip="Refine noise seed."),
                 io.Combo.Input("decoder", options=list(DECODERS), default=DECODERS[0],
                                tooltip="core H3 VAE: the released decoder (best fidelity). fast: NVIDIA's distilled "
-                                       "24-layer decoder (faster, slightly lossy)."),
+                                       "24-layer decoder (faster, slightly lossy).",
+                               extra_dict={"c2c_section": "Decode"}),
                 io.Combo.Input("fast_vae_name", options=vaes, default=pick(vaes, "fast_h3_vae_noncausal"),
                                advanced=True, tooltip="decoder = fast: fast_h3_vae_noncausal_24l.safetensors.",
                                extra_dict={"c2c_show_if": {"decoder": [DECODERS[1]]}}),
                 io.Float.Input("colour_lock", default=1.0, min=0.0, max=1.0, step=0.05,
                                tooltip="Puts the draft's large-scale colour and brightness back (fine detail kept, "
-                                       "nothing clamped). 0 = off."),
+                                       "nothing clamped). 0 = off.", extra_dict={"c2c_section": "Colour"}),
                 io.Combo.Input("colour_method", options=list(CL.METHODS), default="global", advanced=True,
                                tooltip="global: per-frame colour offset + broad contrast from the draft (no halos). "
                                        "local: also fixes regional drift; a tiny very bright highlight can get a "
