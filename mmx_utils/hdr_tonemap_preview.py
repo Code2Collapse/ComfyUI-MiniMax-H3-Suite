@@ -158,10 +158,14 @@ def tonemap(rgb: np.ndarray, exposure_ev: float, gamma: float, view_transform: s
     return out, {"min": lo, "max": hi, "clip_pct": clip_pct}
 
 
-def encode_png(u8: np.ndarray) -> bytes:
+def encode_png(u8: np.ndarray, max_edge: int = 0) -> bytes:
     from PIL import Image
+    im = Image.fromarray(u8, "RGB")
+    if max_edge and max(im.width, im.height) > max_edge:
+        scale = float(max_edge) / float(max(im.width, im.height))
+        im = im.resize((max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))), Image.LANCZOS)
     buf = _io.BytesIO()
-    Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
+    im.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
@@ -194,11 +198,18 @@ def render(body, roots: dict[str, str] | None = None) -> tuple[bytes, dict[str, 
     """The whole request, without aiohttp: (png bytes, headers). Raises PreviewError."""
     t0 = time.perf_counter()
     ev, gamma, vt = parse_params(body)
+    max_edge_raw = body.get("max_edge", 0)
+    try:
+        max_edge = int(max_edge_raw or 0)
+    except (TypeError, ValueError):
+        raise PreviewError(400, "max_edge must be an integer.") from None
+    if max_edge < 0 or max_edge > 8192:
+        raise PreviewError(400, "max_edge must be in [0, 8192].")
     rgb = load_source(body.get("source"), roots)
     if int(rgb.shape[0]) * int(rgb.shape[1]) > MAX_PIXELS:
         raise PreviewError(413, f"The image has more than {MAX_PIXELS} pixels.")
     u8, st = tonemap(rgb, ev, gamma, vt)
-    png = encode_png(u8)
+    png = encode_png(u8, max_edge=max_edge)
     ms = (time.perf_counter() - t0) * 1000.0
     headers = {"X-C2C-Min": repr(st["min"]), "X-C2C-Max": repr(st["max"]),
                "X-C2C-Clip-Pct": f"{st['clip_pct']:.4f}", "X-C2C-Render-Ms": f"{ms:.1f}",

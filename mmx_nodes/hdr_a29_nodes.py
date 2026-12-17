@@ -160,6 +160,14 @@ class MiniMaxH3_HDRLogDecode(io.ComfyNode):
     @classmethod
     def execute(cls, image, encoding=HM.DEFAULT_ENCODING) -> io.NodeOutput:
         lin = HM.decode(_img(image), encoding).contiguous()
+        try:
+            from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
+            _put_hdr("latest", lin)
+            uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
+            if uid:
+                _put_hdr(f"node:{uid}", lin)
+        except Exception:
+            pass
         return io.NodeOutput(lin, ui={"text": [f"{encoding} -> linear: {_stats(lin)} (not clamped)"]})
 
 
@@ -448,6 +456,14 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
         if dither:
             out = tpdf_dither16(out).contiguous()
             report += "\ndither: TPDF +/-1 half-float step"
+        try:
+            from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
+            _put_hdr("latest", out)
+            uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
+            if uid:
+                _put_hdr(f"node:{uid}", out)
+        except Exception:
+            pass
         return io.NodeOutput(out, report, ui={"text": [report]})
 
 
