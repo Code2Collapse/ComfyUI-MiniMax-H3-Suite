@@ -179,6 +179,57 @@ def _estimate_latent_drift(
     return move
 
 
+def _blur_latent_on_manifold(z: torch.Tensor, factor: int = 6) -> torch.Tensor:
+    """On-manifold spatial low-pass of 4D/5D H3 VAE latent (avoids iid noise weave artifacts)."""
+    if factor <= 1:
+        return z
+    orig_dtype = z.dtype
+    is_5d = (z.ndim == 5)
+    zf = z.float()
+    if is_5d:
+        t, h, w = zf.shape[2], zf.shape[3], zf.shape[4]
+        sh, sw = max(1, h // factor), max(1, w // factor)
+        down = F.adaptive_avg_pool3d(zf, (t, sh, sw))
+        up = F.interpolate(down, size=(t, h, w), mode="trilinear", align_corners=False)
+    else:
+        h, w = zf.shape[2], zf.shape[3]
+        sh, sw = max(1, h // factor), max(1, w // factor)
+        down = F.adaptive_avg_pool2d(zf, (sh, sw))
+        up = F.interpolate(down, size=(h, w), mode="bilinear", align_corners=False)
+    return up.to(orig_dtype)
+
+
+def _patch_h3_dit_text_boost(model, text_boost: float, start_block: int = 0, end_block: int = 24):
+    """Boost MiniMax H3 DiT `"text"` token hidden states via native patches_replace['dit']."""
+    if abs(float(text_boost) - 1.0) < 1e-3:
+        return model
+    m = model.clone()
+    n_blocks = 32
+    try:
+        dm = m.get_model_object("diffusion_model")
+        if hasattr(dm, "blocks"):
+            n_blocks = len(dm.blocks)
+    except Exception:
+        pass
+    lo, hi = max(0, int(start_block)), min(n_blocks, int(end_block))
+    scale = float(text_boost)
+
+    def _block_patch(args, extra):
+        h = args["img"]
+        layout = args.get("layout", None)
+        if layout is not None and hasattr(layout, "segments"):
+            h_mod = h.clone()
+            for a, b, kind in layout.segments:
+                if kind == "text" and b > a:
+                    h_mod[a:b] = h_mod[a:b] * scale
+            args = {**args, "img": h_mod}
+        return extra["original_block"](args)
+
+    for blk_idx in range(lo, hi):
+        m.set_model_patch_replace(_block_patch, "dit", "double_block", blk_idx)
+    return m
+
+
 def _fresca_highfreq_boost(
     x: torch.Tensor,
     scale_high: float,
@@ -269,6 +320,14 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                                  tooltip="Measure & cancel 1-4px global zoom/shift drift on untouched area each step."),
                 io.Float.Input("denoise", default=1.0, min=0.1, max=1.0, step=0.05, optional=True,
                                tooltip="1.0 = full schedule from pure noise (recommended for H3-Image). <1.0 = partial denoise from source_image."),
+                io.Float.Input("prompt_adherence_boost", default=1.0, min=0.70, max=1.60, step=0.02, optional=True,
+                               tooltip="Direct MiniMax H3 DiT text-token attention boost (1.0 = calibrated stock, 1.05-1.25 = stronger obedience to stubborn edit prompts)."),
+                io.Float.Input("source_structure_lock", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="On-manifold VAE reference strength for <Picture 1>. 1.0 = surgical locked plate edit; 0.3-0.7 = breaks H3's 'retexturing-only' rigidity for pose/camera/wardrobe changes; 0.0 = semantic vision-only."),
+                io.Boolean.Input("release_ref_inside_mask", default=False, optional=True,
+                                 tooltip="Off (default): preserves <Picture 1>'s exact skin lighting inside mask. Turn On for stubborn object-removal or extreme geometry swaps where H3 clings to old pixels inside edit_mask."),
+                io.Float.Input("ref2_strength", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="On-manifold VAE reference strength for <Picture 2> (1.0 = full 1:1 fidelity, 0.4-0.8 = softer guidance)."),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Patched MiniMax-H3-Image model with Latent Edit Lock & FreSca."),
@@ -302,6 +361,10 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         ref_image_4=None,
         drift_cancel=True,
         denoise=1.0,
+        prompt_adherence_boost=1.0,
+        source_structure_lock=1.0,
+        release_ref_inside_mask=False,
+        ref2_strength=1.0,
     ) -> io.NodeOutput:
         src = source_image[:1]
         src_h, src_w = int(src.shape[1]), int(src.shape[2])
@@ -332,7 +395,40 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
             z = vae.encode(_resize_bhwc(im, ew, eh))
             if idx == 0:
                 source_latent = z.clone()
-            refs.append({"kind": "image", "latent_h": z.shape[-2], "latent_w": z.shape[-1], "latent": z})
+                z_ref = z.clone()
+                # Optional global on-manifold relaxation for pose/layout/relight freedom
+                ssl = float(max(0.0, min(1.0, source_structure_lock)))
+                if ssl <= 0.01:
+                    # Pure semantic vision-only for <Picture 1> (skip VAE pixel lock ref!)
+                    continue
+                if ssl < 0.99:
+                    z_blur = _blur_latent_on_manifold(z_ref, factor=8)
+                    z_ref = z_ref * ssl + z_blur * (1.0 - ssl)
+                # Optional inside-mask release: soften <Picture 1> ref ONLY inside edit_mask so H3
+                # cannot cling to old human nose/object pixels while keeping outside 100% razor-sharp!
+                if release_ref_inside_mask and edit_mask is not None:
+                    em = edit_mask[:1].float().to(z_ref.device)
+                    if em.ndim == 2:
+                        em = em.unsqueeze(0)
+                    if em.ndim == 3:
+                        em = em.unsqueeze(1)
+                    em_lat = F.interpolate(em, size=(z_ref.shape[-2], z_ref.shape[-1]), mode="area").clamp(0.0, 1.0)
+                    em_lat = _gauss_blur_2d(em_lat, 1.2).clamp(0.0, 1.0)
+                    if z_ref.ndim == 5:
+                        em_lat = em_lat.unsqueeze(2)
+                    z_hole_blur = _blur_latent_on_manifold(z_ref, factor=6)
+                    # Blend 75% toward on-manifold low-pass inside hole (keeps lighting/skin tone, drops old geometry!)
+                    rel_w = em_lat * 0.75
+                    z_ref = (z_ref.float() * (1.0 - rel_w) + z_hole_blur.float() * rel_w).to(z_ref.dtype)
+                refs.append({"kind": "image", "latent_h": z_ref.shape[-2], "latent_w": z_ref.shape[-1], "latent": z_ref})
+            elif idx == 1:
+                r2s = float(max(0.0, min(1.0, ref2_strength)))
+                if r2s <= 0.01:
+                    continue
+                z_ref = z if r2s >= 0.99 else (z * r2s + _blur_latent_on_manifold(z, factor=8) * (1.0 - r2s))
+                refs.append({"kind": "image", "latent_h": z_ref.shape[-2], "latent_w": z_ref.shape[-1], "latent": z_ref})
+            else:
+                refs.append({"kind": "image", "latent_h": z.shape[-2], "latent_w": z.shape[-1], "latent": z})
 
         tokens = clip.tokenize(prompt, images=vision_images, picture_label="Picture %d: ")
         positive = clip.encode_from_tokens_scheduled(tokens)
@@ -377,8 +473,8 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                 m = _gauss_blur_2d(m, float(mask_feather_px) * 0.45).clamp(0.0, 1.0)
             mask_lat = F.interpolate(m, size=(lat_h, lat_w), mode="area").clamp(0.0, 1.0)
 
-        # Patch model with Zero-Drift Latent Edit Lock + Differential Diffusion + FreSca
-        patched = model.clone()
+        # Patch model with DiT Text-Token Attention Boost + Zero-Drift Latent Edit Lock + Differential Diffusion + FreSca
+        patched = _patch_h3_dit_text_boost(model, float(prompt_adherence_boost), start_block=0, end_block=24).clone()
         eff_lock_mode = latent_lock_mode
         if eff_lock_mode == "mask_differential_lock" and mask_lat is None:
             eff_lock_mode = "auto_edit_lock"
@@ -472,7 +568,9 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         report = (
             f"H3 Image Edit Pro | canvas={out_w}x{out_h} | refs=[{', '.join(ref_sizes)}] | "
             f"schedule={schedule_preset} ({len(sigmas) - 1} steps) | lock={eff_lock_mode} "
-            f"(str={lock_strength:.2f}, drift_cancel={drift_cancel}) | FreSca={fresca_detail_boost:.2f}"
+            f"(str={lock_strength:.2f}, drift_cancel={drift_cancel}) | "
+            f"src_struct={source_structure_lock:.2f}, hole_release={release_ref_inside_mask}, "
+            f"prompt_boost={prompt_adherence_boost:.2f}, FreSca={fresca_detail_boost:.2f}"
         )
         return io.NodeOutput(patched, positive, latent_out, sampler, sigmas, report)
 
