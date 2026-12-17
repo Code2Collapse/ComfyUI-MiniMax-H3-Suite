@@ -248,6 +248,13 @@ class MiniMaxH3_PlateRestore(io.ComfyNode):
         # grow_px / feather_px are not scaled (Uncrop does not scale its feather either).
         boxes, scale_note = scale_paste_boxes(boxes, original_images.shape[2], original_images.shape[1])
         if scale_note:
+            ow, oh = int(original_images.shape[2]), int(original_images.shape[1])
+            for pw, ph in sorted({tuple(b["metadata"]["mmx_scaled_from_plate"]) for b in boxes
+                                  if isinstance(b.get("metadata"), dict) and "mmx_scaled_from_plate" in b["metadata"]}):
+                if abs((ow / oh) / (pw / ph) - 1.0) > 0.01:
+                    scale_note += (f"; WARNING: plate {pw}x{ph} and original_images {ow}x{oh} have different aspect "
+                                   "ratios, so the boxes are stretched unevenly - check that original_images is the "
+                                   "plate Subject Crop ran on")
             logging.info(f"MiniMaxH3 Plate Restore: {scale_note}")
         if edit_mask is not None:
             edit_mask = edit_mask.expand(n, -1, -1) if edit_mask.shape[0] == 1 else edit_mask[:n]
