@@ -336,12 +336,36 @@ def next_h3_frames(n: int, min_frames: int = 5) -> int:
     return target if rem == 0 else target + (17 - rem)
 
 
-def _pad_tail(t: torch.Tensor, target_len: int) -> torch.Tensor:
+TAIL_PAD_MODES = ("repeat", "reflect", "ping-pong")
+
+
+def _tail_indices(cur: int, pad_n: int, mode: str) -> list[int]:
+    """L9.588: source frame indices of the pad_n padding frames after a cur-frame clip.
+    repeat: the last frame (old behaviour). reflect: mirrored back once without repeating the edge frame
+    (cur-2, cur-3, ..., 0), then frame 0 held. ping-pong: keeps bouncing (cur-2 .. 0, 1 .. cur-1, cur-2 ..) so the
+    motion never freezes. A 1-frame clip can only repeat."""
+    if mode == "repeat" or cur < 2:
+        return [cur - 1] * pad_n
+    if mode == "reflect":
+        return [max(0, cur - 2 - k) for k in range(pad_n)]
+    period = 2 * (cur - 1)                      # ping-pong: positions cur-1 .. 0 .. cur-1, edges once per bounce
+    out = []
+    for k in range(pad_n):
+        p = (k + 1) % period                    # steps after the last frame
+        out.append(cur - 1 - p if p <= cur - 1 else p - (cur - 1))
+    return out
+
+
+def _pad_tail(t: torch.Tensor, target_len: int, mode: str = "repeat") -> torch.Tensor:
     cur = int(t.shape[0])
     if cur >= target_len:
         return t[:target_len]
     pad_n = target_len - cur
-    tail = t[-1:].repeat(pad_n, *([1] * (t.ndim - 1)))
+    if mode == "repeat" or cur < 2:
+        tail = t[-1:].repeat(pad_n, *([1] * (t.ndim - 1)))
+    else:
+        idx = torch.tensor(_tail_indices(cur, pad_n, mode), dtype=torch.long, device=t.device)
+        tail = t.index_select(0, idx)
     return torch.cat([t, tail], dim=0)
 
 
@@ -350,15 +374,20 @@ def bidirectional_split_tensors(
     anchor_frame: int,
     mask: torch.Tensor | None = None,
     min_frames: int = 5,
+    tail_pad: str = "repeat",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
     """Split [N, H, W, C] at anchor_frame into two frame-0-anchored branches:
       - backward: [anchor, anchor-1, ..., 0] + tail-pad to 17k+5 (anchor is frame 0)
       - forward:  [anchor, anchor+1, ..., N-1] + tail-pad to 17k+5 (anchor is frame 0)
     Both branches put the edited keyframe at frame 0 (H3's dedicated 1-frame VAE token).
     When anchor_frame is 0 or N-1, meta['passes'] lists only the needed branch so GPU work isn't doubled.
+    tail_pad (L9.588): how the padding frames are made (TAIL_PAD_MODES; 'repeat' = the old frozen last frame).
+    The padding frames are generated, then dropped by the join.
     """
     n = int(images.shape[0])
     af = int(anchor_frame)
+    if tail_pad not in TAIL_PAD_MODES:
+        raise RemakeError(f"tail_pad must be one of {', '.join(TAIL_PAD_MODES)}; got {tail_pad!r}.")
     if n < 1:
         raise RemakeError("empty image batch.")
     if not 0 <= af < n:
@@ -371,8 +400,8 @@ def bidirectional_split_tensors(
     back_padded = next_h3_frames(back_real, min_frames)
     fwd_padded = next_h3_frames(fwd_real, min_frames)
 
-    back_img = _pad_tail(back_raw, back_padded)
-    fwd_img = _pad_tail(fwd_raw, fwd_padded)
+    back_img = _pad_tail(back_raw, back_padded, tail_pad)
+    fwd_img = _pad_tail(fwd_raw, fwd_padded, tail_pad)
 
     if mask is None:
         h, w = int(images.shape[1]), int(images.shape[2])
@@ -384,8 +413,8 @@ def bidirectional_split_tensors(
             m = m.expand(n, -1, -1)
         if int(m.shape[0]) != n:
             raise RemakeError(f"mask has {int(m.shape[0])} frames, images has {n}.")
-        back_m = _pad_tail(torch.flip(m[:af + 1], dims=[0]), back_padded)
-        fwd_m = _pad_tail(m[af:], fwd_padded)
+        back_m = _pad_tail(torch.flip(m[:af + 1], dims=[0]), back_padded, tail_pad)
+        fwd_m = _pad_tail(m[af:], fwd_padded, tail_pad)
 
     if n == 1 or af == 0:
         passes = ["forward"]
@@ -404,6 +433,8 @@ def bidirectional_split_tensors(
         "fwd_real": fwd_real,
         "fwd_padded": fwd_padded,
     }
+    if tail_pad != "repeat":                             # default: the meta (and report JSON) exactly as before
+        meta["tail_pad"] = tail_pad
     return back_img, fwd_img, back_m, fwd_m, meta
 
 
@@ -611,6 +642,120 @@ def parse_bidirectional_meta(report_text: str | None) -> dict[str, Any] | None:
             except ValueError:
                 continue
     return None
+
+
+# ── L9.588: report warnings (text only) and the Join's optional detail match ────────────────────────────────────────
+
+def ref_edge_notes(ref_se: int, canvas_se: int, pic_short_edges: list[int]) -> list[str]:
+    """Warnings for ref_short_edge (no behaviour change). ref_se <= 0 (the default) = no notes. Otherwise: a
+    ref_short_edge below the canvas's short edge encodes <Picture N> below the video's resolution, and a picture
+    whose own short edge is below ref_short_edge is upscaled to it - either way the reference carries soft detail."""
+    r, c = int(ref_se), int(canvas_se)
+    if r <= 0:
+        return []
+    notes = []
+    if r < c:
+        notes.append(f"WARNING ref_short_edge {r} is smaller than the canvas short edge {c}: <Picture N> are encoded "
+                     f"below the video's resolution (softer reference detail); use 0 or >= {c}")
+    for i, s in enumerate(pic_short_edges):
+        if int(s) < r:
+            notes.append(f"WARNING picture {i + 1} is {int(s)} px on its short edge, upscaled to ref_short_edge {r}: "
+                         "an upscaled reference carries no extra detail")
+    return notes
+
+
+# Keyframe Until calibration. The reference node says keyframe_until 0.9 = "the last two of six forwards". With H3's
+# trained video shift 12 (core supported_models.MiniMaxH3) sigma = 12t / (1 + 11t) >= 0.9 iff t >= 0.4286, so six
+# simple steps (t = 1, .833, .667, .5 | .333, .167) hold the keyframes for exactly 4 forwards and release them for 2.
+# The value is therefore calibrated for 6 steps at shift 12; other schedules give another split.
+KFU_CALIBRATED_STEPS = 6
+KFU_CALIBRATED_SHIFT = 12.0
+KFU_CALIBRATED_HELD = 4 / 6
+
+
+def keyframe_until_schedule_notes(keyframe_until: float, sigmas) -> list[str]:
+    """Warnings for a sampling schedule (1-D sigmas, final 0 included) used with Keyframe Until. Empty when the
+    schedule has <= 6 steps and holds the keyframes for at most 4/6 of them (the calibration). More steps, or a larger
+    held share (what a shift above 12 does), get one note with the actual held / released split."""
+    s = [float(x) for x in (sigmas.flatten().tolist() if isinstance(sigmas, torch.Tensor) else sigmas)]
+    steps = len(s) - 1
+    if steps < 1:
+        return []
+    kf = float(keyframe_until)
+    step_s = s[:-1]
+    held_s = [x for x in step_s if x >= kf]
+    held = len(held_s)
+    released = steps - held
+    why = []
+    if steps > KFU_CALIBRATED_STEPS:
+        why.append(f"{steps} steps > {KFU_CALIBRATED_STEPS}")
+    if held > KFU_CALIBRATED_HELD * steps + 1e-9:
+        why.append(f"held share {held}/{steps} > 4/6 (a shift above {KFU_CALIBRATED_SHIFT:g} does this)")
+    if not why:
+        return []
+    low_held = f"{min(held_s):.3f}" if held_s else "none"
+    rel = [x for x in step_s if x < kf]
+    first_rel = f"{max(rel):.3f}" if rel else "none"
+    return [f"WARNING keyframe_until {kf:g}: keyframes held for {held} of {steps} forwards, released for {released} "
+            f"(lowest held sigma {low_held}, first released sigma {first_rel}); {'; '.join(why)}. 0.9 is calibrated "
+            f"for {KFU_CALIBRATED_STEPS} steps at shift {KFU_CALIBRATED_SHIFT:g} (4 held / 2 released): this schedule "
+            "is not calibrated - A/B before trusting it; a lower keyframe_until keeps the keyframes for more forwards."]
+
+
+def keyframe_until_shift_note(keyframe_until: float, shift) -> str | None:
+    """A note when the model's video shift is above the calibration's 12 (the keyframes are then held longer)."""
+    try:
+        sh = float(shift)
+    except (TypeError, ValueError):
+        return None
+    if sh > KFU_CALIBRATED_SHIFT + 1e-9:
+        t = float(keyframe_until) / (sh - (sh - 1.0) * float(keyframe_until)) if sh > 0 else 0.0
+        kf = float(keyframe_until)
+        return (f"WARNING keyframe_until {kf:g} with video shift {sh:g} (> {KFU_CALIBRATED_SHIFT:g}, "
+                f"the calibration): keyframes are held until t = {t:.3f} instead of 0.429, so fewer forwards run "
+                "without them; not calibrated - A/B before trusting it.")
+    return None
+
+
+def _box3(x: torch.Tensor) -> torch.Tensor:
+    """3x3 box low-pass of [1, C, H, W] with replicate padding."""
+    return torch.nn.functional.avg_pool2d(torch.nn.functional.pad(x, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
+
+
+def _hf_sd(x: torch.Tensor) -> float:
+    return float((x - _box3(x)).pow(2).mean().sqrt())
+
+
+def match_detail_to_anchor(frames: torch.Tensor, anchor_idx: int, amount: float,
+                           max_gain: float = 4.0) -> tuple[torch.Tensor, list[float]]:
+    """L9.588 (experimental): raise each frame's fine detail (3x3 high-pass, the energy measure of
+    mmx_utils/face_refine._match_detail) toward the anchor frame's, so frames far from the anchor do not drift waxy.
+    Whole frame, boost only (a frame sharper than the anchor is never smoothed), gain clamped to max_gain; float-safe:
+    each frame is clamped to its own original [min, max], never to [0, 1]. amount 0 = the input itself, unchanged.
+    Only the first 3 channels are touched. Returns (frames, per-frame gains)."""
+    a = float(amount)
+    n = int(frames.shape[0])
+    if a <= 0.0 or n == 0:
+        return frames, [1.0] * n
+    ai = min(max(0, int(anchor_idx)), n - 1)
+    out = frames.clone()
+    to = lambda i: frames[i:i + 1, ..., :3].float().movedim(-1, 1)   # noqa: E731
+    sd_a = _hf_sd(to(ai))
+    gains = []
+    for i in range(n):
+        if i == ai:
+            gains.append(1.0)
+            continue
+        x = to(i)
+        ratio = min(max(sd_a / max(_hf_sd(x), 1e-6), 1.0), float(max_gain))
+        g = 1.0 + (ratio - 1.0) * min(a, 1.0)
+        gains.append(g)
+        if g == 1.0:
+            continue
+        lo = _box3(x)
+        y = (lo + (x - lo) * g).clamp(float(x.min()), float(x.max()))
+        out[i, ..., :3] = y.movedim(1, -1)[0].to(frames.dtype)
+    return out, gains
 
 
 # ── default prompts (six sections, docs/PLAN_h3_replacement_quality.md s3) ────────────────────────────────────────
