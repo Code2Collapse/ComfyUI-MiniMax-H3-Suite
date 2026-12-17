@@ -28,7 +28,8 @@ KEYFRAME_MODES = ("standard", "bidirectional")          # == mmx_utils.remake.KE
 # Widget order of MiniMaxH3_RemakeConditioning (LiteGraph widgets_values is positional; a test keeps it equal to the
 # node's define_schema). Older saves end earlier (inputs appended later are missing = their defaults).
 REMAKE_WIDGETS = ("prompt", "pins", "frames", "short_edge", "keyframe_mode", "stage2_method", "lock_anchor_frame",
-                  "anchor_lock_strength", "backward_audio_mode", "ref_short_edge", "canvas_mode")
+                  "anchor_lock_strength", "backward_audio_mode", "ref_short_edge", "canvas_mode",
+                  "tail_pad")                           # L9.588
 REMAKE_DEFAULTS = {"keyframe_mode": "standard", "lock_anchor_frame": False, "pins": ""}
 
 RULES: List[Dict[str, str]] = [
