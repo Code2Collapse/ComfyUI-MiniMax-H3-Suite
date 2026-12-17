@@ -144,6 +144,7 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.image_studio", "MiniMaxH3_ImageFrameSelector"),
     (".mmx_nodes.image_studio", "MiniMaxH3_ImageSamplingPreset"),
     (".mmx_nodes.image_studio", "MiniMaxH3_DetailToneLock"),
+    (".mmx_nodes.h3_image_edit_pro", "MiniMaxH3_ImageEditPro"),
     (".mmx_nodes.native_audio", "MiniMaxH3_NativeAudioLock"),
     (".mmx_nodes.native_audio", "MiniMaxH3_ReferenceAudio"),
     (".mmx_nodes.native_audio", "MiniMaxH3_AudioTrimStart"),
@@ -672,6 +673,10 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                     MiniMaxH3_ImageSamplingPreset,
                     MiniMaxH3_DetailToneLock,
                 ])
+            elif mod_path.endswith("h3_image_edit_pro"):
+                from .mmx_nodes.h3_image_edit_pro import MiniMaxH3_ImageEditPro
+
+                nodes.append(MiniMaxH3_ImageEditPro)
             elif mod_path.endswith("prompt_writer"):
                 from .mmx_nodes.prompt_writer import MiniMaxH3_PromptWriter
 
