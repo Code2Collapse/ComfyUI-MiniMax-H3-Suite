@@ -21,6 +21,11 @@ import comfy.utils
 import node_helpers
 from comfy_api.latest import io
 
+try:  # L9.608 X67: float (HDR-safe) lanczos; the package import first, the test-path import second
+    from ..mmx_utils.resample import common_upscale_float
+except ImportError:  # pragma: no cover - mmx_nodes imported as a top-level package
+    from mmx_utils.resample import common_upscale_float
+
 CATEGORY = "MiniMax H3/Long Video"
 
 
@@ -34,7 +39,7 @@ def _resize_short_edge(img: torch.Tensor, short_edge: int) -> torch.Tensor:
     if nw == w and nh == h:
         return im.contiguous()
     s = im.movedim(-1, 1).float()
-    s = comfy.utils.common_upscale(s, nw, nh, "lanczos", "disabled")
+    s = common_upscale_float(s, nw, nh, "lanczos", "disabled")      # L9.608 X67: float lanczos, HDR kept
     return s.movedim(1, -1).to(im.dtype).contiguous()
 
 
@@ -126,6 +131,18 @@ class MiniMaxH3_KeystoneContextGuard(io.ComfyNode):
 
         if k_str > 1e-4:
             def _keystone_post_cfg(args):
+                # L9.608 X61: H3 AV latents reach post-CFG packed to [B, 1, N]; lock the video stream only.
+                shapes = getattr(args.get("model"), "latent_shapes", None)
+                den = args["denoised"]
+                if shapes is not None and len(shapes) > 1 and den.ndim == 3:
+                    parts = comfy.utils.unpack_latents(den, shapes)
+                    v = _keystone_lock({**args, "denoised": parts[0]})
+                    if v is parts[0]:
+                        return den
+                    return comfy.utils.pack_latents([v] + list(parts[1:]))[0]
+                return _keystone_lock(args)
+
+            def _keystone_lock(args):
                 denoised = args["denoised"]
                 sigma = args.get("sigma")
                 s_val = float(sigma.flatten()[0].item()) if torch.is_tensor(sigma) else float(sigma or 0.0)
@@ -158,7 +175,10 @@ class MiniMaxH3_KeystoneContextGuard(io.ComfyNode):
         # 3. Context Noise on carried tail latent frames (prevents stiff freeze-in across clip joins)
         if carried_tail_latent is not None and isinstance(carried_tail_latent, dict) and "samples" in carried_tail_latent:
             out_lat = dict(carried_tail_latent)
-            s_t = carried_tail_latent["samples"].clone()
+            s_in = carried_tail_latent["samples"]
+            # L9.608 X61: an H3 AV latent is a NestedTensor (video, audio); noise the video stream, keep the rest.
+            nested_rest = list(s_in.unbind())[1:] if getattr(s_in, "is_nested", False) else None
+            s_t = (s_in.unbind()[0] if nested_rest is not None else s_in).clone()
             cn = float(max(0.0, min(0.5, context_noise_strength)))
             if cn > 1e-4 and s_t.ndim == 5 and s_t.shape[2] >= 1:
                 nf = min(int(carried_tail_frames), int(s_t.shape[2]))
@@ -167,6 +187,10 @@ class MiniMaxH3_KeystoneContextGuard(io.ComfyNode):
                 # Taper noise across carried tail (stronger at boundary frame nf-1, lighter at frame 0)
                 taper = torch.linspace(0.4, 1.0, nf, dtype=torch.float32).view(1, 1, nf, 1, 1)
                 s_t[:, :, :nf] = (s_t[:, :, :nf].float() + noise.to(s_t.device) * taper.to(s_t.device) * cn).to(s_t.dtype)
+            if nested_rest is not None:
+                from comfy.nested_tensor import NestedTensor as _NestedTensor
+
+                s_t = _NestedTensor([s_t] + nested_rest)
             out_lat["samples"] = s_t
         else:
             out_lat = {"samples": ks_lat.clone()}

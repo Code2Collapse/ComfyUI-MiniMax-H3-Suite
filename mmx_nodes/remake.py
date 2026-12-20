@@ -161,7 +161,9 @@ def _free_vram_for_next_stage(min_free_gb: float = 16.0) -> None:
         if torch.cuda.is_available():
             free_b, _ = torch.cuda.mem_get_info()
             if free_b < float(min_free_gb) * (1024 ** 3):
-                _mm.unload_all_models()
+                # L9.608 X56: let core free only what is needed (LRU) instead of evicting every cached model,
+                # which reloaded the DiT from disk/RAM on every queue on 24-32 GB cards.
+                _mm.free_memory(float(min_free_gb) * (1024 ** 3), _mm.get_torch_device())
         _mm.soft_empty_cache()
     except Exception:
         pass
@@ -717,7 +719,8 @@ def _find_best_anchor_frame(window: torch.Tensor, anchor_c: torch.Tensor) -> tup
     return best_idx, float(diffs[best_idx]), [float(d) for d in diffs]
 
 
-def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str):
+def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str,
+                  pin: bool = False):
     a = anchor[:1, ..., :3]
     wh, ww = int(window.shape[1]), int(window.shape[2])
     ah, aw = int(a.shape[1]), int(a.shape[2])
@@ -736,6 +739,13 @@ def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_fra
         return cut, f"anchor {aw}x{ah} cut with the window's box of frame {anchor_frame} ({box}); {how}"
     if abs(aw / ah - ww / wh) <= 0.01 * (ww / wh):
         return a, f"anchor {aw}x{ah} matches window aspect ({ww}x{wh})"
+    if pin and ah > wh and aw > ww:
+        # L9.608 X55: a plate-sized anchor (larger than the window both ways, another aspect) pinned on a crop window
+        # without bboxes would pin the whole plate framing as the keyframe (zoom / pose snap). Reference-only
+        # (pin_anchor=False) and smaller any-aspect anchors are still accepted below.
+        raise ValueError(f"{who}: the anchor is {aw}x{ah} but the window is {ww}x{wh} with another aspect. When the "
+                         "window is a crop (H3 Subject Crop), connect its bboxes so the plate-sized anchor is cut the "
+                         "same way, or set pin_anchor=False to use the anchor as a reference picture only.")
     # Support ANY reference image aspect ratio without crashing or squeezing:
     # <Picture 1> keeps its natural aspect in _ref_blocks, while canvas keyframes cover-fit cleanly.
     return a, f"anchor {aw}x{ah} (different aspect from {ww}x{wh} window; kept native for <Picture 1>, cover-fit if pinned)"
@@ -942,8 +952,15 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         elif do_pin:
             notes.append(f"first window: the anchor is <Picture 1> and pinned at frame {int(af_pass)}")
             # Diagnostic: detect when anchor looks like a different shot/angle from source[af_pass]
+            # L9.608 X57: the anchor is a REPAINTED frame, so only the area outside the edit mask must match the
+            # source; without a mask a large difference is the normal case and no warning is given.
             try:
-                _diff = float((anchor_c[0].float().cpu() - source[int(af_pass)].float().cpu()).abs().mean().item())
+                _diff = 0.0
+                if mask_pass is not None:
+                    _keep = (1.0 - edit[int(af_pass)].float().cpu()).clamp(0.0, 1.0)[..., None]
+                    if float(_keep.sum()) > 0.0:
+                        _d = (anchor_c[0].float().cpu() - source[int(af_pass)].float().cpu()).abs() * _keep
+                        _diff = float(_d.sum() / (_keep.sum() * _d.shape[-1]))
                 if _diff > 0.22:
                     notes.append(f"WARNING: anchor differs strongly from source frame {int(af_pass)} (L1={_diff:.2f}); "
                                  "if anchor is from a different shot/angle, set pin_anchor=False & lock_anchor_frame=False "
@@ -1031,7 +1048,8 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 R.check_frames(nf)
             except R.RemakeError as exc:
                 raise _err(who, exc) from exc
-            anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who)
+            anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who,
+                                            pin=bool(pin_anchor) and R.is_placeholder_context(context_images))
             if match_note:
                 how = f"{how}; {match_note}"
             res = cls._build_pass(
@@ -1047,7 +1065,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                              "context-prefix continuations.")
         if not 0 <= af < nf:
             raise ValueError(f"{who}: anchor_frame {af} is outside this {nf}-frame clip [0, {nf}).")
-        anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who)
+        anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who, pin=bool(pin_anchor))
         if match_note:
             how = f"{how}; {match_note}"
         try:
@@ -1136,7 +1154,8 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                 _emit_stage(_node_id(cls), "join", "seam_join")
             out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
             if dm_val > 1e-4 and isinstance(meta, dict):
-                k = int(meta.get("keyframe_index", meta.get("anchor", -1)))
+                # L9.608 X53: bidirectional_split_tensors writes "anchor_frame" (the older keys never existed).
+                k = int(meta.get("anchor_frame", meta.get("keyframe_index", meta.get("anchor", -1))))
                 n_f = int(out_img.shape[0])
                 if 0 <= k < n_f and n_f > 2:
                     import torch.nn.functional as _F
@@ -1154,7 +1173,8 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                             fhi = fx - flo
                             fhi_std = fhi.std(dim=(2, 3), keepdim=True).clamp(min=1e-4)
                             gain = (1.0 + w * ((anchor_hi_std / fhi_std).clamp(0.65, 1.5) - 1.0))
-                            blended = (flo + fhi * gain).clamp(0.0, 1.0)
+                            # L9.608 X53: keep the frame's own range (HDR > 1 is not clipped to 1).
+                            blended = torch.minimum(torch.maximum(flo + fhi * gain, fx.amin()), fx.amax())
                             out_img[idx:idx + 1] = blended.permute(0, 2, 3, 1).to(dtype=out_img.dtype)
             out_aud = R.bidirectional_join_audio(aud_list, meta)
             orig = original_audio[0] if isinstance(original_audio, (list, tuple)) and original_audio else original_audio

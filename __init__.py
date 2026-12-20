@@ -690,6 +690,18 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                 from .mmx_nodes.h3_image_t2i_pro import MiniMaxH3_ImageT2IPro
 
                 nodes.append(MiniMaxH3_ImageT2IPro)
+            elif mod_path.endswith("h3_keystone_guard"):
+                from .mmx_nodes.h3_keystone_guard import MiniMaxH3_KeystoneContextGuard
+
+                nodes.append(MiniMaxH3_KeystoneContextGuard)
+            elif mod_path.endswith("h3_fullbody_face_refine") and cls_name == "MiniMaxH3_FullBodyFaceRefinePrep":
+                from .mmx_nodes.h3_fullbody_face_refine import MiniMaxH3_FullBodyFaceRefinePrep
+
+                nodes.append(MiniMaxH3_FullBodyFaceRefinePrep)
+            elif mod_path.endswith("h3_fullbody_face_refine") and cls_name == "MiniMaxH3_FullBodyFaceRefineStitch":
+                from .mmx_nodes.h3_fullbody_face_refine import MiniMaxH3_FullBodyFaceRefineStitch
+
+                nodes.append(MiniMaxH3_FullBodyFaceRefineStitch)
             elif mod_path.endswith("prompt_writer"):
                 from .mmx_nodes.prompt_writer import MiniMaxH3_PromptWriter
 
@@ -720,6 +732,18 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                 ])
         except Exception as exc:
             msg = f"ComfyUI-MiniMaxSuite: failed to import {cls_name}: {exc}"
+            _LOAD_ERRORS.append(msg)
+            _LOG.error(msg)
+    # L9.608 X52: a spec with no loader branch above used to fall through silently (no node, no log). Name it.
+    _loaded = {getattr(c, "__name__", "") for c in nodes}
+    for c in nodes:
+        try:
+            _loaded.add(c.define_schema().node_id)
+        except Exception:  # noqa: BLE001 - a schema error is reported by ComfyUI itself; this is only a name check
+            pass
+    for _mod, _cls in _NODE_SPECS:
+        if _cls not in _loaded and not any(_cls in e for e in _LOAD_ERRORS):
+            msg = f"ComfyUI-MiniMaxSuite: {_cls} ({_mod}) is listed in _NODE_SPECS but has no loader branch"
             _LOAD_ERRORS.append(msg)
             _LOG.error(msg)
     import importlib

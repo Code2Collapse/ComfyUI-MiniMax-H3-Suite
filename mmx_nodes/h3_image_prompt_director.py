@@ -94,8 +94,11 @@ _AVOID_TRANSLATIONS = {
     "seam": "completely invisible seamless anatomical and tonal transition with zero edge halo or mask seam",
     "shift": "exact pixel-locked spatial alignment matching <Picture 1>'s original geometry with zero shift",
     "orange": "strictly preserving <Picture 1>'s authentic white balance and skin color temperature with zero warm orange cast",
-    "beard": "keeping the actor's exact original facial hair density, color, and natural strand drape",
+    # L9.608 X68: this field FORBIDS things, so "beard" means no beard (keeping it is keep_facial_hair_drape).
+    "beard": "clean-shaven skin with no beard, stubble, or facial hair",
 }
+# L9.608 X68: whole words (plus plural / -ed / -ing), so "seamless" is not "seam" and "unshifted" is not "shift".
+_AVOID_PATTERNS = {key: re.compile(r"\b" + re.escape(key) + r"(?:s|es|ed|ing)?\b") for key in _AVOID_TRANSLATIONS}
 
 
 def _translate_avoid_to_positive(avoid_text: str) -> str:
@@ -108,7 +111,7 @@ def _translate_avoid_to_positive(avoid_text: str) -> str:
         low = it.lower()
         matched = None
         for key, positive_rule in _AVOID_TRANSLATIONS.items():
-            if key in low:
+            if _AVOID_PATTERNS[key].search(low):
                 matched = positive_rule
                 break
         if matched:

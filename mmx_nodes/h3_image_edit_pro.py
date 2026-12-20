@@ -1,7 +1,7 @@
 """MiniMax H3 Image Edit Pro — Dedicated Native Still-Image Editing & Latent Lock.
 
-Built specifically for the native MiniMax-H3-Image DiT (minimax_h3_image_pruned_bf16 /
-p-h3-image + minimax_h3_image_vae_fp16), NOT the video REF2VA model.
+Built specifically for the native MiniMax-H3-Image DiT (minimax_h3_image_pruned_bf16
++ minimax_h3_image_vae_fp16), NOT the video REF2VA model (nor p-h3-image, an AV model).
 
 Key research-backed features:
 1. Exact Official MiniMax-H3-Image Sigma Schedules:
@@ -34,6 +34,11 @@ import node_helpers
 import nodes
 from comfy_api.latest import io
 
+try:  # L9.608 X67: float (HDR-safe) lanczos; the package import first, the test-path import second
+    from ..mmx_utils.resample import common_upscale_float
+except ImportError:  # pragma: no cover - mmx_nodes imported as a top-level package
+    from mmx_utils.resample import common_upscale_float
+
 CATEGORY = "MiniMax H3/Image Edit Pro"
 
 CANVAS_MULTIPLE = 32
@@ -63,7 +68,7 @@ def _resize_bhwc(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
     if image.shape[2] == width and image.shape[1] == height:
         return image[..., :3].contiguous()
     s = image[..., :3].movedim(-1, 1).float()
-    s = comfy.utils.common_upscale(s, width, height, "lanczos", "disabled")
+    s = common_upscale_float(s, width, height, "lanczos", "disabled")
     return s.movedim(1, -1).to(image.dtype).contiguous()
 
 
@@ -214,6 +219,13 @@ def _patch_h3_dit_text_boost(model, text_boost: float, start_block: int = 0, end
     lo, hi = max(0, int(start_block)), min(n_blocks, int(end_block))
     scale = float(text_boost)
 
+    # L9.608 X65: the text rows live in the residual stream, so scaling them before every block compounded to
+    # scale**24. Scale them once, before the first block of the range, and chain any patch already on that block.
+    if hi <= lo:
+        return m
+    prev = (m.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
+            .get(("double_block", lo)))
+
     def _block_patch(args, extra):
         h = args["img"]
         layout = args.get("layout", None)
@@ -223,10 +235,9 @@ def _patch_h3_dit_text_boost(model, text_boost: float, start_block: int = 0, end
                 if kind == "text" and b > a:
                     h_mod[a:b] = h_mod[a:b] * scale
             args = {**args, "img": h_mod}
-        return extra["original_block"](args)
+        return prev(args, extra) if prev is not None else extra["original_block"](args)
 
-    for blk_idx in range(lo, hi):
-        m.set_model_patch_replace(_block_patch, "dit", "double_block", blk_idx)
+    m.set_model_patch_replace(_block_patch, "dit", "double_block", lo)
     return m
 
 
@@ -272,7 +283,8 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                 "masked FreSca high-frequency pore/groom detail boost."
             ),
             inputs=[
-                io.Model.Input("model", tooltip="MiniMax-H3-Image MODEL (minimax_h3_image_pruned_bf16 or p-h3-image)."),
+                io.Model.Input("model", tooltip="MiniMax-H3-Image MODEL (minimax_h3_image_pruned_bf16). p-h3-image is core's AV "
+                                       "minimax_h3 model: use core's 'p-h3-image Conditioning' node for it."),
                 io.Clip.Input("clip", tooltip="MiniMax H3 Image text encoder (Qwen3.5/Qwen3-VL minimax clip)."),
                 io.Vae.Input("vae", tooltip="MiniMax-H3-Image VAE (minimax_h3_image_vae_fp16)."),
                 io.Image.Input("source_image", tooltip="<Picture 1>: main plate or tight face/element crop to edit."),
@@ -488,7 +500,9 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                 denoised = args["denoised"]
                 sigma = args["sigma"]
                 sig_val = float(sigma[0].item()) if torch.is_tensor(sigma) else float(sigma)
-                if state["sigma_max"] is None or sig_val > state["sigma_max"]:
+                # L9.608 X62: >= so a re-queue with a cached node (first sigma == the stored max) starts a fresh run
+                # and re-detects auto_mask instead of reusing the previous run's edit region.
+                if state["sigma_max"] is None or sig_val >= state["sigma_max"]:
                     state["sigma_max"] = max(sig_val, 1e-4)
                     state["auto_mask"] = None
 
@@ -515,7 +529,8 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                     # Differential Diffusion progressive boundary release (arXiv:2306.00950)
                     progress = min(1.0, max(0.0, sig_val / max(state["sigma_max"], 1e-4)))
                     diff_release = torch.sigmoid((m_full - progress * 0.85) * 10.0) * (m_full > 0.01).float()
-                    active_mask = torch.maximum(m_full, diff_release * m_full.clamp(0.0, 1.0))
+                    # L9.608 X63: diff_release * m <= m made this a no-op; release the soft boundary itself.
+                    active_mask = torch.maximum(m_full, diff_release)
                     # Apply FreSca high-frequency detail boost inside active edit mask only
                     if abs(fresca_detail_boost - 1.0) > 1e-4 and sig_val < 0.78:
                         boosted = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost), freq_cutoff=14)

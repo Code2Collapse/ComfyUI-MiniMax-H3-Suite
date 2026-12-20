@@ -1,7 +1,7 @@
 """MiniMax H3 Image T2I Pro Studio — Native 16MP Text-to-Image with Grounding, Attention Boost & Grain Cleanup.
 
 Consolidates all top community & research breakthroughs for native MiniMax-H3-Image T2I
-(minimax_h3_image_pruned_bf16 / p-h3-image + minimax_h3_image_vae_fp16):
+(minimax_h3_image_pruned_bf16 + minimax_h3_image_vae_fp16; not p-h3-image, an AV model):
 1. Ostris / Tritant Virtual Vision Grounding (`virtual_vision_grounding`):
    - Solves MiniMax-H3-Image's washed-out / ignored-prompt pure-T2I weakness by providing a
      clean neutral visual grounding token to Qwen3-VL without locking VAE layout latents.
@@ -16,6 +16,7 @@ Consolidates all top community & research breakthroughs for native MiniMax-H3-Im
 """
 from __future__ import annotations
 
+import logging
 import math
 import torch
 import torch.nn.functional as F
@@ -95,9 +96,21 @@ def _patch_dit_text_boost(model, text_boost: float, start_block: int = 0, end_bl
             return extra["original_block"](args)
         return _block_patch
 
+    # L9.608 X65: the text rows live in the residual stream, so scaling them before every block compounded to
+    # scale**24 (1.06 -> ~4x). Scale them once, before the first block of the range, and chain any patch already
+    # on that block instead of overwriting it.
+    if hi <= lo:
+        return m
+    prev = (m.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
+            .get(("double_block", lo)))
     patch_fn = _make_block_patch()
-    for blk_idx in range(lo, hi):
-        m.set_model_patch_replace(patch_fn, "dit", "double_block", blk_idx)
+
+    def _chained(args, extra):
+        if prev is None:
+            return patch_fn(args, extra)
+        return patch_fn(args, {**extra, "original_block": lambda a: prev(a, extra)})
+
+    m.set_model_patch_replace(_chained, "dit", "double_block", lo)
     return m
 
 
@@ -128,7 +141,9 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
                 "schedules, 3-stage LCM grain-cleanup split sigmas, and FreSca micro-detail scaling."
             ),
             inputs=[
-                io.Model.Input("model", tooltip="MiniMax-H3-Image MODEL (minimax_h3_image_pruned_bf16 or p-h3-image)."),
+                io.Model.Input("model", tooltip="MiniMax-H3-Image MODEL (minimax_h3_image_pruned_bf16). p-h3-image is "
+                                                "core's AV minimax_h3 model: use core's 'p-h3-image Conditioning' "
+                                                "node for it."),
                 io.Clip.Input("clip", tooltip="MiniMax H3 text encoder (Qwen3-VL / Qwen3.5 minimax clip)."),
                 io.String.Input("prompt", default="", multiline=True, dynamic_prompts=True,
                                 tooltip="Scene prompt (can come directly from H3 Image Prompt Director)."),
@@ -240,15 +255,21 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
             patched.set_model_sampler_post_cfg_function(_post_cfg_t2i_fresca)
 
         # Native MiniMax-H3-Image latent shape: [B, 24, 1, H//16, W//16]
+        # L9.608 X64: core's H3 DiT raises "MiniMax H3 supports batch size 1" for B > 1; emit one image and say so.
+        batch_note = ""
+        if int(batch_size) > 1:
+            batch_note = (f" | batch_size {int(batch_size)} -> 1 (MiniMax H3 samples one image per run; "
+                          "use the queue's batch count for more)")
+            logging.getLogger(__name__).warning("H3 Image T2I Pro:%s", batch_note[2:])
         latent_t = torch.zeros(
-            [int(batch_size), 24, 1, h // 16, w // 16],
+            [1, 24, 1, h // 16, w // 16],
             device=comfy.model_management.intermediate_device(),
         )
         sampler = comfy.samplers.ksampler("euler")
         report = (
             f"H3 Image T2I Pro | canvas={w}x{h} ({(w*h)/1e6:.2f} MP) | schedule={schedule_preset} "
             f"| grounding={grounding_mode.split(' ')[0]} | prompt_boost={prompt_adherence_boost:.2f} "
-            f"| FreSca={fresca_detail_boost:.2f}"
+            f"| FreSca={fresca_detail_boost:.2f}{batch_note}"
         )
         return io.NodeOutput(patched, positive, {"samples": latent_t}, sampler, sigmas, s1, s2, s3, report)
 

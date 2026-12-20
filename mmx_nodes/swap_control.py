@@ -302,6 +302,12 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         n_found = int(found.sum())
         n_strict = int(found_strict.sum())
         eff_gate = FIX_GATE if (has_dense and n_found > 0 and n_strict < 0.5 * n_found) else confidence_gate
+        if eff_gate < confidence_gate:
+            # L9.608 X58: the fallback is for the frames that FAIL the user's gate. Frames that pass it keep that
+            # gate: their points under confidence_gate are zeroed, so the 0.05 floor cannot draw them.
+            kps = kps.copy()
+            c = kps[found_strict, :, 2]
+            kps[found_strict, :, 2] = np.where(c < confidence_gate, 0.0, c)
 
         masks = build_swap_mask(
             kps, swap_scope, (width, height),
@@ -347,8 +353,13 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         face_edges = [e for e in edges if FACE[0] <= e[0][0] < FACE[1]]
         face_drawn = _drawn(kps, face_edges, eff_gate) > 0
         missed = int((found & ~face_drawn).sum()) if face_edges else 0
-        outside = _lines_outside_mask(kps, face_edges, confidence_gate, masks)
-        if missed:
+        outside = _lines_outside_mask(kps, face_edges, eff_gate, masks)
+        if missed and eff_gate < confidence_gate:
+            lines.append(
+                f"WARNING: the face was found in {int(found.sum())} of {n} frame(s), but {missed} of them have no "
+                f"face lines even at the dense-landmark fallback gate {eff_gate:.2f} (applied to the frames under "
+                f"confidence_gate {confidence_gate:.2f}).")
+        elif missed:
             lines.append(
                 f"WARNING: the face was found in {int(found.sum())} of {n} frame(s), but {missed} of them have no "
                 f"face lines: their points are under confidence_gate {confidence_gate:.2f}. Set confidence_gate to "
@@ -384,7 +395,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 f"Jaw room: the mask reaches {jaw_drop_margin:.2f} of the eye-to-chin distance below the chin.")
         status = {"scope": swap_scope, "frames": n, "found": int(found.sum()), "drawn": int(face_drawn.sum()),
                   "missed": missed, "gate": round(float(confidence_gate), 3), "fix_gate": FIX_GATE,
-                  "outside": round(outside, 3)}
+                  "outside": round(outside, 3), "eff_gate": round(float(eff_gate), 3)}
 
         return io.NodeOutput(
             torch.from_numpy(np.ascontiguousarray(frames)),

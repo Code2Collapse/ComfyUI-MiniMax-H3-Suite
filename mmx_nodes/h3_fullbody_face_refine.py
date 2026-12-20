@@ -16,6 +16,7 @@ in the frame):
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 
@@ -27,6 +28,8 @@ import torch.nn.functional as F
 import folder_paths
 from comfy_api.latest import io
 
+_LOG = logging.getLogger(__name__)
+
 CATEGORY = "MiniMax H3/Face Refine"
 
 try:
@@ -37,7 +40,9 @@ except Exception:
     _HAS_RUST_BLEND = False
 
 
-def _detect_face_xywh(rgb_u8: np.ndarray) -> tuple[float, float, float, float] | None:
+def _detect_face_xywh(rgb_u8: np.ndarray, cache: dict | None = None) -> tuple[float, float, float, float] | None:
+    """cache (L9.608 X69): one dict per execute, so YuNet / the Haar cascade are built once per clip, not per frame."""
+    cache = {} if cache is None else cache
     h, w = rgb_u8.shape[:2]
     # 1. YuNet neural face detector if installed in models/facepoints
     mroot = getattr(folder_paths, "models_dir", "")
@@ -47,7 +52,11 @@ def _detect_face_xywh(rgb_u8: np.ndarray) -> tuple[float, float, float, float] |
             sc = min(1.0, 960.0 / float(max(h, w)))
             sw, sh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
             bgr = cv2.resize(rgb_u8[:, :, ::-1], (sw, sh), interpolation=cv2.INTER_AREA)
-            yn = cv2.FaceDetectorYN.create(yn_path, "", (sw, sh), 0.50, 0.3, 5000)
+            yn = cache.get("yunet")
+            if yn is None:
+                yn = cache["yunet"] = cv2.FaceDetectorYN.create(yn_path, "", (sw, sh), 0.50, 0.3, 5000)
+            else:
+                yn.setInputSize((sw, sh))
             _, faces = yn.detect(bgr)
             if faces is not None and len(faces) > 0:
                 best = sorted(faces.tolist(), key=lambda f: f[2] * f[3], reverse=True)[0]
@@ -59,8 +68,10 @@ def _detect_face_xywh(rgb_u8: np.ndarray) -> tuple[float, float, float, float] |
     sw, sh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
     gray = cv2.resize(cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY), (sw, sh), interpolation=cv2.INTER_AREA)
     geq = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
-    cpath = getattr(cv2.data, "haarcascades", "") + "haarcascade_frontalface_alt2.xml"
-    cc = cv2.CascadeClassifier(cpath)
+    cc = cache.get("haar")
+    if cc is None:
+        cpath = getattr(cv2.data, "haarcascades", "") + "haarcascade_frontalface_alt2.xml"
+        cc = cache["haar"] = cv2.CascadeClassifier(cpath)
     if not cc.empty():
         found = cc.detectMultiScale(geq, scaleFactor=1.08, minNeighbors=4, minSize=(28, 28))
         if len(found) > 0:
@@ -128,9 +139,10 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
 
         raw_boxes = np.zeros((b, 4), dtype=np.float32)  # cx, cy, side, found
         last_box = None
+        det_cache: dict = {}
         for i in range(b):
             u8 = np.clip(fullbody_video[i, ..., :3].detach().cpu().numpy() * 255.0, 0, 255).round().astype(np.uint8)
-            fb = _detect_face_xywh(u8)
+            fb = _detect_face_xywh(u8, det_cache)
             if fb is not None:
                 x, y, bw, bh = fb
                 cx, cy = x + bw * 0.5, y + bh * 0.48
@@ -143,6 +155,9 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
 
         # Backfill leading missed frames with first detected face
         found_idx = np.where(raw_boxes[:, 3] > 0.5)[0]
+        if len(found_idx) == 0 and b > 0:
+            _LOG.warning("H3 Full-Body FaceRefine Prep: no face found in any of %d frame(s); cropping a fixed "
+                         "upper-centre box instead (stitch_json no_face_fallback=true)", b)
         if len(found_idx) > 0 and found_idx[0] > 0:
             raw_boxes[:found_idx[0]] = raw_boxes[found_idx[0]]
 
@@ -164,7 +179,9 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
             x1, y1 = x0 + side_i, y0 + side_i
             rects.append([x0, y0, x1, y1])
             patch = fullbody_video[i:i + 1, y0:y1, x0:x1, :3].float().movedim(-1, 1)
-            rs = F.interpolate(patch, size=(cs, cs), mode="bicubic", align_corners=False).clamp(0.0, 1.0).movedim(1, -1)[0]
+            # L9.608 X69: SDR stays clamped to 0..1 as before; an HDR plate keeps its own range (no clip at 1).
+            lo_v, hi_v = min(0.0, float(patch.min())), max(1.0, float(patch.max()))
+            rs = F.interpolate(patch, size=(cs, cs), mode="bicubic", align_corners=False).clamp(lo_v, hi_v).movedim(1, -1)[0]
             crops_l.append(rs)
 
         masks_t = torch.from_numpy(oval).unsqueeze(0).expand(b, -1, -1).clone()
@@ -172,6 +189,7 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
             "version": 1,
             "orig_w": w, "orig_h": h, "crop_size": cs,
             "frames": b, "rects": rects,
+            "faces_found": int(len(found_idx)), "no_face_fallback": bool(len(found_idx) == 0),
         })
         return io.NodeOutput(torch.stack(crops_l, dim=0), masks_t, stitch)
 
@@ -224,13 +242,15 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
         rects = meta["rects"]
         b, h, w = int(fullbody_video.shape[0]), int(fullbody_video.shape[1]), int(fullbody_video.shape[2])
         out = fullbody_video[..., :3].detach().clone().float()
+        # L9.608 X69: refined faces are clipped to 0..1 on an SDR plate (as before), to the plate's peak on HDR.
+        rf_hi = max(1.0, float(out.max())) if out.numel() else 1.0
 
         for i in range(b):
             x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
             cw, ch = max(4, x1 - x0), max(4, y1 - y0)
             p_roi = np.ascontiguousarray(out[i, y0:y1, x0:x1].cpu().numpy(), dtype=np.float32)
 
-            rf = refined_face_video[min(i, refined_face_video.shape[0] - 1), ..., :3].detach().cpu().numpy().clip(0.0, 1.0).astype(np.float32)
+            rf = refined_face_video[min(i, refined_face_video.shape[0] - 1), ..., :3].detach().cpu().numpy().clip(0.0, rf_hi).astype(np.float32)
             rf_rs = np.ascontiguousarray(cv2.resize(rf, (cw, ch), interpolation=cv2.INTER_AREA if rf.shape[1] > cw else cv2.INTER_CUBIC), dtype=np.float32)
 
             mc = face_mask_crop[min(i, face_mask_crop.shape[0] - 1)] if face_mask_crop.ndim == 3 else face_mask_crop
