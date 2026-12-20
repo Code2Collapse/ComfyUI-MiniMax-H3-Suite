@@ -55,15 +55,19 @@ _CACHE_LOCK = threading.Lock()
 
 
 def put_cache(key: str, rgb) -> None:
-    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [1, H, W, C]."""
+    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [1, H, W, C].
+
+    The entry is always the cache's OWN copy of that one image: a view would keep the caller's whole storage alive
+    (a frame of an IMAGE batch pins the entire [N, H, W, C] batch) and would change when the caller edits it."""
     a = np.asarray(rgb.detach().cpu().numpy() if hasattr(rgb, "detach") else rgb, dtype=np.float32)
     if a.ndim == 4:
         a = a[0]
     if a.ndim == 2:
         a = a[..., None]
     a = np.repeat(a, 3, -1) if a.shape[-1] == 1 else a[..., :3]
+    a = np.array(a, dtype=np.float32, order="C", copy=True)     # owns its memory (a.base is None)
     with _CACHE_LOCK:
-        _CACHE[str(key)] = np.ascontiguousarray(a)
+        _CACHE[str(key)] = a
         _CACHE.move_to_end(str(key))
         while len(_CACHE) > CACHE_MAX:
             _CACHE.popitem(last=False)

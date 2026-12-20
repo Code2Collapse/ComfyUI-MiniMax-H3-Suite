@@ -301,8 +301,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                        "exact (no crossfade, no ghosting at the join) and they add no extra tokens. "
                                        "carry_frames: the 1.4.0 method. Windows overlap by overlap_frames, the next window "
                                        "regenerates the overlap guided by the previous window's last carry_prefix_frames "
-                                       "(extra tokens), and the two versions are crossfaded.",
-                               extra_dict={"c2c_section": "Windows"}),
+                                       "(extra tokens), and the two versions are crossfaded."),
                 io.Int.Input("carry_prefix_frames", default=22, min=5, max=1000, step=17,
                              tooltip="prefix: how many frames of the previous window start the next one, frozen (5, 22, 39...). "
                                      "Must be less than window_frames. "
@@ -310,8 +309,7 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                              extra_dict={"c2c_section": "Windows"}),
                 io.Int.Input("overlap_frames", default=22, min=5, max=1000, step=17,
                              tooltip="carry_mode = carry_frames only: frames shared by neighbouring windows (5, 22, 39...). "
-                                     "The next window regenerates them and they are crossfaded.",
-                             extra_dict={"c2c_section": "Windows"}),
+                                     "The next window regenerates them and they are crossfaded."),
                 io.Boolean.Input("spatial_tiles", default=False,
                                  tooltip="Split each window into overlapping tiles, for stage 1 or stage 2. Each tile follows its "
                                          "crop of the plate. Without a reference video, a full-denoise pass in tiles repeats the subject."),
@@ -335,20 +333,15 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                                extra_dict={"c2c_section": "Tiles"}),
                 io.Combo.Input("tile_mode", options=["tile_size", "tile_count"], default="tile_size",
                                tooltip="How tiles are set. tile_size: use tile_width / tile_height (pixels). tile_count: split the "
-                                       "frame into tiles_across x tiles_down tiles. Both use tile_overlap.",
-                               extra_dict={"c2c_section": "Tiles"}),
+                                       "frame into tiles_across x tiles_down tiles. Both use tile_overlap."),
                 io.Int.Input("tile_width", default=960, min=256, max=16384, step=32,
-                             tooltip="Tile width in pixels (tile_mode = tile_size).",
-                             extra_dict={"c2c_section": "Tiles"}),
+                             tooltip="Tile width in pixels (tile_mode = tile_size)."),
                 io.Int.Input("tile_height", default=544, min=256, max=16384, step=32,
-                             tooltip="Tile height in pixels (tile_mode = tile_size).",
-                             extra_dict={"c2c_section": "Tiles"}),
+                             tooltip="Tile height in pixels (tile_mode = tile_size)."),
                 io.Int.Input("tiles_across", default=2, min=1, max=16,
-                             tooltip="With tile_mode = tile_count: number of tiles horizontally.",
-                             extra_dict={"c2c_section": "Tiles"}),
+                             tooltip="With tile_mode = tile_count: number of tiles horizontally."),
                 io.Int.Input("tiles_down", default=2, min=1, max=16,
-                             tooltip="With tile_mode = tile_count: number of tiles vertically.",
-                             extra_dict={"c2c_section": "Tiles"}),
+                             tooltip="With tile_mode = tile_count: number of tiles vertically."),
                 io.Int.Input("tile_overlap", default=256, min=0, max=8192, step=32,
                              tooltip="Pixels shared by neighbouring tiles, used in both tile modes.",
                              extra_dict={"c2c_section": "Tiles"}),
