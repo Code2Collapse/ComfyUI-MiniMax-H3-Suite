@@ -717,47 +717,6 @@ def keyframe_until_shift_note(keyframe_until: float, shift) -> str | None:
     return None
 
 
-def _box3(x: torch.Tensor) -> torch.Tensor:
-    """3x3 box low-pass of [1, C, H, W] with replicate padding."""
-    return torch.nn.functional.avg_pool2d(torch.nn.functional.pad(x, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
-
-
-def _hf_sd(x: torch.Tensor) -> float:
-    return float((x - _box3(x)).pow(2).mean().sqrt())
-
-
-def match_detail_to_anchor(frames: torch.Tensor, anchor_idx: int, amount: float,
-                           max_gain: float = 4.0) -> tuple[torch.Tensor, list[float]]:
-    """L9.588 (experimental): raise each frame's fine detail (3x3 high-pass, the energy measure of
-    mmx_utils/face_refine._match_detail) toward the anchor frame's, so frames far from the anchor do not drift waxy.
-    Whole frame, boost only (a frame sharper than the anchor is never smoothed), gain clamped to max_gain; float-safe:
-    each frame is clamped to its own original [min, max], never to [0, 1]. amount 0 = the input itself, unchanged.
-    Only the first 3 channels are touched. Returns (frames, per-frame gains)."""
-    a = float(amount)
-    n = int(frames.shape[0])
-    if a <= 0.0 or n == 0:
-        return frames, [1.0] * n
-    ai = min(max(0, int(anchor_idx)), n - 1)
-    out = frames.clone()
-    to = lambda i: frames[i:i + 1, ..., :3].float().movedim(-1, 1)   # noqa: E731
-    sd_a = _hf_sd(to(ai))
-    gains = []
-    for i in range(n):
-        if i == ai:
-            gains.append(1.0)
-            continue
-        x = to(i)
-        ratio = min(max(sd_a / max(_hf_sd(x), 1e-6), 1.0), float(max_gain))
-        g = 1.0 + (ratio - 1.0) * min(a, 1.0)
-        gains.append(g)
-        if g == 1.0:
-            continue
-        lo = _box3(x)
-        y = (lo + (x - lo) * g).clamp(float(x.min()), float(x.max()))
-        out[i, ..., :3] = y.movedim(1, -1)[0].to(frames.dtype)
-    return out, gains
-
-
 # ── default prompts (six sections, docs/PLAN_h3_replacement_quality.md s3) ────────────────────────────────────────
 
 MODES = ("character", "face / head", "item / prop")

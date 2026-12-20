@@ -314,6 +314,14 @@ class MiniMaxH3_MaskToLatentSpace(io.ComfyNode):
                                        "it towards max behaviour. 0 marks a block if any pixel at all is "
                                        "masked, which is what max does.",
                                        extra_dict={"c2c_show_if": {"spatial_method": ["coverage"]}}),
+                io.Mask.Input("protect_mask", optional=True,
+                              tooltip="Subtracted ornaments / holdout mask (wire MaskOpsMEC.cut_mask here). "
+                                      "Tokens overlapping protect_mask above protect_threshold are locked to 0.0 "
+                                      "so 32px H3 pooling never smears over subtracted ornaments."),
+                io.Float.Input("protect_threshold", default=0.15, min=0.01, max=0.95, step=0.01, optional=True,
+                               tooltip="Fraction of a 32px token covered by protect_mask that locks the token to 0.0."),
+                io.Float.Input("protect_strength", default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="1.0 = hard-lock protected ornament tokens to 0.0; 0.5 = 50% damped."),
             ],
             outputs=[
                 io.Mask.Output(display_name="mask", tooltip="Latent-resolution mask for Set Latent Noise Mask."),
@@ -324,10 +332,10 @@ class MiniMaxH3_MaskToLatentSpace(io.ComfyNode):
     @classmethod
     def execute(cls, masks, compression, spatial_method, temporal_method, grow_spatial,
                 grow_temporal, grow_tokens=0, coverage_threshold=0.05,
-                vae=None) -> io.NodeOutput:
+                vae=None, protect_mask=None, protect_threshold=0.15, protect_strength=1.0) -> io.NodeOutput:
         spatial, groups, _, token = _resolve_geometry(compression, vae)
         out = None
-        device = model_management.get_torch_device()
+        device = model_management.get_torch_device() if model_management is not None else torch.device("cpu")
         if device.type != "cpu":
             try:
                 out = cls._reduce(masks.to(device), spatial, groups, token, spatial_method,
@@ -337,10 +345,30 @@ class MiniMaxH3_MaskToLatentSpace(io.ComfyNode):
                 logging.warning(
                     f"MiniMaxH3 Mask To Latent Space: mask reduction on {device} failed ({e}), "
                     "retrying on CPU")
-                model_management.soft_empty_cache()
+                if model_management is not None:
+                    model_management.soft_empty_cache()
         if out is None:
             out = cls._reduce(masks, spatial, groups, token, spatial_method, temporal_method,
                               grow_spatial, grow_temporal, coverage_threshold, grow_tokens)
+        saved_tokens = 0
+        if protect_mask is not None and float(protect_strength) > 0.0:
+            pm = protect_mask.detach().float()
+            if pm.ndim == 2:
+                pm = pm.unsqueeze(0)
+            if pm.shape[0] == 1 and masks.shape[0] > 1:
+                pm = pm.expand(masks.shape[0], -1, -1)
+            elif pm.shape[0] != masks.shape[0]:
+                pm = pm[:masks.shape[0]] if pm.shape[0] > masks.shape[0] else torch.cat(
+                    [pm, pm[-1:].expand(masks.shape[0] - pm.shape[0], -1, -1)], dim=0)
+            if tuple(pm.shape[1:]) != tuple(masks.shape[1:]):
+                pm = F.interpolate(pm[:, None], size=tuple(masks.shape[1:]), mode="bilinear", align_corners=False)[:, 0]
+            prot_lat = cls._reduce(pm.to(out.device), spatial, groups, token, "mean", "max", 0, 0, 0.0, 0)
+            p_thr = float(max(0.01, min(0.99, protect_threshold)))
+            p_str = float(max(0.0, min(1.0, protect_strength)))
+            hard = prot_lat >= p_thr
+            saved_tokens = int(((out > 0.05) & hard).sum().item())
+            damp = (1.0 - p_str * (prot_lat / p_thr).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+            out = torch.where(hard, out * (1.0 - p_str), out * damp).clamp(0.0, 1.0)
         t_in, h_in, w_in = masks.shape
         t_out, h_out, w_out = out.shape
         report = (f"pixel: {t_in} frames {w_in}x{h_in}\n"
@@ -354,6 +382,8 @@ class MiniMaxH3_MaskToLatentSpace(io.ComfyNode):
             covered = float((out > 0).float().mean()) * 100.0
             report += (f"\ncoverage_threshold: {coverage_threshold:.2f}"
                        f" -> {covered:.1f}% of latent cells masked")
+        if protect_mask is not None:
+            report += f"\nprotect_mask: locked {saved_tokens} token(s) (threshold={float(protect_threshold):.2f}, strength={float(protect_strength):.2f})"
         return io.NodeOutput(out.cpu(), report)
 
     @staticmethod

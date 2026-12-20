@@ -214,9 +214,9 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "normal speech, raise it for shouting.",
                             extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
                 io.Combo.Input(
-                    "render_style", options=list(RENDER_STYLES), default="swap_lines",
+                    "render_style", options=list(RENDER_STYLES), default="openpose_dots",
                     optional=True,
-                    tooltip="swap_lines (default): coloured face polylines. openpose_dots: discrete white dots (no jaw wire). "
+                    tooltip="openpose_dots (default): discrete white dots (no jaw wire). swap_lines: coloured face polylines. "
                             "dense_620_mesh: full 620-pt Delaunay facial mesh + jaw + eyelids + upper/lower teeth + pupils "
                             "(reads c2c_facepoints_620 from Face Landmarks). dense_620_plus_micro_texture: fuses 620-pt mesh "
                             "with face-masked speaking creases from source_video. speaking_micro_texture: pure face-masked "
@@ -293,10 +293,15 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         edges = scope_edges(swap_scope, drive_jaw=bool(drive_jaw),
                             drive_mouth=bool(drive_mouth))
 
-        # When Face Landmarks embedded 620 dense points with detector-calibrated confidence, use FIX_GATE floor for mask
-        # if the sparse 68-pt scores are in Face Landmarks' strict ~0.2 model-error scale.
+        # When Face Landmarks embedded 620 dense points with detector-calibrated confidence, use FIX_GATE floor
+        # whenever > 50% of face-found frames would be dropped by strict confidence_gate (prevents lip-sync
+        # dropout on clips where only 1-2 frames cross 0.50 while the rest sit in 0.15-0.45 model-error scale!).
         has_dense = any(d is not None for d in dense_620)
-        eff_gate = FIX_GATE if (has_dense and not has_face(kps, confidence_gate) and has_face(kps, FIX_GATE)) else confidence_gate
+        found = _face_frames(kps, FIX_GATE)
+        found_strict = _face_frames(kps, confidence_gate)
+        n_found = int(found.sum())
+        n_strict = int(found_strict.sum())
+        eff_gate = FIX_GATE if (has_dense and n_found > 0 and n_strict < 0.5 * n_found) else confidence_gate
 
         masks = build_swap_mask(
             kps, swap_scope, (width, height),
@@ -306,7 +311,6 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             jaw_drop=float(jaw_drop_margin),
             interrupt_cb=interrupt_cb,
         )
-        found = _face_frames(kps, FIX_GATE)
 
         src_np = None
         if source_video is not None:
@@ -320,7 +324,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             face_line_width=int(face_line_width) or None,
             drive_jaw=bool(drive_jaw),
             drive_mouth=bool(drive_mouth),
-            render_style=str(render_style or "swap_lines"),
+            render_style=str(render_style or "openpose_dots"),
             dense_620=dense_620 if has_dense else None,
             source_video=src_np,
             region_masks=masks,
@@ -330,18 +334,18 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         )
 
         possible = len(edges) * max(1, frames.shape[0])
-        drawn = int(_drawn(kps, edges, confidence_gate).sum())
+        drawn = int(_drawn(kps, edges, eff_gate).sum())
 
         lines = [
             describe(swap_scope, drive_jaw=bool(drive_jaw),
                      drive_mouth=bool(drive_mouth)),
             "",
-            describe_source(kps, (width, height), confidence_gate),
+            describe_source(kps, (width, height), eff_gate),
             f"Drew {drawn} of {possible} possible edges.",
         ]
         n = frames.shape[0]
         face_edges = [e for e in edges if FACE[0] <= e[0][0] < FACE[1]]
-        face_drawn = _drawn(kps, face_edges, confidence_gate) > 0
+        face_drawn = _drawn(kps, face_edges, eff_gate) > 0
         missed = int((found & ~face_drawn).sum()) if face_edges else 0
         outside = _lines_outside_mask(kps, face_edges, confidence_gate, masks)
         if missed:
