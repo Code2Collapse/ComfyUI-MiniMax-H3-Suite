@@ -1,5 +1,7 @@
 # ComfyUI-MiniMaxSuite — H3 geometric spine + sampling guards
 
+> **Recent changes (2026-12-21, L9.597 + L9.594).** Open Regen and V2V Windows group their always-visible settings into sections (layout only; inputs unchanged). The HDR viewer cache now keeps its own copy of the frame (a frame of a long IMAGE batch no longer keeps the whole batch in memory), and Log Decode, Gain Map Join and Tonemap Preview all publish their frame under the same `latest` / `node:<id>` keys.
+
 > **Recent changes (2026-12-21, L9.588).** **H3 Remake: tail padding and reference-size warnings.** `tail_pad` (appended last on Remake Conditioning and Remake Replace; default `repeat` = the old behaviour) chooses how a clip shorter than the window is filled. Conditioning now warns in its report when `ref_short_edge` is smaller than the canvas short edge (the reference would be upscaled), and Keyframe Until warns when its schedule never reaches the sampler steps. Warnings are text only; outputs at default settings are unchanged. Join keeps the existing `detail_match`.
 
 > **Recent changes (2026-11-29).** Example workflows corrected (TrackCrop widget order, HybridExtract edge margin). Shared Vue-rebind and video-probe code synced from the canonical copy. Full test suite green.
