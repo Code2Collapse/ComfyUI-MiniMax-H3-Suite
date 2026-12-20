@@ -144,6 +144,12 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.image_studio", "MiniMaxH3_ImageFrameSelector"),
     (".mmx_nodes.image_studio", "MiniMaxH3_ImageSamplingPreset"),
     (".mmx_nodes.image_studio", "MiniMaxH3_DetailToneLock"),
+    (".mmx_nodes.h3_image_edit_pro", "MiniMaxH3_ImageEditPro"),
+    (".mmx_nodes.h3_image_prompt_director", "MiniMaxH3_ImagePromptDirector"),
+    (".mmx_nodes.h3_image_t2i_pro", "MiniMaxH3_ImageT2IPro"),
+    (".mmx_nodes.h3_keystone_guard", "MiniMaxH3_KeystoneContextGuard"),
+    (".mmx_nodes.h3_fullbody_face_refine", "MiniMaxH3_FullBodyFaceRefinePrep"),
+    (".mmx_nodes.h3_fullbody_face_refine", "MiniMaxH3_FullBodyFaceRefineStitch"),
     (".mmx_nodes.native_audio", "MiniMaxH3_NativeAudioLock"),
     (".mmx_nodes.native_audio", "MiniMaxH3_ReferenceAudio"),
     (".mmx_nodes.native_audio", "MiniMaxH3_AudioTrimStart"),
@@ -265,6 +271,8 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.remake", "MiniMaxH3_RemakePrefix"),
     (".mmx_nodes.remake", "MiniMaxH3_RemakeReplace"),
     (".mmx_nodes.remake", "MiniMaxH3_BidirectionalJoin"),
+    # TaoMate-RefVSR Pro wrapper (resolution, aspect ratio, IMAGE/VIDEO I/O, 32-bit float finishing)
+    (".mmx_nodes.refvsr_pro", "MiniMaxH3_RefVSR"),
 )
 
 
@@ -670,6 +678,18 @@ def _load_nodes() -> list[type[io.ComfyNode]]:
                     MiniMaxH3_ImageSamplingPreset,
                     MiniMaxH3_DetailToneLock,
                 ])
+            elif mod_path.endswith("h3_image_edit_pro"):
+                from .mmx_nodes.h3_image_edit_pro import MiniMaxH3_ImageEditPro
+
+                nodes.append(MiniMaxH3_ImageEditPro)
+            elif mod_path.endswith("h3_image_prompt_director"):
+                from .mmx_nodes.h3_image_prompt_director import MiniMaxH3_ImagePromptDirector
+
+                nodes.append(MiniMaxH3_ImagePromptDirector)
+            elif mod_path.endswith("h3_image_t2i_pro"):
+                from .mmx_nodes.h3_image_t2i_pro import MiniMaxH3_ImageT2IPro
+
+                nodes.append(MiniMaxH3_ImageT2IPro)
             elif mod_path.endswith("prompt_writer"):
                 from .mmx_nodes.prompt_writer import MiniMaxH3_PromptWriter
 

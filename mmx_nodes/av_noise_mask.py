@@ -97,25 +97,63 @@ def _norm_mask(mask) -> torch.Tensor:
     return m
 
 
-def video_mask_for(mask, t: int, h: int, w: int) -> tuple[torch.Tensor, str]:
-    """Frame-space mask -> [1,1,T,h,w] on H3's grid (max over each latent step's frames and each 32 px token);
-    a mask already at latent size passes through."""
+def video_mask_for(mask, t: int, h: int, w: int, *, protect_mask=None,
+                   pooling_mode: str = "max", protect_threshold: float = 0.15) -> tuple[torch.Tensor, str]:
+    """Frame-space mask -> [1,1,T,h,w] on H3's grid (32 px tokens, 1/4-frame groups) with optional protect_mask
+    so subtracted ornaments are locked to 0.0 instead of smeared by max pooling."""
     from mmx_nodes.mask_to_latent import MiniMaxH3_MaskToLatentSpace, _pattern_geometry  # noqa: WPS433
 
     m = _norm_mask(mask)
     if tuple(m.shape) == (t, h, w):
-        return m.clamp(0, 1)[None, None], "video mask already at latent size"
-    frames = pixel_frames(t)
-    if m.shape[0] == 1:
-        m = m.expand(frames, -1, -1)
-    if m.shape[0] != frames:
-        raise ValueError(f"the video mask has {m.shape[0]} frames; this latent is {frames} frames ({t} latent steps).")
-    if (m.shape[1], m.shape[2]) != (h * H3_SPATIAL, w * H3_SPATIAL):
-        raise ValueError(f"the video mask is {m.shape[2]}x{m.shape[1]} px; this latent is {w * H3_SPATIAL}x"
-                         f"{h * H3_SPATIAL} px. Resize the mask to the canvas first.")
-    spatial, groups, _ = _pattern_geometry(H3_SPATIAL, list(FRAME_PER_TOKEN))
-    red = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "max", "max", 0, 0)
-    return red.clamp(0, 1)[None, None], f"video mask reduced on H3's grid ({frames} frames -> {t} steps, 32 px tokens)"
+        red = m.clamp(0, 1)
+        note = "video mask already at latent size"
+    else:
+        frames = pixel_frames(t)
+        if m.shape[0] == 1:
+            m = m.expand(frames, -1, -1)
+        if m.shape[0] != frames:
+            raise ValueError(f"the video mask has {m.shape[0]} frames; this latent is {frames} frames ({t} latent steps).")
+        if (m.shape[1], m.shape[2]) != (h * H3_SPATIAL, w * H3_SPATIAL):
+            raise ValueError(f"the video mask is {m.shape[2]}x{m.shape[1]} px; this latent is {w * H3_SPATIAL}x"
+                             f"{h * H3_SPATIAL} px. Resize the mask to the canvas first.")
+        spatial, groups, _ = _pattern_geometry(H3_SPATIAL, list(FRAME_PER_TOKEN))
+        eff_mode = "protect_priority" if (protect_mask is not None and pooling_mode == "max") else str(pooling_mode or "max")
+        if eff_mode == "conservative":
+            red = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "min", "min", 0, 0)
+        elif eff_mode == "soft_coverage":
+            red = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "mean", "mean", 0, 0)
+        elif eff_mode == "protect_priority":
+            red_max = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "max", "mean", 0, 0)
+            red_avg = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "mean", "mean", 0, 0)
+            red = torch.where(red_avg >= 0.85, red_max, red_avg)
+        else:
+            red = MiniMaxH3_MaskToLatentSpace._reduce(m, spatial, groups, H3_TOKEN, "max", "max", 0, 0)
+        note = f"video mask reduced on H3's grid ({frames} frames -> {t} steps, 32 px tokens, mode={eff_mode})"
+
+    if protect_mask is not None:
+        pm = _norm_mask(protect_mask)
+        if tuple(pm.shape) == (t, h, w):
+            prot_lat = pm.clamp(0, 1)
+        else:
+            frames = pixel_frames(t)
+            if pm.shape[0] == 1:
+                pm = pm.expand(frames, -1, -1)
+            elif pm.shape[0] != frames:
+                pm = pm[:frames] if pm.shape[0] > frames else torch.cat(
+                    [pm, pm[-1:].expand(frames - pm.shape[0], -1, -1)], dim=0)
+            if (pm.shape[1], pm.shape[2]) != (h * H3_SPATIAL, w * H3_SPATIAL):
+                pm = torch.nn.functional.interpolate(
+                    pm[:, None], size=(h * H3_SPATIAL, w * H3_SPATIAL), mode="bilinear", align_corners=False)[:, 0]
+            spatial, groups, _ = _pattern_geometry(H3_SPATIAL, list(FRAME_PER_TOKEN))
+            prot_lat = MiniMaxH3_MaskToLatentSpace._reduce(pm, spatial, groups, H3_TOKEN, "mean", "max", 0, 0)
+        p_thr = float(max(0.01, min(0.99, protect_threshold)))
+        hard = prot_lat >= p_thr
+        saved = int(((red > 0.05) & hard).sum().item())
+        damp = (1.0 - (prot_lat / p_thr).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+        red = torch.where(hard, torch.zeros_like(red), red * damp).clamp(0, 1)
+        note += f"; protect_mask locked {saved} ornament token(s) (thr={p_thr:.2f})"
+
+    return red.clamp(0, 1)[None, None], note
 
 
 def audio_mask_for(mask, ticks: int) -> tuple[torch.Tensor, str]:
@@ -137,7 +175,8 @@ def audio_mask_for(mask, ticks: int) -> tuple[torch.Tensor, str]:
         f"audio mask from {frames} frames -> {ticks} ticks (max per tick)"
 
 
-def set_av_noise_mask(latent, video_mask=None, audio_mask=None, video_lock=False, audio_lock=False) -> tuple[dict, str]:
+def set_av_noise_mask(latent, video_mask=None, audio_mask=None, video_lock=False, audio_lock=False,
+                      protect_mask=None, pooling_mode: str = "max", protect_threshold: float = 0.15) -> tuple[dict, str]:
     what = "H3 Set AV Noise Mask"
     if video_mask is None and audio_mask is None and not video_lock and not audio_lock:
         raise ValueError(f"{what}: connect video_mask and/or audio_mask, or lock a stream. To remove the mask use H3 "
@@ -150,7 +189,9 @@ def set_av_noise_mask(latent, video_mask=None, audio_mask=None, video_lock=False
         notes.append("video locked: every frame kept (only the sound is generated)" if not audio_lock
                      else "video locked")
     elif video_mask is not None:
-        out_v, note = video_mask_for(video_mask, int(v.shape[2]), int(v.shape[3]), int(v.shape[4]))
+        out_v, note = video_mask_for(video_mask, int(v.shape[2]), int(v.shape[3]), int(v.shape[4]),
+                                     protect_mask=protect_mask, pooling_mode=pooling_mode,
+                                     protect_threshold=protect_threshold)
         notes.append(note)
     elif ex_v is not None:
         out_v = ex_v
@@ -277,6 +318,14 @@ class MiniMaxH3_SetAVNoiseMask(io.ComfyNode):
                                  tooltip="Keep every video frame (mask 0), e.g. to re-sample only the sound."),
                 io.Boolean.Input("audio_lock", default=False, optional=True,
                                  tooltip="Keep the whole sound (mask 0), e.g. to regenerate only the picture."),
+                io.Mask.Input("protect_mask", optional=True,
+                              tooltip="Subtracted ornaments / holdout mask (wire MaskOpsMEC.cut_mask here). "
+                                      "Tokens overlapping protect_mask above protect_threshold are locked to 0.0."),
+                io.Combo.Input("pooling_mode", options=["max", "protect_priority", "soft_coverage", "conservative"],
+                               default="max", optional=True,
+                               tooltip="How pixel masks reduce to H3 32px tokens (auto-switches to protect_priority when protect_mask is connected)."),
+                io.Float.Input("protect_threshold", default=0.15, min=0.01, max=0.95, step=0.01, optional=True,
+                               tooltip="Fraction of a 32px token covered by protect_mask that locks the token to 0.0."),
             ],
             outputs=[io.Latent.Output(display_name="latent",
                                       tooltip="The same samples with a two-stream noise mask: video [1,1,T,h,w] and "
@@ -287,8 +336,11 @@ class MiniMaxH3_SetAVNoiseMask(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, latent, video_mask=None, audio_mask=None, video_lock=False, audio_lock=False) -> io.NodeOutput:
-        out, report = set_av_noise_mask(latent, video_mask, audio_mask, video_lock, audio_lock)
+    def execute(cls, latent, video_mask=None, audio_mask=None, video_lock=False, audio_lock=False,
+                protect_mask=None, pooling_mode="max", protect_threshold=0.15) -> io.NodeOutput:
+        out, report = set_av_noise_mask(latent, video_mask, audio_mask, video_lock, audio_lock,
+                                        protect_mask=protect_mask, pooling_mode=pooling_mode,
+                                        protect_threshold=protect_threshold)
         return io.NodeOutput(out, report, ui={"text": [report]})
 
 

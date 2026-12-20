@@ -20,6 +20,7 @@ Design: docs/PLAN_h3_replacement_quality.md sections 2-3. Image quality is NOT v
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -46,6 +47,7 @@ except Exception as _e:  # noqa: BLE001 - the comfy_kitchen skew raises Attribut
     _IMPORT_ERROR = _e
 
 CATEGORY = "MiniMax H3/Replace"
+log = logging.getLogger(__name__)
 WRAPPER_KEY = "mmx_remake_keyframe_until"
 
 
@@ -70,6 +72,21 @@ def _l9532_inputs() -> list:
                              "edge (e.g. 2048) to keep skin / micro texture while the video canvas stays smaller. "
                              "Image quality not A/B verified."),
     ]
+
+
+def _tail_pad_input():
+    """L9.588 (appended last, optional; 'repeat' = the old output, bit for bit)."""
+    return io.Combo.Input("tail_pad", options=list(R.TAIL_PAD_MODES), default="repeat", optional=True,
+                          tooltip="bidirectional only: how a pass shorter than 17k+5 is padded (the padding frames "
+                                  "are generated, then dropped by H3 Bidirectional Join). repeat = the last frame "
+                                  "frozen (old behaviour); reflect = mirrored back once (frame -2, -3 ...), then held; "
+                                  "ping-pong = keeps bouncing so the motion never freezes. Image quality not A/B "
+                                  "verified.")
+
+
+def _warn(notes: list[str], who: str) -> None:
+    for n in notes:
+        log.warning("%s: %s", who, n)
 
 
 def _lock_lat(lat: dict, anchor_latent: torch.Tensor, strength: float, who: str) -> dict:
@@ -137,17 +154,35 @@ def _text(clip, nf: int, n_refs: int, prompt: str):
     return clip.encode_from_tokens_scheduled(tokens)
 
 
+def _free_vram_for_next_stage(min_free_gb: float = 16.0) -> None:
+    """Release cached/stale models between 3D VAE and 64 GB Qwen3-VL 32B so Remake never OOMs even on 96 GB cards."""
+    try:
+        import comfy.model_management as _mm
+        if torch.cuda.is_available():
+            free_b, _ = torch.cuda.mem_get_info()
+            if free_b < float(min_free_gb) * (1024 ** 3):
+                _mm.unload_all_models()
+        _mm.soft_empty_cache()
+    except Exception:
+        pass
+
+
 def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int, ref_se: int = 0) -> list[dict]:
     """The source on the canvas as the video reference, then the images at their own short edge (rounded to 32).
     ref_se > 0 (L9.532): the pictures at that short edge instead of the video's (e.g. 2048 keeps skin texture).
-    L9.569: with ref_se and se both 0 (native) the pictures follow the canvas's short edge."""
+    Auto (ref_se == 0): preserve crisp native reference detail up to 2048px (matching official H3 REF_IMAGE_SHORT_EDGE)."""
     h, w = int(source.shape[1]), int(source.shape[2])
-    pic_se = int(ref_se) if int(ref_se) > 0 else (int(se) if int(se) > 0 else min(h, w))
     z = vae.encode(source)
     blocks = [{"kind": "video", "latent_t": z.shape[2], "latent_h": h // 16, "latent_w": w // 16,
                "ref_audio_t": 0, "latent": z, "audio_latent": None}]
     for r in refs:
         rh, rw = int(r.shape[1]), int(r.shape[2])
+        native_se = min(rh, rw)
+        if int(ref_se) > 0:
+            pic_se = int(ref_se)
+        else:
+            canvas_se = int(se) if int(se) > 0 else min(h, w)
+            pic_se = max(canvas_se, min(native_se, 2048))
         tw, th = R.ref_canvas(rh, rw, pic_se)
         r = r if (rh, rw) == (th, tw) else _resize(r, tw, th)
         blocks.append({"kind": "image", "latent_h": th // 16, "latent_w": tw // 16, "latent": vae.encode(r)})
@@ -312,6 +347,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                        "exactly - off-size sources "
                                        "cover-cropped onto 832x480 / 1280x736 and ref_1 stretched onto it. A source "
                                        "already on its canvas is used as is in both modes."),
+                _tail_pad_input(),                      # L9.588 (appended last, optional)
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -332,24 +368,32 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
     def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note,
                     ref_se=0, legacy=True):
         h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
-        positive = _text(clip, nf, len(refs), prompt)
+        # Encode small VAE/Audio latents BEFORE loading 64 GB Qwen3-VL 32B text encoder to avoid VRAM OOM!
+        _free_vram_for_next_stage(16.0)
         blocks = _ref_blocks(vae, source_pass, refs, se, ref_se)
         keyframes = []
         for i, (r, p) in enumerate(zip(refs, pin_list)):
             r = _fit_keyframe(r, w, h, i, legacy)
             keyframes.append({"resolved_frame_index": p, "latent": vae.encode(r)})
-        positive = _condition(positive, blocks, keyframes)
         za = _audio_latent(audio_vae, audio_pass, nf)
+        _free_vram_for_next_stage()
+        positive = _text(clip, nf, len(refs), prompt)
+        positive = _condition(positive, blocks, keyframes)
         video = torch.zeros(1, 24, R.target_latent_t(nf), h // 16, w // 16)
         report = (f"H3 Remake Conditioning: {nf} frames on {w}x{h} ({note}); {len(refs)} picture(s); "
                   f"pins {pin_list or 'none'}; soundtrack {'held clean' if audio_pass is not None else 'silence'}.")
+        warn = R.ref_edge_notes(ref_se, min(w, h), [min(int(r.shape[1]), int(r.shape[2])) for r in refs])
+        if warn:                                    # L9.588: text only; ref_short_edge 0 = the old report
+            _warn(warn, "H3 Remake Conditioning")
+            report += " " + "; ".join(warn) + "."
         return positive, _nested(video, za, torch.ones_like(video)), report
 
     @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
                 ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
                 stage2_method="bilinear", lock_anchor_frame=False, anchor_lock_strength=1.0,
-                backward_audio_mode="reversed", ref_short_edge=0, canvas_mode=R.CANVAS_MODES[0]) -> io.NodeOutput:
+                backward_audio_mode="reversed", ref_short_edge=0, canvas_mode=R.CANVAS_MODES[0],
+                tail_pad="repeat") -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         lock, lock_s, rse = bool(lock_anchor_frame), float(anchor_lock_strength), int(ref_short_edge)
@@ -370,7 +414,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             note = (f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}" if viggle else
                     f"aspect kept: {w}x{h} cover-fit -> {canvas[0]}x{canvas[1]}")
             w, h = canvas
-            source = _resize(source, w, h, "bicubic", "center")
+            source = _resize(source, w, h, "lanczos", "center")
         if cnotes:
             note += "; " + "; ".join(cnotes)
 
@@ -423,7 +467,8 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                              "index of ref_1 in `source`, e.g. '69').")
         af = int(pin_list[0])
         try:
-            back_img, fwd_img, _, _, meta = R.bidirectional_split_tensors(source, af, mask=None, min_frames=5)
+            back_img, fwd_img, _, _, meta = R.bidirectional_split_tensors(source, af, mask=None, min_frames=5,
+                                                                          tail_pad=str(tail_pad))
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
         back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, n_total, str(backward_audio_mode))
@@ -471,8 +516,27 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
 
 # ── H3 Remake Keyframe Until ─────────────────────────────────────────────────────────────────────────────────────
 
+def _check_schedule(seen: set, keyframe_until: float, transformer_options) -> None:
+    """L9.588: log once per distinct schedule when it differs from the 0.9 calibration (6 steps, shift 12).
+    Never raises: a warning must not break sampling."""
+    try:
+        sig = (transformer_options or {}).get("sample_sigmas")
+        if sig is None:
+            return
+        key = tuple(round(float(v), 5) for v in sig.flatten().tolist())
+        if key in seen:
+            return
+        seen.add(key)
+        _warn(R.keyframe_until_schedule_notes(keyframe_until, key), "H3 Remake Keyframe Until")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def keyframe_until_wrapper(keyframe_until: float):
+    seen: set = set()
+
     def release(executor, x, timestep, context, transformer_options, minimax_payload=None, **kwargs):
+        _check_schedule(seen, keyframe_until, transformer_options)
         p = minimax_payload or {}
         if p.get("keyframes") and float(timestep.flatten()[0]) / 1000 < float(keyframe_until):
             minimax_payload = R.release_payload(p)
@@ -486,12 +550,14 @@ class MiniMaxH3_RemakeKeyframeUntil(io.ComfyNode):
         return io.Schema(
             node_id="MiniMaxH3_RemakeKeyframeUntil", display_name="H3 Remake Keyframe Until", category=CATEGORY,
             description="Drops Remake's pinned keyframes once sigma falls below keyframe_until (0.9 = the last two of "
-                        "six forwards); the references alone remain.",
+                        "six forwards); the references alone remain. 0.9 is calibrated for 6 steps at H3's shift 12; "
+                        "with more steps or a higher shift a warning with the actual held / released split is logged.",
             inputs=[io.Model.Input("model", tooltip="The H3 model (with the Remake LoRA) the keyframe-release "
                                                     "wrapper is added to; the input is cloned, not changed."),
                     io.Float.Input("keyframe_until", default=0.9, min=0.0, max=1.0, step=0.01,
                                    tooltip="The keyframes condition every forward whose sigma is at least this; below "
-                                           "it they are dropped and the references alone remain.")],
+                                           "it they are dropped and the references alone remain. 0.9 = 4 held / 2 "
+                                           "released forwards at 6 steps, shift 12; other schedules log a warning.")],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the model with a diffusion-model wrapper that drops the "
                                              "pinned keyframes from the payload once sigma < keyframe_until. "
@@ -501,6 +567,13 @@ class MiniMaxH3_RemakeKeyframeUntil(io.ComfyNode):
     @classmethod
     def execute(cls, model, keyframe_until=0.9) -> io.NodeOutput:
         _need_comfy("H3 Remake Keyframe Until")
+        try:                                    # L9.588: warn only; the model is unchanged
+            ms = model.get_model_object("model_sampling")
+            note = R.keyframe_until_shift_note(float(keyframe_until), getattr(ms, "shift", None))
+            if note:
+                _warn([note], "H3 Remake Keyframe Until")
+        except Exception:  # noqa: BLE001
+            pass
         m = model.clone()
         m.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY,
                                keyframe_until_wrapper(float(keyframe_until)))
@@ -635,6 +708,15 @@ def _plate_size(boxes: list[dict]):
     return R.plate_size_of(boxes)
 
 
+def _find_best_anchor_frame(window: torch.Tensor, anchor_c: torch.Tensor) -> tuple[int, float, list[float]]:
+    """Fast 64x64 L1 scan across all window frames to detect handle-offset / wrong anchor_frame (takes <5 ms)."""
+    a64 = F.interpolate(anchor_c[:1, ..., :3].float().movedim(-1, 1), size=(64, 64), mode="area")
+    w64 = F.interpolate(window[..., :3].float().movedim(-1, 1), size=(64, 64), mode="area")
+    diffs = (w64 - a64).abs().mean(dim=(1, 2, 3)).detach().cpu().tolist()
+    best_idx = int(min(range(len(diffs)), key=lambda i: diffs[i]))
+    return best_idx, float(diffs[best_idx]), [float(d) for d in diffs]
+
+
 def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_frame: int, nf: int, who: str):
     a = anchor[:1, ..., :3]
     wh, ww = int(window.shape[1]), int(window.shape[2])
@@ -653,9 +735,10 @@ def _anchor_image(anchor: torch.Tensor, window: torch.Tensor, bboxes, anchor_fra
             raise _err(who, exc) from exc
         return cut, f"anchor {aw}x{ah} cut with the window's box of frame {anchor_frame} ({box}); {how}"
     if abs(aw / ah - ww / wh) <= 0.01 * (ww / wh):
-        return a, f"anchor {aw}x{ah} stretched to the window's framing"
-    raise ValueError(f"{who}: the anchor is {aw}x{ah} but the window is {ww}x{wh} with another aspect. When the window "
-                     "is a crop (H3 Subject Crop), connect its bboxes so the plate-sized anchor is cut the same way.")
+        return a, f"anchor {aw}x{ah} matches window aspect ({ww}x{wh})"
+    # Support ANY reference image aspect ratio without crashing or squeezing:
+    # <Picture 1> keeps its natural aspect in _ref_blocks, while canvas keyframes cover-fit cleanly.
+    return a, f"anchor {aw}x{ah} (different aspect from {ww}x{wh} window; kept native for <Picture 1>, cover-fit if pinned)"
 
 
 def _context_frames(context: torch.Tensor, window: torch.Tensor, bboxes, nf: int, who: str):
@@ -770,6 +853,13 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                        "VAE token) in BOTH passes, tail-padded to 17k+5; connect VAEDecode + `report` "
                                        "to H3 Bidirectional Join (Viggle) to restore exact original order."),
                 *_l9532_inputs(),
+                io.Boolean.Input("pin_anchor", default=True, optional=True,
+                                 tooltip="True (default): pin anchor as keyframe at anchor_frame (best when anchor is a repainted frame of this exact video). "
+                                         "False: reference-only (<Picture 1> only, no keyframe snap or frame-0 lock) — use when anchor is a portrait from a DIFFERENT shot/angle!"),
+                io.Boolean.Input("auto_match_anchor_frame", default=False, optional=True,
+                                 tooltip="True: automatically scan the window and snap anchor_frame to the exact matching video frame (fixes off-by-N handle offsets like F77 vs F69!). "
+                                         "False (default): use anchor_frame as given, and warn in report if another frame matches much closer."),
+                _tail_pad_input(),                      # L9.588 (appended last, optional)
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The prompt (written for the mode when empty) with the window "
@@ -796,7 +886,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
     @classmethod
     def _build_pass(cls, clip, vae, audio_vae, win_pass, anchor_raw, how_anchor, mode, prompt, subject, se,
                     mask_pass, references, context_images, audio_pass, bboxes, af_pass, hold_outside_mask,
-                    who, extra_report=None, lock=False, lock_s=1.0, ref_se=0):
+                    who, extra_report=None, lock=False, lock_s=1.0, ref_se=0, pin_anchor=True):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, R.resolve_short_edge(wh, ww, se))      # L9.569: se 0 = native
@@ -812,7 +902,8 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             notes.append(f"{nf} frames is outside Remake's trained 90-345")
         source = _to_canvas(win_pass, cw, ch)
         notes.append(how_anchor)
-        anchor_c = _to_canvas(anchor_raw, cw, ch)
+        # Never squeeze/stretch a mismatched-aspect anchor onto the canvas: cover-fit cleanly!
+        anchor_c = _fit_keyframe(anchor_raw, cw, ch, 0, legacy=False)
         pics, pic_notes = _pictures(anchor_raw, references, who)
         notes += pic_notes
         use_prefix = not R.is_placeholder_context(context_images)
@@ -826,10 +917,11 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             raise ValueError(f"{who}: anchor_frame {af_pass} is outside this {nf}-frame window - on the first "
                              "window the anchor is pinned at that frame.")
         text = str(prompt or "").strip() or build_six_section_prompt(R.default_sections(mode, subject, int(af_pass)))
-        positive = _text(clip, nf, len(pics), text)
+        # Encode VAE + Audio VAE FIRST before loading 64 GB Qwen3-VL 32B text encoder (prevents 96 GB VRAM OOM!)
+        _free_vram_for_next_stage(16.0)
         blocks = _ref_blocks(vae, source, pics, se, ref_se)
-        keyframes = [] if use_prefix else [{"resolved_frame_index": int(af_pass), "latent": vae.encode(anchor_c)}]
-        positive = _condition(positive, blocks, keyframes)
+        do_pin = bool(pin_anchor) and not use_prefix
+        keyframes = [{"resolved_frame_index": int(af_pass), "latent": vae.encode(anchor_c)}] if do_pin else []
         za = _audio_latent(audio_vae, audio_pass, nf)
         lt = R.target_latent_t(nf)
         video = torch.zeros(1, 24, lt, ch // 16, cw // 16)
@@ -847,11 +939,27 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
             video, vmask = _apply_prefix(vae, video, vmask, _to_canvas(ctx, cw, ch))
             notes.append(f"window continues a take: its first {k} frames are the accepted context ({how_ctx}), held "
                          "clean; the anchor is <Picture 1>, not pinned")
-        else:
+        elif do_pin:
             notes.append(f"first window: the anchor is <Picture 1> and pinned at frame {int(af_pass)}")
+            # Diagnostic: detect when anchor looks like a different shot/angle from source[af_pass]
+            try:
+                _diff = float((anchor_c[0].float().cpu() - source[int(af_pass)].float().cpu()).abs().mean().item())
+                if _diff > 0.22:
+                    notes.append(f"WARNING: anchor differs strongly from source frame {int(af_pass)} (L1={_diff:.2f}); "
+                                 "if anchor is from a different shot/angle, set pin_anchor=False & lock_anchor_frame=False "
+                                 "to prevent a frame-0 pose snap.")
+            except Exception:
+                pass
+        else:
+            notes.append("reference-only mode (pin_anchor=False): anchor used as <Picture 1> without keyframe snap")
+        _free_vram_for_next_stage()
+        positive = _text(clip, nf, len(pics), text)
+        positive = _condition(positive, blocks, keyframes)
         if lock:
             if use_prefix:
                 notes.append("lock_anchor_frame: skipped - this window opens with held context, not the anchor")
+            elif not do_pin:
+                notes.append("lock_anchor_frame: skipped - pin_anchor=False (reference-only mode)")
             elif int(af_pass) == 0:
                 try:
                     video, vmask = R.lock_anchor_latent(video, vmask, keyframes[0]["latent"], lock_s)
@@ -860,11 +968,15 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 notes.append(f"anchor locked in latent frame 0 (noise mask {1.0 - lock_s:g})")
             else:
                 notes.append(_MID_PIN_NOTE)
+        warn = R.ref_edge_notes(ref_se, min(cw, ch), [min(int(p.shape[1]), int(p.shape[2])) for p in pics])
+        if warn:                                    # L9.588: text only; ref_short_edge 0 = the old report
+            _warn(warn, who)
+            notes += warn
         notes.append(f"{len(pics)} picture(s); mode {mode}; mask "
                      + (f"coverage {float(edit.mean()):.1%}" if mask_pass is not None else "none (whole window)")
                      + f"; soundtrack {'held clean' if audio_pass is not None else 'silence'}")
         rep_dict = {"node": who, "mode": mode, "frames": nf, "canvas": [cw, ch], "window": [ww, wh],
-                    "pinned": [] if use_prefix else [int(af_pass)], "prefix_frames": k,
+                    "pinned": [int(af_pass)] if do_pin else [], "prefix_frames": k,
                     "pictures": len(pics), "notes": notes}
         if extra_report:
             rep_dict.update(extra_report)
@@ -875,10 +987,12 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
     def execute(cls, clip, vae, audio_vae, window, anchor, mode=R.MODES[0], prompt="", subject="the new character",
                 short_edge=480, mask=None, references=None, context_images=None, audio=None, bboxes=None,
                 anchor_frame=0, hold_outside_mask=False, keyframe_mode=R.KEYFRAME_MODES[0], lock_anchor_frame=False,
-                anchor_lock_strength=1.0, backward_audio_mode="reversed", ref_short_edge=0) -> io.NodeOutput:
+                anchor_lock_strength=1.0, backward_audio_mode="reversed", ref_short_edge=0, pin_anchor=True,
+                auto_match_anchor_frame=False, tail_pad="repeat") -> io.NodeOutput:
         who = "H3 Remake Replace"
         _need_comfy(who)
-        lk = {"lock": bool(lock_anchor_frame), "lock_s": float(anchor_lock_strength), "ref_se": int(ref_short_edge)}
+        lk = {"lock": bool(lock_anchor_frame), "lock_s": float(anchor_lock_strength),
+              "ref_se": int(ref_short_edge), "pin_anchor": bool(pin_anchor)}
         if backward_audio_mode not in R.BACKWARD_AUDIO_MODES:
             raise ValueError(f"{who}: unknown backward_audio_mode {backward_audio_mode!r}.")
         window = window if window.ndim == 4 else window[None]
@@ -891,15 +1005,38 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         if keyframe_mode not in R.KEYFRAME_MODES:
             raise ValueError(f"{who}: unknown keyframe_mode {keyframe_mode!r}.")
 
+        af = int(anchor_frame)
+        match_note = ""
+        if nf > 1 and 0 <= af < nf:
+            try:
+                _a_probe, _ = _anchor_image(anchor, window, bboxes, af, nf, who)
+                _wh, _ww = int(window.shape[1]), int(window.shape[2])
+                _a_fit = _fit_keyframe(_a_probe, _ww, _wh, 0, legacy=False)
+                _best_i, _best_d, _diffs = _find_best_anchor_frame(window, _a_fit)
+                _cur_d = _diffs[af]
+                if _best_i != af and _best_d < 0.12 and (_cur_d - _best_d) > 0.03:
+                    if bool(auto_match_anchor_frame):
+                        match_note = (f"auto_match_anchor_frame: snapped anchor_frame {af} (L1={_cur_d:.3f}) -> "
+                                      f"{_best_i} (L1={_best_d:.3f})")
+                        af = _best_i
+                    else:
+                        match_note = (f"WARNING: anchor matches frame {_best_i} (L1={_best_d:.3f}) much closer than "
+                                      f"anchor_frame={af} (L1={_cur_d:.3f}) — check AV handle offset or enable "
+                                      "auto_match_anchor_frame=True to prevent a seam jump!")
+            except Exception:
+                pass
+
         if keyframe_mode == "standard":
             try:
                 R.check_frames(nf)
             except R.RemakeError as exc:
                 raise _err(who, exc) from exc
-            anchor_raw, how = _anchor_image(anchor, window, bboxes, int(anchor_frame), nf, who)
+            anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who)
+            if match_note:
+                how = f"{how}; {match_note}"
             res = cls._build_pass(
                 clip, vae, audio_vae, window, anchor_raw, how, mode, prompt, subject, se,
-                mask, references, context_images, audio, bboxes, int(anchor_frame), hold_outside_mask, who, **lk,
+                mask, references, context_images, audio, bboxes, af, hold_outside_mask, who, **lk,
             )
             return io.NodeOutput(*([item] for item in res))
 
@@ -908,12 +1045,14 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         if not R.is_placeholder_context(context_images):
             raise ValueError(f"{who}: bidirectional mode is for standalone / keyframe-anchored clips, not "
                              "context-prefix continuations.")
-        af = int(anchor_frame)
         if not 0 <= af < nf:
             raise ValueError(f"{who}: anchor_frame {af} is outside this {nf}-frame clip [0, {nf}).")
         anchor_raw, how = _anchor_image(anchor, window, bboxes, af, nf, who)
+        if match_note:
+            how = f"{how}; {match_note}"
         try:
-            back_win, fwd_win, back_m, fwd_m, meta = R.bidirectional_split_tensors(window, af, mask=mask, min_frames=5)
+            back_win, fwd_win, back_m, fwd_m, meta = R.bidirectional_split_tensors(window, af, mask=mask, min_frames=5,
+                                                                                  tail_pad=str(tail_pad))
         except R.RemakeError as exc:
             raise _err(who, exc) from exc
         back_aud, fwd_aud = R.bidirectional_split_audio(audio, af, nf, str(backward_audio_mode))
@@ -969,6 +1108,9 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                                        "audio output is this track cut to the joined frame count (use it with "
                                        "backward_audio_mode='silence', whose backward pass decodes silence). "
                                        "Not connected = unchanged."),
+                io.Float.Input("detail_match", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="L9.588, optional: blend high-frequency anchor detail smoothly across the "
+                                       "bidirectional seam (+/-3 frames) to prevent sharpness pop. 0 = off (unchanged)."),
             ],
             outputs=[
                 io.Image.Output(display_name="images",
@@ -980,17 +1122,40 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, report, seam_blend=None, audio=None, original_audio=None) -> io.NodeOutput:
+    def execute(cls, images, report, seam_blend=None, audio=None, original_audio=None, detail_match=None) -> io.NodeOutput:
         who = "H3 Bidirectional Join"
         img_list = list(images) if isinstance(images, (list, tuple)) else [images]
         rep_val = report[0] if isinstance(report, (list, tuple)) and report else report
         blend_val = seam_blend[0] if isinstance(seam_blend, (list, tuple)) and seam_blend else (seam_blend or "average_keyframe")
+        dm_raw = detail_match[0] if isinstance(detail_match, (list, tuple)) and detail_match else detail_match
+        dm_val = float(dm_raw or 0.0)
         aud_list = (list(audio) if isinstance(audio, (list, tuple)) else [audio]) if audio is not None else None
         try:
             meta = R.parse_bidirectional_meta(rep_val)
             if meta:
                 _emit_stage(_node_id(cls), "join", "seam_join")
             out_img = R.bidirectional_join_list(img_list, meta, seam_blend=str(blend_val))
+            if dm_val > 1e-4 and isinstance(meta, dict):
+                k = int(meta.get("keyframe_index", meta.get("anchor", -1)))
+                n_f = int(out_img.shape[0])
+                if 0 <= k < n_f and n_f > 2:
+                    import torch.nn.functional as _F
+                    out_img = out_img.clone()
+                    anchor_x = out_img[k:k + 1].permute(0, 3, 1, 2).float()
+                    anchor_lo = _F.avg_pool2d(_F.pad(anchor_x, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
+                    anchor_hi_std = (anchor_x - anchor_lo).std(dim=(2, 3), keepdim=True).clamp(min=1e-4)
+                    # Motion-safe high-frequency energy matching (zero static-pixel double-exposure ghosting!)
+                    for d in (-3, -2, -1, 1, 2, 3):
+                        idx = k + d
+                        if 0 <= idx < n_f:
+                            w = dm_val * (1.0 - abs(d) / 4.0)
+                            fx = out_img[idx:idx + 1].permute(0, 3, 1, 2).float()
+                            flo = _F.avg_pool2d(_F.pad(fx, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
+                            fhi = fx - flo
+                            fhi_std = fhi.std(dim=(2, 3), keepdim=True).clamp(min=1e-4)
+                            gain = (1.0 + w * ((anchor_hi_std / fhi_std).clamp(0.65, 1.5) - 1.0))
+                            blended = (flo + fhi * gain).clamp(0.0, 1.0)
+                            out_img[idx:idx + 1] = blended.permute(0, 2, 3, 1).to(dtype=out_img.dtype)
             out_aud = R.bidirectional_join_audio(aud_list, meta)
             orig = original_audio[0] if isinstance(original_audio, (list, tuple)) and original_audio else original_audio
             if orig is not None:

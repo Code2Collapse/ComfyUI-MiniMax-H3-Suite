@@ -9,7 +9,7 @@
  * License: Apache-2.0
  */
 import { app } from "../../scripts/app.js";
-import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/index.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
 
 const EXT_NAME = "MMX.MaskStudioWindows";
 

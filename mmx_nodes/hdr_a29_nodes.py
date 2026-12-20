@@ -156,11 +156,20 @@ class MiniMaxH3_HDRLogDecode(io.ComfyNode):
             outputs=[io.Image.Output("image", tooltip="Scene-linear Rec.709 HDR (IMAGE, 1.0 = diffuse white), NOT "
                                                       "clamped: values above 1 are highlights. Next: Bias Correct, "
                                                       "Gain Map Join or a Save node.")],
+            hidden=[io.Hidden.unique_id],   # L9.594: makes the viewer's "node:<id>" cache entry below reachable
         )
 
     @classmethod
     def execute(cls, image, encoding=HM.DEFAULT_ENCODING) -> io.NodeOutput:
         lin = HM.decode(_img(image), encoding).contiguous()
+        try:
+            from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
+            _put_hdr("latest", lin)
+            uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
+            if uid:
+                _put_hdr(f"node:{uid}", lin)
+        except Exception:
+            pass
         return io.NodeOutput(lin, ui={"text": [f"{encoding} -> linear: {_stats(lin)} (not clamped)"]})
 
 
@@ -425,6 +434,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                                       "with Save EXR Sequence or Save HDR10."),
                      io.String.Output("report", tooltip="Text: draft and regen sizes, gain range, frame count and "
                                                         "output min/max/% above 1.")],
+            hidden=[io.Hidden.unique_id],   # L9.594: makes the viewer's "node:<id>" cache entry below reachable
         )
 
     @classmethod
@@ -449,6 +459,14 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
         if dither:
             out = tpdf_dither16(out).contiguous()
             report += "\ndither: TPDF +/-1 half-float step"
+        try:
+            from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
+            _put_hdr("latest", out)
+            uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
+            if uid:
+                _put_hdr(f"node:{uid}", out)
+        except Exception:
+            pass
         return io.NodeOutput(out, report, ui={"text": [report]})
 
 
@@ -533,9 +551,10 @@ class MiniMaxH3_HDRTonemapPreview(io.ComfyNode):
         idx = sorted({round(i * (n - 1) / max(1, PREVIEW_MAX_FRAMES - 1)) for i in range(min(n, PREVIEW_MAX_FRAMES))})
         # L9.594: the scene-linear first frame for the HDR viewer's {type: "node_cache", key} source
         # (POST /c2c/hdr/tonemap_preview); the key travels in the UI message as hdr_cache_key.
+        # Same keys as Neon's Log Decode / Gain Map Join: "latest" and "node:<unique_id>".
         uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
-        key = f"MiniMaxH3_HDRTonemapPreview:{uid}" if uid not in (None, "") else \
-            f"MiniMaxH3_HDRTonemapPreview:{uuid.uuid4().hex}"
+        key = f"node:{uid}" if uid not in (None, "") else f"node:anon-{uuid.uuid4().hex}"
+        _TMP.put_cache("latest", lin[0])
         _TMP.put_cache(key, lin[0])
         msg = ui.PreviewImage(out[idx], cls=cls).as_dict()
         msg["hdr_cache_key"] = [key]

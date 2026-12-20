@@ -6,19 +6,13 @@ a view transform and a display gamma, and answers an 8-bit sRGB-encoded PNG plus
     X-C2C-Min / X-C2C-Max     smallest / largest channel value of the SOURCE (before exposure), linear float
     X-C2C-Clip-Pct            percent of pixels with any channel > 1.0 after exposure (what the 8-bit view clips)
     X-C2C-Render-Ms           server time for read + transform + PNG encode, milliseconds
-    X-C2C-Source-Size         "<width>x<height>" of the source (the PNG is smaller when max_edge shrank it)
 
 Request JSON:
     source         {"type": "file", "path": "<relative to ComfyUI input/ or output/>", "root": "input"|"output"}
-                   or {"type": "node_cache", "key": "<str>"} (a float [H, W, 3] array a node stored with put_cache;
-                   H3 HDR Tonemap Preview stores its first scene-linear frame and sends the key in its UI message
-                   as `hdr_cache_key`: [key])
+                   or {"type": "node_cache", "key": "<str>"} (a float [H, W, 3] array a node stored with put_cache)
     exposure_ev    float, default 0.0 (scale 2**ev), clamped to [-32, 32]
     gamma          float, default 1.0 (extra display gamma, out ** (1/gamma)), (0, 10]
     view_transform "sRGB" | "Rec709" | "ACES-filmic" | "none" (default "sRGB")
-    max_edge       int, default 0 = full size (unchanged). > 0: the source is box-filtered so its longest edge is at
-                   most max_edge before the transform (never enlarged). X-C2C-Min / X-C2C-Max still describe the whole
-                   source; X-C2C-Clip-Pct describes the picture sent. At most MAX_EDGE_LIMIT.
 
 Errors are JSON {"error": "<plain message>"} with 400 (bad body), 403 (not local / outside the roots),
 404 (no such file / key), 413 (too large), 415 (not an EXR), 500 (read failed).
@@ -39,7 +33,6 @@ VIEW_TRANSFORMS = ("sRGB", "Rec709", "ACES-filmic", "none")
 MAX_FILE_BYTES = 1 << 30            # 1 GiB on disk
 MAX_PIXELS = 8192 * 8192            # 67 Mpx after decode
 CACHE_MAX = 8
-MAX_EDGE_LIMIT = 65536
 ROUTES_REGISTERED: list[str] = []
 
 
@@ -55,17 +48,16 @@ _CACHE_LOCK = threading.Lock()
 
 
 def put_cache(key: str, rgb) -> None:
-    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [1, H, W, C].
-
-    The entry is always the cache's OWN copy of that one image: a view would keep the caller's whole storage alive
-    (a frame of an IMAGE batch pins the entire [N, H, W, C] batch) and would change when the caller edits it."""
+    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [1, H, W, C]."""
     a = np.asarray(rgb.detach().cpu().numpy() if hasattr(rgb, "detach") else rgb, dtype=np.float32)
     if a.ndim == 4:
         a = a[0]
     if a.ndim == 2:
         a = a[..., None]
     a = np.repeat(a, 3, -1) if a.shape[-1] == 1 else a[..., :3]
-    a = np.array(a, dtype=np.float32, order="C", copy=True)     # owns its memory (a.base is None)
+    # L9.594 review: own copy - a view of one frame keeps the caller's whole [N, H, W, C] batch alive and follows
+    # later in-place edits of it (np.ascontiguousarray returns the same view when the slice is already contiguous).
+    a = np.array(a, dtype=np.float32, order="C", copy=True)
     with _CACHE_LOCK:
         _CACHE[str(key)] = a
         _CACHE.move_to_end(str(key))
@@ -147,32 +139,6 @@ def parse_params(body) -> tuple[float, float, str]:
     return ev, gamma, vt
 
 
-def parse_max_edge(body) -> int:
-    """`max_edge` from the request: absent / null / 0 = full size; else a whole number in [1, MAX_EDGE_LIMIT]."""
-    v = body.get("max_edge", 0) if isinstance(body, dict) else 0
-    if v is None:
-        return 0
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or float(v) != int(v):
-        raise PreviewError(400, "max_edge must be a whole number of pixels (0 = full size).")
-    v = int(v)
-    if not 0 <= v <= MAX_EDGE_LIMIT:
-        raise PreviewError(400, f"max_edge must be between 0 (full size) and {MAX_EDGE_LIMIT}.")
-    return v
-
-
-def downscale(rgb: np.ndarray, max_edge: int) -> np.ndarray:
-    """Box-filter float [H, W, C] so the longest edge is at most max_edge (never enlarged; 0 = unchanged)."""
-    h, w = int(rgb.shape[0]), int(rgb.shape[1])
-    if max_edge <= 0 or max(h, w) <= max_edge:
-        return rgb
-    s = max_edge / float(max(h, w))
-    nw, nh = max(1, min(max_edge, round(w * s))), max(1, min(max_edge, round(h * s)))
-    from PIL import Image
-    chans = [np.asarray(Image.fromarray(np.ascontiguousarray(rgb[..., c], dtype=np.float32), "F")
-                        .resize((nw, nh), Image.BOX), dtype=np.float32) for c in range(rgb.shape[-1])]
-    return np.stack(chans, -1)
-
-
 def tonemap(rgb: np.ndarray, exposure_ev: float, gamma: float, view_transform: str):
     """float [H, W, 3] linear -> (uint8 [H, W, 3], stats dict). NaN/inf are treated as 0 / clipped."""
     src = np.nan_to_num(np.asarray(rgb, dtype=np.float32), nan=0.0, posinf=np.float32(3.4e38), neginf=0.0)
@@ -195,10 +161,14 @@ def tonemap(rgb: np.ndarray, exposure_ev: float, gamma: float, view_transform: s
     return out, {"min": lo, "max": hi, "clip_pct": clip_pct}
 
 
-def encode_png(u8: np.ndarray) -> bytes:
+def encode_png(u8: np.ndarray, max_edge: int = 0) -> bytes:
     from PIL import Image
+    im = Image.fromarray(u8, "RGB")
+    if max_edge and max(im.width, im.height) > max_edge:
+        scale = float(max_edge) / float(max(im.width, im.height))
+        im = im.resize((max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))), Image.LANCZOS)
     buf = _io.BytesIO()
-    Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
+    im.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
@@ -231,27 +201,23 @@ def render(body, roots: dict[str, str] | None = None) -> tuple[bytes, dict[str, 
     """The whole request, without aiohttp: (png bytes, headers). Raises PreviewError."""
     t0 = time.perf_counter()
     ev, gamma, vt = parse_params(body)
-    max_edge = parse_max_edge(body)
+    max_edge_raw = body.get("max_edge", 0)
+    try:
+        max_edge = int(max_edge_raw or 0)
+    except (TypeError, ValueError):
+        raise PreviewError(400, "max_edge must be an integer.") from None
+    if max_edge < 0 or max_edge > 8192:
+        raise PreviewError(400, "max_edge must be in [0, 8192].")
     rgb = load_source(body.get("source"), roots)
     if int(rgb.shape[0]) * int(rgb.shape[1]) > MAX_PIXELS:
         raise PreviewError(413, f"The image has more than {MAX_PIXELS} pixels.")
-    src_h, src_w = int(rgb.shape[0]), int(rgb.shape[1])
-    if max_edge and max(src_h, src_w) > max_edge:
-        # Same NaN / inf handling as tonemap(), so the box filter never spreads a NaN; the stats come from the
-        # whole source (a box filter would hide a one-pixel highlight), the clip percentage from the view.
-        flat = np.nan_to_num(np.asarray(rgb, dtype=np.float32), nan=0.0, posinf=np.float32(3.4e38), neginf=0.0)
-        u8, st = tonemap(downscale(flat, max_edge), ev, gamma, vt)
-        st["min"], st["max"] = float(flat.min()), float(flat.max())
-    else:
-        u8, st = tonemap(rgb, ev, gamma, vt)
-    png = encode_png(u8)
+    u8, st = tonemap(rgb, ev, gamma, vt)
+    png = encode_png(u8, max_edge=max_edge)
     ms = (time.perf_counter() - t0) * 1000.0
     headers = {"X-C2C-Min": repr(st["min"]), "X-C2C-Max": repr(st["max"]),
                "X-C2C-Clip-Pct": f"{st['clip_pct']:.4f}", "X-C2C-Render-Ms": f"{ms:.1f}",
-               "X-C2C-Source-Size": f"{src_w}x{src_h}",
                "Cache-Control": "no-store",
-               "Access-Control-Expose-Headers": "X-C2C-Min, X-C2C-Max, X-C2C-Clip-Pct, X-C2C-Render-Ms, "
-                                                "X-C2C-Source-Size"}
+               "Access-Control-Expose-Headers": "X-C2C-Min, X-C2C-Max, X-C2C-Clip-Pct, X-C2C-Render-Ms"}
     return png, headers
 
 
