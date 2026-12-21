@@ -1057,10 +1057,19 @@ def assemble(j: J.Job, spec: dict) -> str:
     fps = Fraction(spec["fps"])
     wave, sr = _plate_audio(spec)
     akw = {"audio_rate": sr, "audio_channels": int(wave.shape[0])} if wave is not None else {}
-    with StreamWriter(part, fps, w, h, codec=codec, ten_bit=codec != "h264", **akw) as wr:
-        for i in range(0, len(items), 8):
-            wr.write(torch.stack([_assembly_frame(it, h, w) for it in items[i:i + 8]]))
-        samples = wr.write_audio(wave) if wave is not None else 0
+    try:
+        with StreamWriter(part, fps, w, h, codec=codec, ten_bit=codec != "h264", **akw) as wr:
+            for i in range(0, len(items), 8):
+                _c2c_interrupt_check()  # L9.525 Stop button
+                wr.write(torch.stack([_assembly_frame(it, h, w) for it in items[i:i + 8]]))
+            samples = wr.write_audio(wave) if wave is not None else 0
+    except BaseException:
+        # L9.525: Stop (InterruptProcessingException is a BaseException) or a failed encode. The with-block has
+        # closed the writer; drop the half movie, as the segment writer and the proxy encoder do. The job stays
+        # ASSEMBLING, and the next Job Controller run assembles again.
+        if os.path.exists(part):
+            os.remove(part)
+        raise
     os.replace(part, out)
     seconds = samples / sr if wave is not None else None
     off_frames = (seconds - len(items) / float(fps)) * float(fps) if seconds is not None else None

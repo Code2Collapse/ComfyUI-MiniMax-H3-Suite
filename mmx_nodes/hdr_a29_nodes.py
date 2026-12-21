@@ -659,6 +659,7 @@ class MiniMaxH3_HDRLoadEXRSequence(io.ComfyNode):
         files = exr_files(folder, start, count, step)
         frames = []
         for p in files:
+            _c2c_interrupt_check()  # L9.525 Stop button
             a = HIO.read_exr(p)
             if frames and a.shape != frames[0].shape:
                 raise ValueError(f"{os.path.basename(p)} is {a.shape[1]}x{a.shape[0]}, the first frame "

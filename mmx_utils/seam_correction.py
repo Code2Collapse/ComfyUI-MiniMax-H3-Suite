@@ -624,6 +624,7 @@ def _detect_shot_cuts(images, threshold, device, min_gap=_CUT_MIN_GAP):
 
     tmp_path = None
     video = None
+    writer = None
     try:
         from scenedetect import SceneManager, ContentDetector, open_video  # optional, lazy
         # opencv only writes the temp video for PySceneDetect here; missing it falls back like a missing PySceneDetect
@@ -639,6 +640,7 @@ def _detect_shot_cuts(images, threshold, device, min_gap=_CUT_MIN_GAP):
             raise IOError("failed to create the temporary video file\n无法创建临时视频文件")
 
         for img in images.cpu().numpy():
+            _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
             bgr = (np.clip(np.nan_to_num(img[..., :3]), 0.0, 1.0) * 255).astype(np.uint8)[..., ::-1]
             writer.write(bgr)
         writer.release()  
@@ -690,6 +692,22 @@ def _detect_shot_cuts(images, threshold, device, min_gap=_CUT_MIN_GAP):
             except:
                 pass
         return None
+    except BaseException:
+        # L9.525: Stop (InterruptProcessingException is a BaseException, so the handler above never sees it): release
+        # the temporary video writer / reader and remove the temporary file, then let Stop through
+        for res, meths in ((writer, ("release",)), (video, ("close", "release"))):
+            meth = next((m for m in meths if res is not None and hasattr(res, m)), None)
+            try:
+                if meth is not None:
+                    getattr(res, meth)()
+            except Exception:  # noqa: BLE001 - cleanup must not hide the Stop
+                pass
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
        
 def _detect_shot_cuts_histogram(images, threshold, device, min_gap=_CUT_MIN_GAP):

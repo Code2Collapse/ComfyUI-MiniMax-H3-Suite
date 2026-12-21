@@ -22,6 +22,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.device import output_device, run_with_cpu_fallback
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
 from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
                                      protected_paste_frames)
@@ -617,6 +618,7 @@ _SKIN_INPUTS = [
 def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, dtype):
     alphas = []
     for i, b in enumerate(boxes):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         m = _resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
         alphas.append(protect_alpha(protect, h, w, x, y, img_h, img_w, feather, m, device, dtype))

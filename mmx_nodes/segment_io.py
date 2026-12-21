@@ -21,6 +21,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_vendor.c2c_core.video import writer as _w  # noqa: E402
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt  # noqa: E402
 
 _EXT = {"h264": ".mp4", "prores": ".mov", "ffv1": ".mkv"}
 _SEG = re.compile(r"^seg_(\d+)\.(mp4|mov|mkv)$")
@@ -100,6 +101,7 @@ class MiniMaxH3_SegmentWriter(io.ComfyNode):
             with _w.StreamWriter(str(tmp), float(fps), int(w), int(h), codec=codec, quality=int(quality)) as wr:
                 step = 16
                 for s in range(0, int(n), step):              # bounded: one small batch converted at a time
+                    _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
                     wr.write(images[s:s + step])
             os.replace(tmp, path)                             # a crash never leaves a half chunk under the real name
         except _w.WriterError as exc:

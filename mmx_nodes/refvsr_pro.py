@@ -37,6 +37,7 @@ import torch.nn.functional as F
 from comfy_api.latest import io
 
 from ..mmx_utils.resample import lanczos_resize
+from ..mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
 
 # ── Resolution & aspect-ratio math (pure, unit-tested) ─────────────────────────────────────────
@@ -404,11 +405,18 @@ def _write_images_to_mp4(images_bhwc: torch.Tensor, mp4_path: Path, fps: float) 
         assert proc.stdin is not None
         try:
             for i in range(b):
+                _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
                 frame16 = np.round(x[i].detach().cpu().clamp(0.0, 1.0).numpy() * 65535.0).astype("<u2")
                 proc.stdin.write(frame16.tobytes())
             proc.stdin.close()
-        except Exception:
+        except BaseException:  # L9.525: Stop too (InterruptProcessingException is a BaseException)
             proc.kill()
+            proc.wait()  # L9.525: ffmpeg has exited (output file released) before the temp folder is removed
+            for pipe in (proc.stdin, proc.stderr):
+                try:
+                    pipe.close()
+                except Exception:  # noqa: BLE001 - already closed / broken pipe
+                    pass
             raise
         rc = proc.wait()
         if rc == 0 and mp4_path.is_file() and mp4_path.stat().st_size > 0:
@@ -421,6 +429,7 @@ def _write_images_to_mp4(images_bhwc: torch.Tensor, mp4_path: Path, fps: float) 
     writer = cv2.VideoWriter(str(mp4_path), fourcc, float(fps), (ew, eh))
     try:
         for i in range(b):
+            _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
             u8 = np.round(x[i].detach().cpu().clamp(0.0, 1.0).numpy() * 255.0).astype(np.uint8)
             writer.write(u8[..., ::-1])
     finally:
@@ -463,6 +472,7 @@ def _decode_mp4_to_float32(mp4_path: Path) -> torch.Tensor:
     frames = []
     try:
         while True:
+            _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
             ok, bgr = cap.read()
             if not ok:
                 break
