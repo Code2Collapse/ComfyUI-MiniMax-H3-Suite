@@ -25,13 +25,20 @@ import torch.nn.functional as F
 from comfy_api.latest import io
 
 
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
 def _c2c_interrupt_check():
     """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
-    try:
-        import comfy.model_management as _c2c_mm
-    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
-        return
-    _c2c_mm.throw_exception_if_processing_interrupted()
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
 
 
 _PKG = Path(__file__).resolve().parents[1]
@@ -697,6 +704,7 @@ def preview(frames: torch.Tensor, masks: torch.Tensor, path: list) -> torch.Tens
     out = frames[..., :3].clone().float()
     h, w = int(out.shape[1]), int(out.shape[2])
     for j in range(int(out.shape[0])):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = _resize_mask(masks[j], h, w) > 0.5
         f = out[j]
         f[torch.from_numpy(m)] = f[torch.from_numpy(m)] * 0.6 + torch.tensor([0.1, 0.9, 0.3]) * 0.4

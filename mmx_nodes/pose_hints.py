@@ -11,6 +11,23 @@ import torch
 
 from comfy_api.latest import io
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -134,6 +151,7 @@ class MiniMaxH3_StrongestPose(io.ComfyNode):
                     src = src.unsqueeze(0)
                 hints_chunks = []
                 for c0 in range(0, b, chunk):
+                    _c2c_interrupt_check()  # L9.525 Stop button
                     c1 = min(c0 + chunk, b)
                     warped = affine_crop_batch(
                         src[c0:c1].to(device),

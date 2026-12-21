@@ -7,6 +7,23 @@ import torch.nn.functional as F
 
 from .feather_composite import gaussian_blur_mask
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 # water/atmosphere removed — screen-Y heuristics were not depth-derived (R7).
 REGION_MODES = ("sky", "ground", "painted")
 
@@ -135,6 +152,7 @@ def feather_mask_pixel_space(mask: torch.Tensor, feather_px: int) -> torch.Tenso
         x = x.unsqueeze(0)
     out = []
     for i in range(x.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = x[i].unsqueeze(0).unsqueeze(0)
         out.append(gaussian_blur_mask(m, int(feather_px)).squeeze(0).squeeze(0))
     y = torch.stack(out, dim=0)

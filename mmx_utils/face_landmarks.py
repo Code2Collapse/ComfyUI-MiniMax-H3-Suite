@@ -12,6 +12,23 @@ from typing import Sequence
 import numpy as np
 
 
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 def available() -> tuple[bool, str]:
     try:
         import mediapipe as mp  # noqa: F401
@@ -34,6 +51,7 @@ def landmarks(frames: Sequence[np.ndarray], *, video: bool = True,
                                          min_detection_confidence=min_confidence,
                                          min_tracking_confidence=min_confidence) as fm:
         for f in frames:
+            _c2c_interrupt_check()  # L9.525 Stop button
             img = np.asarray(f)
             if img.dtype != np.uint8:
                 img = (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)

@@ -21,6 +21,23 @@ import numpy as np
 import torch
 from comfy_api.latest import io, ui
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -448,6 +465,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             frames, cover = [], 0.0
             with torch.no_grad():
                 for i in range(out.shape[0]):
+                    _c2c_interrupt_check()  # L9.525 Stop button
                     m = hybrid_mask(out[i:i + 1], r[i:i + 1], mask_threshold, mask_grow_px, mask_blur_sigma,
                                     bool(sdr_clip_mask))
                     cover += float(m.mean())
@@ -660,6 +678,7 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
     nan_n = inf_n = sat_n = 0
     checks, paths, backend, vmax = {}, [], "", float("-inf")       # only frames 0 and -1 keep their pixels (L9.447)
     for i in range(lin.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         a = lin[i].cpu().numpy().astype(np.float32)
         nan, inf = np.isnan(a), np.isinf(a)
         nan_n, inf_n = nan_n + int(nan.sum()), inf_n + int(inf.sum())

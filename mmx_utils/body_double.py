@@ -25,6 +25,23 @@ import torch
 import torch.nn.functional as F
 
 
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 # ── small helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _np(x) -> np.ndarray:
@@ -282,6 +299,7 @@ def steady_masks(masks, rects, plate_size: tuple[int, int], gap: int = 24, scale
     never = 10 ** 9
     seen = np.full((ph, pw), 0 if ends else -never, np.int64)
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = _np(masks[i])
         shapes.append(m.shape[:2])
         cov = np.zeros((ph, pw), bool)
@@ -298,6 +316,7 @@ def steady_masks(masks, rects, plate_size: tuple[int, int], gap: int = 24, scale
         code[i] = (~cov & (since + (nxt - i) <= gap)).astype(code_t)                    # the newly bridged pixels
     last = code
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         h, w = shapes[i]
         x0, y0, x1, y1 = _box(rects[i], pw, ph, scale)
         m = _np(masks[i])
@@ -322,6 +341,7 @@ def background_stats(img, masks, scale: float = 0.25, grow: float = 0.04) -> np.
     keep = np.ones((h, w), bool)
     k = max(3, int(h * grow) | 1)
     for m in masks:
+        _c2c_interrupt_check()  # L9.525 Stop button
         keep &= dilate(resize2d(_np(m).astype(np.float32), h, w) > 0.5, k) <= 0.5
     px = small[keep] if keep.any() else small.reshape(-1, 3)
     return np.concatenate([px.mean(0), px.std(0) + 1e-3 / 255])
@@ -371,6 +391,7 @@ def deflicker(frames, amount: float = 0.9, radius: int | None = None, lo: float 
     704 rows and scales with height."""
     prev = cur = None
     for nxt in frames:
+        _c2c_interrupt_check()  # L9.525 Stop button
         nxt = _np(nxt)
         if radius is None:
             radius = max(2, round(nxt.shape[0] * 8 / 704))
@@ -401,6 +422,7 @@ def background_luma(img, masks, scale: float = 0.25, grow: float = 0.04) -> floa
     m = None
     k = max(3, int(h * grow) | 1)
     for mk in masks:
+        _c2c_interrupt_check()  # L9.525 Stop button
         a = dilate(resize2d(_np(mk).astype(np.float32), h, w) > 0.5, k) > 0.5
         m = a if m is None else (m | a)
     bg = ys[~m] if m is not None and (~m).any() else ys.ravel()

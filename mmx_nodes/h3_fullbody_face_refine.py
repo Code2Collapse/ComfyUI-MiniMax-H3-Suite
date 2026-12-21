@@ -29,13 +29,20 @@ import folder_paths
 from comfy_api.latest import io
 
 
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
 def _c2c_interrupt_check():
     """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
-    try:
-        import comfy.model_management as _c2c_mm
-    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
-        return
-    _c2c_mm.throw_exception_if_processing_interrupted()
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
 
 
 _LOG = logging.getLogger(__name__)
@@ -151,6 +158,7 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
         last_box = None
         det_cache: dict = {}
         for i in range(b):
+            _c2c_interrupt_check()  # L9.525 Stop button
             u8 = np.clip(fullbody_video[i, ..., :3].detach().cpu().numpy() * 255.0, 0, 255).round().astype(np.uint8)
             fb = _detect_face_xywh(u8, det_cache)
             if fb is not None:

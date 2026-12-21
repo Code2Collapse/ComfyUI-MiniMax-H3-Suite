@@ -24,6 +24,23 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -245,6 +262,7 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
         worst: list[tuple[float, int, torch.Tensor]] = []          # min-heap of the worst frames' heatmaps
         resized = False
         for s in range(0, len(pairs), int(chunk)):
+            _c2c_interrupt_check()  # L9.525 Stop button
             part = pairs[s:s + int(chunk)]
             xa = A.read([i for i, _ in part])
             xb = B.read([j for _, j in part])

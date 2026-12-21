@@ -11,6 +11,23 @@ import torch.nn.functional as F
 
 from . import objective_media as base
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 LOG = logging.getLogger(__name__)
 
 PROFILE_NAME = "sequential_bounded_luma_block_ssim_v1"
@@ -146,6 +163,7 @@ def _video_metrics(
     previous_reference: torch.Tensor | None = None
     previous_values: dict[str, torch.Tensor | None] = {name: None for name in names}
     for start in range(0, frames, chunk_size):
+        _c2c_interrupt_check()  # L9.525 Stop button
         end = min(frames, start + chunk_size)
         chunk_started = time.perf_counter()
         LOG.info(

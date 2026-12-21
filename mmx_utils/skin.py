@@ -29,6 +29,23 @@ from .color_space import linear_luma, srgb_to_linear
 from .detail_match import _NLF_BINS, _add_grain, _flat_mask, _nlf_per_bin
 from .frequency import laplacian_pyramid, reconstruct_pyramid
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 SKIN_MODES = ("Off", "Same actor (keep plate skin)", "New actor (match plate grain)")
 LEVELS = 5
 GAIN_MIN, GAIN_MAX = 0.5, 2.0
@@ -252,6 +269,7 @@ def b0_frame_corr(frames_y: list[torch.Tensor], region: torch.Tensor) -> float:
     prev = None
     sel = region > 0.5
     for y in frames_y:
+        _c2c_interrupt_check()  # L9.525 Stop button
         b0 = _bands(y)[0][0, 0][sel]
         b0 = b0 - b0.mean()
         if prev is not None:

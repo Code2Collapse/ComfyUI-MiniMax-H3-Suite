@@ -180,6 +180,7 @@ def subject_placement(source_mask: torch.Tensor, output_mask: torch.Tensor, thre
     xs = torch.arange(w, dtype=torch.float32, device=src.device)[None, :]
     rows, skipped = [], 0
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         a = (src[i].float() > threshold).float()
         b = (out[i].float() > threshold).float()
         if a.sum() < 1 or b.sum() < 1:

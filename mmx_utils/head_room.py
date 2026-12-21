@@ -24,6 +24,23 @@ import torch.nn.functional as F
 
 from .swap_regions import FACE
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 MODES = ("match character proportions", "keep original composition")
 SCALE_MIN, SCALE_MAX = 0.5, 2.0
 GATE = 0.3                                  # keypoint confidence below this is "not seen"
@@ -124,6 +141,7 @@ def target_heads(masks: torch.Tensor, original: Optional[np.ndarray], scale: flo
     used_face = 0
     heights = []
     for t in range(T):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = face_metrics(original[min(t, len(original) - 1)]) if original is not None else None
         if m and m["face_w"] and m["face_h"] and m["chin"] and m["face_h"] > 0:
             hw, hh = HEAD_W_PER_FACE_W * m["face_w"], HEAD_H_PER_BROW_CHIN * m["face_h"]

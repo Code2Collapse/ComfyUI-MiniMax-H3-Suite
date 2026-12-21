@@ -404,6 +404,7 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
     n, shot = len(frames), shot_numbers(shots, len(frames))
     parts: list[tuple[torch.Tensor, torch.Tensor] | None] = []
     for i, f in enumerate(frames):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         if f.weight is None or not bool((f.weight > 0).any()):
             parts.append(None)
             continue
@@ -415,6 +416,7 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
     out: list[torch.Tensor | None] = []
     sig = 0.5 + 2.5 * s.time_smooth
     for i, f in enumerate(frames):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         if parts[i] is None:
             out.append(None)
             continue
@@ -453,6 +455,7 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
     n, shot, band = len(frames), shot_numbers(shots, len(frames)), float(max(4, min(int(feather), 12)))
     parts: list[tuple[torch.Tensor, torch.Tensor] | None] = []
     for i, f in enumerate(frames):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         if f.mask is None or not bool((f.mask > 0.5).any()):
             parts.append(None)
             continue
@@ -600,6 +603,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
 
     frames = []
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         plate, gen, m, _ = load(i)
         frames.append(measure(gen, plate, m, s))
     model = fit(frames, shots, s)

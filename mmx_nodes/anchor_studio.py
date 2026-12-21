@@ -22,13 +22,20 @@ import torch.nn.functional as F
 from comfy_api.latest import io
 
 
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
 def _c2c_interrupt_check():
     """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
-    try:
-        import comfy.model_management as _c2c_mm
-    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
-        return
-    _c2c_mm.throw_exception_if_processing_interrupted()
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
 
 
 _PKG = Path(__file__).resolve().parents[1]
@@ -155,6 +162,7 @@ class MiniMaxH3_AnchorStudio(io.ComfyNode):
                     raise ValueError(f"{who}: {int(rm.shape[0])} reference masks for {int(r.shape[0])} references.")
             hs, hows = [], []
             for k in range(int(r.shape[0])):
+                _c2c_interrupt_check()  # L9.525 Stop button
                 img = r[k, ..., :3].float().cpu()
                 rh, rw = int(img.shape[0]), int(img.shape[1])
                 pm, how = np.ones((rh, rw), np.float32), "whole image"
@@ -170,6 +178,7 @@ class MiniMaxH3_AnchorStudio(io.ComfyNode):
             ref_hist, ref_how = np.mean(hs, axis=0), hows
         rows, masks = [], []
         for k in range(n):
+            _c2c_interrupt_check()  # L9.525 Stop button
             img = fitted[k]
             person, how, checked, share = None, "not checked (connect model + conditioning, or candidate_masks)", \
                 False, None

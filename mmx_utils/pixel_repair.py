@@ -15,6 +15,23 @@ from .color_space import (
 )
 from .feather_composite import gaussian_blur_mask
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _MAD_EPS = 1e-8
 
 
@@ -349,6 +366,7 @@ def repair_frames(
     short_edge = min(h, w)
 
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         frame = out[i]
         if restrict is not None:
             allowed = restrict[i] > 0.5

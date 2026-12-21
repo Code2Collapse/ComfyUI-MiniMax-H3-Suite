@@ -14,6 +14,23 @@ from .feather_composite import gaussian_blur_mask
 from .frequency import laplacian_pyramid, reconstruct_pyramid
 from .plate_restore import _build_ring, _grow_mask, _resize_hwc, _resize_mask_hw, interior_mask
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PYR_LEVELS = 5
 _TEMPORAL_WINDOW = 5
 _GRAIN_DEADBAND = 0.25
@@ -395,6 +412,7 @@ def detail_match_frames(
     # Pass 1 — measure per-frame gains and NLF
     frame_ctx: list[dict[str, Any]] = []
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         b = boxes[i]
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         plate_crop = original_images[i, y : y + h, x : x + w, :]
@@ -454,6 +472,7 @@ def detail_match_frames(
 
     # Pass 2 — apply temporally smoothed gains + grain
     for i, ctx in enumerate(frame_ctx):
+        _c2c_interrupt_check()  # L9.525 Stop button
         gains_sm = _median_temporal(per_frame_gains, i) if per_frame_gains else ctx["gains"]
         if streaming:
             b = boxes[i]

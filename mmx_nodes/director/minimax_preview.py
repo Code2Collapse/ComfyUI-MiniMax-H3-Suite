@@ -43,6 +43,23 @@ import server
 from comfy_api.latest import io
 from protocol import BinaryEventTypes
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 log = logging.getLogger(__name__)
 
 EVENT = "minimax_h3_preview"
@@ -133,6 +150,7 @@ def _to_pil(images, max_res):
     """
     out = []
     for frame in images:
+        _c2c_interrupt_check()  # L9.525 Stop button
         arr = (frame * 255.0).to(torch.uint8).cpu().numpy()
         img = Image.fromarray(arr)
         if max_res > 0:

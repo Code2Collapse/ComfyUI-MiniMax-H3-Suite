@@ -29,6 +29,23 @@ from . import model_files
 from .collect import VAE_CLIP_FRAMES, VAE_CLIP_STEPS
 from .latents import split_av
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 PERSON_SHARE = 0.003        # of the picture: below this nobody is in it (SAM3 leaves a few stray pixels)
 REMOVE = ("Remove every person and every character from <image1> and fill in what was behind them. Keep the place, its furniture, "
           "materials, colours, light, camera and style exactly the same. No people.")
@@ -122,6 +139,7 @@ def write(job, latent, decode_video, models=None):
     video, _ = split_av(latent)
     written = []
     for place, local_frames in wanted:
+        _c2c_interrupt_check()  # L9.525 Stop button
         made, how = picture(place, candidate_pictures(video, local_frames, decode_video), models or {})
         target = path_of(place)
         os.makedirs(os.path.dirname(target), exist_ok=True)
