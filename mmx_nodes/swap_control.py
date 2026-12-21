@@ -214,9 +214,10 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                             "normal speech, raise it for shouting.",
                             extra_dict={"c2c_section": "Mask", "c2c_show_if": {"swap_scope": ["lower_face"]}}),
                 io.Combo.Input(
-                    "render_style", options=list(RENDER_STYLES), default="openpose_dots",
+                    "render_style", options=list(RENDER_STYLES), default="swap_lines",
                     optional=True,
-                    tooltip="openpose_dots (default): discrete white dots (no jaw wire). swap_lines: coloured face polylines. "
+                    tooltip="swap_lines (saved-workflow default): coloured face polylines. openpose_dots (set on new nodes by the "
+                            "front end): discrete white dots (no jaw wire). "
                             "dense_620_mesh: full 620-pt Delaunay facial mesh + jaw + eyelids + upper/lower teeth + pupils "
                             "(reads c2c_facepoints_620 from Face Landmarks). dense_620_plus_micro_texture: fuses 620-pt mesh "
                             "with face-masked speaking creases from source_video. speaking_micro_texture: pure face-masked "
@@ -330,7 +331,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             face_line_width=int(face_line_width) or None,
             drive_jaw=bool(drive_jaw),
             drive_mouth=bool(drive_mouth),
-            render_style=str(render_style or "openpose_dots"),
+            render_style=str(render_style or "swap_lines"),
             dense_620=dense_620 if has_dense else None,
             source_video=src_np,
             region_masks=masks,

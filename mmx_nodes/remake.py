@@ -172,19 +172,16 @@ def _free_vram_for_next_stage(min_free_gb: float = 16.0) -> None:
 def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int, ref_se: int = 0) -> list[dict]:
     """The source on the canvas as the video reference, then the images at their own short edge (rounded to 32).
     ref_se > 0 (L9.532): the pictures at that short edge instead of the video's (e.g. 2048 keeps skin texture).
-    Auto (ref_se == 0): preserve crisp native reference detail up to 2048px (matching official H3 REF_IMAGE_SHORT_EDGE)."""
+    L9.569 / L9.608 X54: with ref_se 0 (the default) the pictures follow the canvas's short edge, bit for bit as before
+    d19723e (saved workflows keep their conditioning and token count); set ref_short_edge (e.g. 2048) for native
+    detail."""
     h, w = int(source.shape[1]), int(source.shape[2])
     z = vae.encode(source)
     blocks = [{"kind": "video", "latent_t": z.shape[2], "latent_h": h // 16, "latent_w": w // 16,
                "ref_audio_t": 0, "latent": z, "audio_latent": None}]
     for r in refs:
         rh, rw = int(r.shape[1]), int(r.shape[2])
-        native_se = min(rh, rw)
-        if int(ref_se) > 0:
-            pic_se = int(ref_se)
-        else:
-            canvas_se = int(se) if int(se) > 0 else min(h, w)
-            pic_se = max(canvas_se, min(native_se, 2048))
+        pic_se = int(ref_se) if int(ref_se) > 0 else (int(se) if int(se) > 0 else min(h, w))
         tw, th = R.ref_canvas(rh, rw, pic_se)
         r = r if (rh, rw) == (th, tw) else _resize(r, tw, th)
         blocks.append({"kind": "image", "latent_h": th // 16, "latent_w": tw // 16, "latent": vae.encode(r)})
@@ -416,7 +413,9 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             note = (f"cover-cropped {w}x{h} -> {canvas[0]}x{canvas[1]}" if viggle else
                     f"aspect kept: {w}x{h} cover-fit -> {canvas[0]}x{canvas[1]}")
             w, h = canvas
-            source = _resize(source, w, h, "lanczos", "center")
+            # L9.608 X60: the Viggle 16:9 canvas (legacy, or preserve_aspect on a near-16:9 source, which L9.569 keeps
+            # identical to legacy) = the reference's bicubic, bit-identical; any-aspect canvases keep 32-bit float Lanczos
+            source = _resize(source, w, h, "bicubic" if viggle else "lanczos", "center")
         if cnotes:
             note += "; " + "; ".join(cnotes)
 
