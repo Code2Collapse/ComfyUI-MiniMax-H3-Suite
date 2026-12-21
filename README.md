@@ -1,5 +1,7 @@
 # ComfyUI-MiniMaxSuite — H3 geometric spine + sampling guards
 
+> **Recent changes (2026-12-21, L9.525 follow-up).** The Stop button now also interrupts 41 more heavy loops in 28 files, including loops whose work sits in a helper (face detection, detail match, pixel repair, film grain, previews) and the video/image loaders that caught Stop by mistake. The per-file Stop helper looks up ComfyUI once and caches it (under 1 µs per call). Outputs are unchanged: every changed file equals the previous code minus the inserted checks, and seeded CPU runs give identical tensors. Full test suite: 0 new failures.
+
 > **Recent changes (2026-12-21, L9.525).** The Stop button now interrupts 54 more heavy per-frame, chunk, tile and segment loops in 38 files (one check per iteration, about 1 µs). Outputs are unchanged: every changed file equals the previous code minus the inserted checks, and seeded CPU runs give identical tensors. Full test suite: 0 new failures.
 
 > **Recent changes (2026-12-21, L9.608 follow-up).** Saved-workflow defaults restored. H3 Swap Control: `render_style` defaults to `swap_lines` again for saved and API workflows; new nodes added in the UI still start on `openpose_dots`. H3 Remake Conditioning: on the Viggle 16:9 canvas the source is resized with bicubic again, matching the reference exactly; other aspect ratios keep 32-bit float Lanczos. `ref_short_edge` 0 again encodes the pictures at the canvas short edge; set a value such as 2048 to keep native detail.
