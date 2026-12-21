@@ -286,6 +286,7 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
     res = out.clone()
     infos = []
     for i, b in enumerate(boxes):
+        _c2c_interrupt_check()  # L9.525 Stop button
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         seed = int(grain_seed) + (i if fresh_grain else 0)
         pl = plate[i, y:y + h, x:x + w].to(out.device)          # L9.564: only this frame's box goes to the device

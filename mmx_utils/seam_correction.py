@@ -960,6 +960,7 @@ def _warp_blend_seam(
         boundary + window + 1,
     )
     for idx in range(start, end):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         orig = out[idx].to(device).clone()
         dist = abs(
             idx - (boundary - 0.5)
@@ -1022,6 +1023,7 @@ def _luma_series(images, start, end, device):
         return None
     vals = []
     for s in range(start, end, _STAT_BLOCK):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         e = min(s + _STAT_BLOCK, end)
         small = _downsample_rgb(images[s:e].to(device), _STAT_LONG_SIDE)
         y = _luma(small).flatten(1)

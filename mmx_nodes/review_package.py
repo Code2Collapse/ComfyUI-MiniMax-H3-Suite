@@ -293,6 +293,7 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
         pos = _positions(frames, contact_every, n)
         cells, sections, files = [], [], []
         for p in pos:
+            _c2c_interrupt_check()  # L9.525 Stop button
             a, b = A.read([p]), B.read([p])
             b = _fit(b, a.shape[2], a.shape[1])
             label = f"#{p}  frame {A.numbers[p]}  {_tc(A.numbers[p] if A.numbers[p] >= 0 else p, rate)}"

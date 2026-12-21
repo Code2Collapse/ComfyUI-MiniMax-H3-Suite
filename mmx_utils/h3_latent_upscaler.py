@@ -22,6 +22,23 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 VAE_DOWNSAMPLE = 16
 FOLDER = "latent_upscale_models"
 METHODS = ("model", "bilinear", "bicubic", "area", "nearest-exact")
@@ -347,6 +364,7 @@ def run_model(model: nn.Module, video: torch.Tensor, h_out: int, w_out: int, dev
     weight = torch.zeros((1, 1, t, 1, 1), dtype=torch.float32)
     ranges = chunk_ranges(t, chunk, overlap)
     for i, (s, e) in enumerate(ranges):
+        _c2c_interrupt_check()  # L9.525 Stop button
         x = video[:, :, s:e].to(device=device, dtype=dtype)
         with torch.inference_mode():
             y = model((x - mean) / std, scale=scale, target_size=(e - s, h_out, w_out)) * std + mean

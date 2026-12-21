@@ -754,6 +754,7 @@ def save_log16(images, filename_prefix="hdr/log16/h3_hdr_log", fmt="png", encode
     folder, name = _new_target(filename_prefix)
     ext = "tif" if fmt == "tiff" else "png"
     for i in range(code.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         HIO.write_16bit(os.path.join(folder, f"{name}.{int(start_frame) + i:0{int(padding)}d}.{ext}"), code[i])
     return (f"wrote {code.shape[0]} 16-bit {ext.upper()} frames of the log image"
             + ("" if encode == NO_ENCODE else f" (encoded with {encode})")

@@ -162,6 +162,7 @@ def uncrop_paste_frames(
     img_h, img_w = original_images.shape[1], original_images.shape[2]
     out = original_images.clone()
     for i, b in enumerate(boxes):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         crop = resize_image(cropped_images[i], w, h)
         m = resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
@@ -717,6 +718,7 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
     out = original_images.clone()
     ledger = []
     for i, b in enumerate(boxes):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         src_h, src_w = int(cropped_images[i].shape[0]), int(cropped_images[i].shape[1])
         ew, eh = expected_crop_size(b, w, h)

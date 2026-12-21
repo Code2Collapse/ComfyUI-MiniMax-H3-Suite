@@ -692,6 +692,7 @@ def matte_handle(t: Track, src: _Source):
     if not stamp.is_file() or json.loads(stamp.read_text(encoding="utf-8")) != want:
         d.mkdir(exist_ok=True)
         for i in range(int(s["n"])):
+            _c2c_interrupt_check()  # L9.525 Stop button
             _png(str(d / f"{i:06d}.png"), soft_upscale_mask(_load_soft(t.mask_path(i)), src.h, src.w))
         J._atomic_json(str(stamp), want)
     fps = float(getattr(src.media, "fps", 0) or 0) if src.media is not None else 0.0
