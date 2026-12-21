@@ -15,6 +15,16 @@ from .context_nodes import CATEGORY
 from .director_node import NGChunk
 
 
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 def model_inputs():
     return [io.Clip.Input("clip", raw_link=True, lazy=True), io.Vae.Input("vae", raw_link=True, lazy=True, display_name="video_vae"),
             io.Vae.Input("audio_vae", raw_link=True, lazy=True),
@@ -143,6 +153,7 @@ class NGPlaceStill(io.ComfyNode):
     def execute(cls, chunk, sampled, vae, models=""):
         job = chunk[0] if isinstance(chunk, list) else chunk
         for path, how in places.write(job, sampled, lambda video: _decode_video(vae, video), model_files.chosen(models)):
+            _c2c_interrupt_check()  # L9.525 Stop button
             logging.info("[H3 Director] render part %d: place picture %s (%s)", job.index + 1, path, how)
         return io.NodeOutput(sampled)
 

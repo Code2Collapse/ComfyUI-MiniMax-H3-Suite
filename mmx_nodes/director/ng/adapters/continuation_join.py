@@ -12,6 +12,16 @@ from ..core.continuation import source_end
 from . import video_end
 
 
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 def compensate(source, known, future):
     """Warp the reconstruction residual with the new motion; leave frame seven onward untouched."""
     length = min(6, len(future) - 1)
@@ -26,6 +36,7 @@ def compensate(source, known, future):
     known_gray = cv2.resize(cv2.cvtColor(known, cv2.COLOR_RGB2GRAY), size)
     grid_x, grid_y = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
     for index, image in enumerate(head):
+        _c2c_interrupt_check()  # L9.525 Stop button
         gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), size)
         flow = cv2.calcOpticalFlowFarneback(gray, known_gray, None, .5, 3, 21, 3, 5, 1.2, 0)
         flow = cv2.resize(flow, (width, height))

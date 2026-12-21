@@ -28,6 +28,16 @@ from comfy_api.latest import io
 from . import minimax_media as media
 from .minimax_core import extra
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 log = logging.getLogger(__name__)
 
 MAX_IMAGES = 9          # matches plan.MAX_REF_IMAGES (ref2va path, from the model card)
@@ -345,6 +355,7 @@ def _tensor_to_b64(images, max_edge, quality):
 
     out = []
     for frame in images:
+        _c2c_interrupt_check()  # L9.525 Stop button
         arr = (frame.clamp(0, 1) * 255.0).to(torch.uint8).cpu().numpy()
         img = Image.fromarray(arr)
         if img.mode != "RGB":

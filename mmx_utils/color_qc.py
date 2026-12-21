@@ -10,6 +10,16 @@ import torch.nn.functional as F
 
 from mmx_utils.color_space import linear_luma, linear_srgb_to_oklab, srgb_to_linear
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _EPS = 1e-6
 
 
@@ -281,6 +291,7 @@ def measure_color_qc(
         reference = reference.unsqueeze(0)
 
     for i in range(b):
+        _c2c_interrupt_check()  # L9.525 Stop button
         frame = images[i]
         linear = srgb_to_linear(frame)
         luma = linear_luma(linear)

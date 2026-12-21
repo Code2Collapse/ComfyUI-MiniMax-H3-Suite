@@ -22,6 +22,16 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 PACKS = ("antelopev2", "buffalo_l")
 MIN_FACE_PX = 224          # crops whose short side is smaller are upscaled to this before detection + embedding
 PAD = 0.35                 # a mask box is grown by this share of its size on every side (hair line, chin)
@@ -158,6 +168,7 @@ def frame_scores(emb: Embedder, frames: torch.Tensor, ref: np.ndarray, face_mask
                  min_px: int = MIN_FACE_PX) -> list[float | None]:
     out: list[float | None] = []
     for t in range(frames.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         img = frames[t, ..., :3]
         if face_mask is not None:
             box = mask_box(face_mask[t])

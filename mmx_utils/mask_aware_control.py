@@ -43,6 +43,16 @@ from __future__ import annotations
 
 import torch
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 __all__ = [
     "row_values_from_mask",
     "soften_rows",
@@ -274,6 +284,7 @@ def crop_by_boxes(frames: torch.Tensor, boxes: list[dict], out_w: int, out_h: in
     outs = []
     n = frames.shape[0]
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         b = boxes[min(i, len(boxes) - 1)]
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         piece = frames[i:i + 1, :, y:y + h, x:x + w]

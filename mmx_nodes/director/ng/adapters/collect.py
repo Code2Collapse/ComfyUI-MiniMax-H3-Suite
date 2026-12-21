@@ -20,6 +20,16 @@ from ..core.issues import Issue
 from ..core.limits import AUDIO_HZ, FPS
 from . import latents
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 VAE_CLIP_STEPS, VAE_CLIP_FRAMES = 5, 17
 # Sound at a pinned join is crossfaded over this long, from the earlier part into the later part's own take of the same
 # moment (its head). Butted together, the waves jumped at every join: 2-4x the largest sample step elsewhere (night videos
@@ -98,6 +108,7 @@ def delivered_pictures(videos, plan, decode_video, *, restore_picture=None):
         total = sum(p.shape[2] for p in pieces)
         origin = run[0].story_start_f - (run[0].head_frames if run[0].continuation_id else 0)
         for chunk in run:
+            _c2c_interrupt_check()  # L9.525 Stop button
             first = (chunk.story_start_f - origin) // VAE_CLIP_FRAMES
             last = (chunk.story_end_f - origin - 1) // VAE_CLIP_FRAMES
             start = max(first - 1, 0) * VAE_CLIP_STEPS
@@ -124,6 +135,7 @@ def delivered_chunks(chunk_latents, plan, decode_video, decode_audio, issues, *,
     pictures = delivered_pictures([video for video, _ in streams], plan, decode_video, restore_picture=restore_picture)
     held = None
     for (_, audio), chunk, frames in zip(streams, plan.chunks, pictures):
+        _c2c_interrupt_check()  # L9.525 Stop button
         decoded = decode_audio(audio)
         whole, rate = decoded["waveform"].clone(), int(decoded["sample_rate"])
         head = int(round(chunk.head_frames / float(FPS) * rate))
@@ -159,6 +171,7 @@ def write_video(path, chunk_latents, plan, decode_video, decode_audio, crf=17, *
     with av.open(path, mode="w", format="mp4") as output:
         for frames, wave, rate in delivered_chunks(chunk_latents, plan, decode_video, decode_audio, issues,
                                                   restore_audio=restore_audio, restore_picture=restore_picture):
+            _c2c_interrupt_check()  # L9.525 Stop button
             layout = "stereo" if wave.shape[1] == 2 else "mono"
             if video_stream is None:
                 video_stream = output.add_stream("libx264", rate=Fraction(FPS, 1))
@@ -168,6 +181,7 @@ def write_video(path, chunk_latents, plan, decode_video, decode_audio, crf=17, *
                 _bt709(video_stream.codec_context)
                 audio_stream = output.add_stream("aac", rate=rate, layout=layout)
             for image in frames:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 output.mux(video_stream.encode(video_frame(image)))
             sound = av.AudioFrame.from_ndarray(wave[0].float().cpu().contiguous().numpy(), format="fltp", layout=layout)
             sound.sample_rate, sound.pts = rate, sample

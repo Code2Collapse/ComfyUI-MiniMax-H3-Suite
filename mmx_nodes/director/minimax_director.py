@@ -52,6 +52,16 @@ from . import minimax_plan as plan
 from . import minimax_refprep as refprep
 from .minimax_core import core
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 log = logging.getLogger(__name__)
 
 MODEL_FPS = plan.MODEL_FPS
@@ -617,6 +627,7 @@ class MiniMaxH3Director(io.ComfyNode):
             ref_image_tensors = load_ref_image_tensors(p["ref_image_slots"], fit, ref_images)
 
             for i, seg in enumerate(p["ref_video_segs"]):
+                _c2c_interrupt_check()  # L9.525 Stop button
                 idx = len(ref_videos)
                 seg_start = float(seg.get("start", 0))
                 seg_len = float(seg.get("length", 1))

@@ -21,6 +21,16 @@ import torch.nn.functional as F
 
 from mmx_utils.open_regen_core import comfy_target, swap_swiglu_halves
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 TASK = (
     "Enhance <Video 1> into a high-quality version of the same video. "
     "Preserve the scene, objects, camera motion, timing, and composition of every frame. "
@@ -123,6 +133,7 @@ def cover_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
     """[T,H,W,C] -> [T,height,width,3]: scale to cover, centre crop, clamp 0..1."""
     out = []
     for i in range(0, frames.shape[0], RESIZE_CHUNK):
+        _c2c_interrupt_check()  # L9.525 Stop button
         x = _rgb_nchw(frames[i:i + RESIZE_CHUNK])
         h, w = x.shape[-2:]
         scale = max(height / h, width / w)
@@ -137,6 +148,7 @@ def cover_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
 def stretch_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
     out = []
     for i in range(0, frames.shape[0], RESIZE_CHUNK):
+        _c2c_interrupt_check()  # L9.525 Stop button
         x = _rgb_nchw(frames[i:i + RESIZE_CHUNK])
         x = F.interpolate(x, size=(int(height), int(width)), mode="bilinear", align_corners=False, antialias=True)
         out.append(x.movedim(1, -1).clamp(0.0, 1.0))

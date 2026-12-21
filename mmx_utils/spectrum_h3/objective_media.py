@@ -18,6 +18,16 @@ from typing import Any, Iterable
 import torch
 import torch.nn.functional as F
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 SCHEMA_VERSION = 1
 STORE_DIRECTORY_NAME = "spectrum_h3/objective_media/v1"
 MAX_REPORTS_PER_GROUP = 24
@@ -349,6 +359,7 @@ def _video_metrics(
     previous_reference: torch.Tensor | None = None
     previous_values: dict[str, torch.Tensor | None] = {name: None for name in names}
     for start in range(0, frames, chunk_size):
+        _c2c_interrupt_check()  # L9.525 Stop button
         end = min(frames, start + chunk_size)
         ref = _video_chunk(reference, start, end)
         values = {

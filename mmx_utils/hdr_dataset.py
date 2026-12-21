@@ -20,6 +20,16 @@ import numpy as np
 
 from . import hdr_log as H
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 H3_FRAME_GRID = (22, 39, 56, 73, 90)            # 17n+5
 SIDE_MULTIPLE = 32                              # 16x VAE x 2x2 patch (ai-toolkit get_bucket_divisibility)
 EXPOSURE_MODES = ("p99_to_1", "grey_0.18", "none")
@@ -252,6 +262,7 @@ def _blur_where(img: np.ndarray, mask: np.ndarray, sigma: float) -> np.ndarray:
     k = 2 * int(math.ceil(2 * sigma)) + 1
     out = img.copy()
     for t in range(img.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = cv2.GaussianBlur(mask[t].astype(np.float32), (k, k), sigma)[..., None]
         b = cv2.GaussianBlur(img[t], (k, k), sigma)
         out[t] = img[t] * (1 - m) + b * m

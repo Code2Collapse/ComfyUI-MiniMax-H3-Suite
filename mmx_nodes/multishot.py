@@ -9,6 +9,16 @@ from pathlib import Path
 import torch
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -275,6 +285,7 @@ class MiniMaxH3_MultishotSampler(io.ComfyNode):
 
         nested = _nested_factory()
         for si, prompt in enumerate(shots):
+            _c2c_interrupt_check()  # L9.525 Stop button
             latent, frame_count = mmh3._empty_av_latent(width, height, frames_per_shot)
             exact_chunk = exact_chunk_for_shot(si, 32000)
             if exact_chunk is not None:
@@ -296,6 +307,7 @@ class MiniMaxH3_MultishotSampler(io.ComfyNode):
                 cond = node_helpers.conditioning_set_values(cond, {"minimax_refs": ref_blocks})
             if keyframes:
                 for kf in keyframes:
+                    _c2c_interrupt_check()  # L9.525 Stop button
                     kf["latent"] = video_vae.encode(kf.pop("image"))
                 cond = node_helpers.conditioning_set_values(
                     cond,
@@ -468,6 +480,7 @@ class MiniMaxH3_MultishotMemorySampler(io.ComfyNode):
         import comfy.model_management as _mm
 
         for si, prompt in enumerate(shots):
+            _c2c_interrupt_check()  # L9.525 Stop button
             ctx = []
             if anchor is not None and anchor_frames > 0:
                 ctx.append(anchor)
@@ -487,6 +500,7 @@ class MiniMaxH3_MultishotMemorySampler(io.ComfyNode):
             cond = clip.encode_from_tokens_scheduled(tokens)
             if keyframes:
                 for kf_ in keyframes:
+                    _c2c_interrupt_check()  # L9.525 Stop button
                     kf_["latent"] = video_vae.encode(kf_.pop("image"))
                 cond = node_helpers.conditioning_set_values(
                     cond,

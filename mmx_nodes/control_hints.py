@@ -10,6 +10,16 @@ import torch
 
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -132,6 +142,7 @@ class MiniMaxH3_ControlHints(io.ComfyNode):
         def _work(dev):
             hints_out = []
             for c0 in range(0, b, chunk):
+                _c2c_interrupt_check()  # L9.525 Stop button
                 c1 = min(c0 + chunk, b)
                 chunk_plate = plate[c0:c1].to(dev)
                 chunk_boxes = boxes[c0:c1]

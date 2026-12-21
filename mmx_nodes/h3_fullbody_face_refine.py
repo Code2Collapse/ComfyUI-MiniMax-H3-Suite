@@ -28,6 +28,16 @@ import torch.nn.functional as F
 import folder_paths
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _LOG = logging.getLogger(__name__)
 
 CATEGORY = "MiniMax H3/Face Refine"
@@ -172,6 +182,7 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
 
         crops_l, rects = [], []
         for i in range(b):
+            _c2c_interrupt_check()  # L9.525 Stop button
             cx, cy, side = float(sm_boxes[i, 0]), float(sm_boxes[i, 1]), float(sm_boxes[i, 2])
             side_i = max(64, min(min(w, h), int(round(side))))
             x0 = max(0, min(w - side_i, int(round(cx - side_i * 0.5))))
@@ -246,6 +257,7 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
         rf_hi = max(1.0, float(out.max())) if out.numel() else 1.0
 
         for i in range(b):
+            _c2c_interrupt_check()  # L9.525 Stop button
             x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
             cw, ch = max(4, x1 - x0), max(4, y1 - y0)
             p_roi = np.ascontiguousarray(out[i, y0:y1, x0:x1].cpu().numpy(), dtype=np.float32)

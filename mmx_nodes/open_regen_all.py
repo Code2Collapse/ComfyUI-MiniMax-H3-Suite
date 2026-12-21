@@ -25,6 +25,16 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -59,6 +69,7 @@ def _resize_frames(frames, w, h, chunk=16):
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, w, h)
     out = []
     for s in range(0, frames.shape[0], chunk):
+        _c2c_interrupt_check()  # L9.525 Stop button
         part = frames[s:s + chunk, :, :, :3].movedim(-1, 1).to(torch.float32)
         part = F.interpolate(part, size=(sh, sw), mode="bilinear", align_corners=False,
                              antialias=sw < src_w or sh < src_h)

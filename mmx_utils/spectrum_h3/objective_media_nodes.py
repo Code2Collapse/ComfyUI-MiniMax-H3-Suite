@@ -24,6 +24,16 @@ from .objective_media_bounded import (
     evaluate_objective_media_bounded,
 )
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 LOG = logging.getLogger(__name__)
 
 OBJECTIVE_MEDIA_TYPE = "SPECTRUM_H3_OBJECTIVE_MEDIA"
@@ -902,6 +912,7 @@ def _stage_media_sequential(
             range(0, frames, chunk_frames),
             start=1,
         ):
+            _c2c_interrupt_check()  # L9.525 Stop button
             end = min(frames, start + chunk_frames)
             source_chunk = video[start:end, ..., :3].detach()
             operation_started = time.perf_counter()

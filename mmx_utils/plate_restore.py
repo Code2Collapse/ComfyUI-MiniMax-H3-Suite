@@ -469,6 +469,7 @@ def restore_frames(
     # Pass 1: measure shifts and colour coefficients
     frame_data: list[dict[str, Any]] = []
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         b = boxes[i]
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         plate_crop = out[i, y : y + h, x : x + w, :]

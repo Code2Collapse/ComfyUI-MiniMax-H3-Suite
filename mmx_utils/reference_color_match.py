@@ -10,6 +10,16 @@ import torch.nn.functional as F
 from .temporal import centred_window
 from .color_space import linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _STD_CLAMP = (0.5, 2.0)
 _HIST_BINS = 256
 
@@ -184,6 +194,7 @@ def reference_color_match_frames(
 
     out = images.clone()
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         delta_sm = _temporal_median_stack(corrections, i, temporal_smooth)
         if streaming:
             delta_sm = delta_sm.to(cd)

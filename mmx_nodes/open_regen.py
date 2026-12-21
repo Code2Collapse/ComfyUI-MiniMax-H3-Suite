@@ -39,6 +39,16 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -545,6 +555,7 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, width, height)
     out = []
     for start in range(0, count, chunk):
+        _c2c_interrupt_check()  # L9.525 Stop button
         part = images[start:min(count, start + chunk), :, :, :3].movedim(-1, 1).to(torch.float32)
         if (sw, sh) != (src_w, src_h):
             part = F.interpolate(part, size=(sh, sw), mode="bilinear", align_corners=False,

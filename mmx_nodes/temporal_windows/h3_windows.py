@@ -49,6 +49,16 @@ from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 
 from . import h3_plate
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 WRAPPER_KEY = "minimax_h3_windows"
 TEXT_SOURCE = "minimax_h3_text_source"
 CLIP_TOKENS = 5
@@ -942,6 +952,7 @@ class WindowsWrapper:
                     step_w = [w.to(x.device) for w in spot_weights(spot[0], spot[1], state["k"])]
                     wsum = 1.0
                 for c, ts, w, (y0, y1, x0, x1) in zip(state["conds"], tile_shapes, step_w, boxes):
+                    _c2c_interrupt_check()  # L9.525 Stop button
                     model.latent_shapes = ts
                     xt = comfy.utils.pack_latents([xv[..., y0:y1, x0:x1].contiguous(), xa])[0]
                     guider.conds = c

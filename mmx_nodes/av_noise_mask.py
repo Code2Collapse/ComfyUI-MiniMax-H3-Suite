@@ -21,6 +21,16 @@ from pathlib import Path
 import torch
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -280,6 +290,7 @@ def hard_keyframes(latent, vae, images, positions, indexing="1-based", crop="dis
                              "mask already protects. Move it, or change that mask first.")
     out_v = v.clone()
     for k, i, p in anchors:
+        _c2c_interrupt_check()  # L9.525 Stop button
         z = vae.encode(_resize(images[i:i + 1], w * H3_SPATIAL, h * H3_SPATIAL, crop))
         if getattr(z, "ndim", 0) != 5 or int(z.shape[2]) != 1:
             raise ValueError(f"{what}: keyframe {i + 1} encoded to {tuple(getattr(z, 'shape', ()))}; expected one H3 "

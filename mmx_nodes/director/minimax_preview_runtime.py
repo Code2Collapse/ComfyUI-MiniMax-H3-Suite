@@ -23,6 +23,16 @@ from comfy.taesd.taehv import TAEHV
 import latent_preview
 import server
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 EVENT = "minimax_h3_preview"
 MODEL_FPS = 24.0
 log = logging.getLogger(__name__)
@@ -88,6 +98,7 @@ def encode_frames(images, options):
     count = min(len(images), max(1, int(len(images) * options.preview_fps / MODEL_FPS)))
     frames = []
     for position in range(count):
+        _c2c_interrupt_check()  # L9.525 Stop button
         index = position * len(images) // count
         pixels = images[index].clamp(0, 1).mul(255).round().to(torch.uint8).cpu().numpy()
         image = Image.fromarray(pixels)

@@ -19,6 +19,16 @@ from fractions import Fraction
 
 import torch
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 FPS = 24
 AUDIO_HZ = 40
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
@@ -142,6 +152,7 @@ def resize_frames(images: torch.Tensor, width: int, height: int, crop: str, chun
     from mmx_utils.resample import common_upscale_float  # noqa: WPS433
     out = []
     for s in range(0, int(images.shape[0]), chunk):
+        _c2c_interrupt_check()  # L9.525 Stop button
         x = images[s:s + chunk, ..., :3].movedim(-1, 1)
         out.append(common_upscale_float(x, width, height, "lanczos", crop).movedim(1, -1))
     return torch.cat(out, dim=0)

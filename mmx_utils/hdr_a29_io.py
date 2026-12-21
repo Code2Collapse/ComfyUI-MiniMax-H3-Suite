@@ -13,6 +13,16 @@ from __future__ import annotations
 
 import os
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")          # must precede the first `import cv2`
 
 import json
@@ -428,6 +438,7 @@ def decode_pq_frame(path, index: int = 0) -> np.ndarray:
     D = _deliver()
     with av.open(str(path)) as c:
         for i, fr in enumerate(c.decode(video=0)):
+            _c2c_interrupt_check()  # L9.525 Stop button
             if i < index:
                 continue
             if fr.format.name != "yuv420p10le":

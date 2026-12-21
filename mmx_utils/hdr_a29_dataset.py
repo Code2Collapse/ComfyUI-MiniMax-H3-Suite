@@ -36,6 +36,16 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")          # before any cv2 import (EXR support)
 
 import numpy as np
@@ -739,6 +749,7 @@ def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: floa
         # per video
         peak, above, first = 0.0, 0, None
         for p in frame_files:
+            _c2c_interrupt_check()  # L9.525 Stop button
             fr = torch.from_numpy(reader(p)).float().clamp_min(0.0)
             first = first if first is not None else fr.shape
             peak = max(peak, float(fr.max()))
@@ -751,6 +762,7 @@ def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: floa
 
         def control_frames():
             for p in frame_files:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 fr = torch.from_numpy(reader(p)).float().clamp_min(0.0)
                 sdr, ci = sdr_control(fr, modes[cid], ev, peak=peak)
                 cinfo_box.setdefault("first", ci)
@@ -760,6 +772,7 @@ def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: floa
 
         def target_frames():
             for p in frame_files:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 yield to_u8(HM.encode(torch.from_numpy(reader(p)).float().clamp_min(0.0), ENCODING))
 
         write_mp4(cdir / f"{cid}.mp4", control_frames(), lossless_rgb=False, crf=crf, fps=fps, job=job, size=(w, h))

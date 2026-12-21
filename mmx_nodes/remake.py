@@ -28,6 +28,16 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -180,6 +190,7 @@ def _ref_blocks(vae, source: torch.Tensor, refs: list[torch.Tensor], se: int, re
     blocks = [{"kind": "video", "latent_t": z.shape[2], "latent_h": h // 16, "latent_w": w // 16,
                "ref_audio_t": 0, "latent": z, "audio_latent": None}]
     for r in refs:
+        _c2c_interrupt_check()  # L9.525 Stop button
         rh, rw = int(r.shape[1]), int(r.shape[2])
         pic_se = int(ref_se) if int(ref_se) > 0 else (int(se) if int(se) > 0 else min(h, w))
         tw, th = R.ref_canvas(rh, rw, pic_se)
@@ -372,6 +383,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         blocks = _ref_blocks(vae, source_pass, refs, se, ref_se)
         keyframes = []
         for i, (r, p) in enumerate(zip(refs, pin_list)):
+            _c2c_interrupt_check()  # L9.525 Stop button
             r = _fit_keyframe(r, w, h, i, legacy)
             keyframes.append({"resolved_frame_index": p, "latent": vae.encode(r)})
         za = _audio_latent(audio_vae, audio_pass, nf)
@@ -503,6 +515,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             # Re-attach keyframes mapped to this pass's frame indices (anchor at frame 0)
             keyframes = []
             for i, (r, p) in enumerate(zip(p_refs, p_pins)):
+                _c2c_interrupt_check()  # L9.525 Stop button
                 rk = _fit_keyframe(r, w, h, i, legacy)
                 keyframes.append({"resolved_frame_index": p, "latent": vae.encode(rk)})
             pos = node_helpers.conditioning_set_values(pos, {"minimax_keyframes": keyframes})

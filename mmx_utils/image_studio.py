@@ -14,6 +14,16 @@ import torch.nn.functional as F
 from .h3_constants import CANVAS_MULTIPLE, MAX_PIXELS
 from .h3_grid import decoded_frames_for_latent_t, latent_t_for_frame_count
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 MEBIPIXEL = 1024 * 1024
 NATIVE_MAX_PIXELS = MAX_PIXELS
 REF_IMAGE_SHORT_EDGE = 2048
@@ -501,6 +511,7 @@ def _metric_tensor(frames: torch.Tensor, max_side: int = 512, chunk_size: int = 
     nw = max(16, int(round(w * scale)))
     chunks = []
     for chunk in samples.split(max(1, int(chunk_size)), dim=0):
+        _c2c_interrupt_check()  # L9.525 Stop button
         chunk = chunk.float()
         chunk = F.interpolate(
             chunk,

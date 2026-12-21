@@ -39,6 +39,16 @@ try:  # L9.608 X67: float (HDR-safe) lanczos; the package import first, the test
 except ImportError:  # pragma: no cover - mmx_nodes imported as a top-level package
     from mmx_utils.resample import common_upscale_float
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 CATEGORY = "MiniMax H3/Image Edit Pro"
 
 CANVAS_MULTIPLE = 32
@@ -396,6 +406,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         ref_sizes = []
         source_latent = None
         for idx, im in enumerate(raw_imgs):
+            _c2c_interrupt_check()  # L9.525 Stop button
             ih, iw = int(im.shape[1]), int(im.shape[2])
             vw, vh = _size_short_edge(iw, ih, VISION_SHORT_EDGE, VISION_SHORT_EDGE)
             vision_images.append(_resize_bhwc(im, vw, vh))

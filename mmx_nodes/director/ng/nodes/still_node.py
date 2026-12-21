@@ -12,6 +12,16 @@ from .context_nodes import CATEGORY
 from .director_node import NGChunk
 
 
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 def _job(chunk):
     return chunk[0] if isinstance(chunk, list) else chunk
 
@@ -57,6 +67,7 @@ class NGStillCollect(io.ComfyNode):
         vae = vae[0]
         pictures, saved = [], []
         for latent, job in zip(latents, chunks):
+            _c2c_interrupt_check()  # L9.525 Stop button
             still, context = _still(job), job.project.context
             image = stills.decode(vae, latent)
             if still.source and still.mask:

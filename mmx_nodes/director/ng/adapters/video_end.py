@@ -11,6 +11,16 @@ from ..core.limits import FPS
 from .probe import video_duration
 
 
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
+
 def tail_frames(source, start_s, end_s, count):
     """Resample a bounded tail at H3's clock, including the actual final source frame."""
     path = input_path(source)
@@ -26,6 +36,7 @@ def tail_frames(source, start_s, end_s, count):
         container.seek(int((origin + max(start_s, first - 1 / FPS)) / stream.time_base), stream=stream, backward=True)
         candidates, times = [], []
         for frame in container.decode(stream):
+            _c2c_interrupt_check()  # L9.525 Stop button
             time = float(frame.time) - origin if frame.time is not None else None
             if time is None or time < start_s - 1e-7:
                 continue

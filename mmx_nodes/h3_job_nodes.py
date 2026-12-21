@@ -35,6 +35,16 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -1274,6 +1284,7 @@ def add_references(bank: dict | None, images: torch.Tensor, roles: list[str], fo
     (Hamming distance <= ``near_max`` from an earlier entry = a near duplicate), size, the saved PNG."""
     entries = [dict(e) for e in (bank or {}).get("entries") or []]
     for i in range(int(images.shape[0])):
+        _c2c_interrupt_check()  # L9.525 Stop button
         q = _q16(images[i])
         sha = hashlib.sha256(q.tobytes() + str(q.shape).encode()).hexdigest()
         dh = dhash64(images[i])

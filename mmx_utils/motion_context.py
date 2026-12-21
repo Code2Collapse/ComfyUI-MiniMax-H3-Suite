@@ -29,6 +29,16 @@ try:
 except ImportError:
     torchaudio = None
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _LOG = logging.getLogger("mmx_motion_context")
 
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
@@ -299,6 +309,7 @@ def apply_motion_context(
     elif video_src == "pixels":
         blocks, offsets = [], []
         for i in range(n):
+            _c2c_interrupt_check()  # L9.525 Stop button
             blocks.append(vae.encode(tail[i:i + 1]))
             offsets.append(i)
         span = n

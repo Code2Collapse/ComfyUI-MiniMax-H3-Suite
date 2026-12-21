@@ -321,6 +321,7 @@ def _correct_exposure(images, seams, edit_points, mode, method, strength,
             _say("[H3-Seam] Anchor segment has too few valid pixels, skipping exposure correction\n[H3-Seam] 锚点段有效像素不足，跳过曝光修正")
             return logs
         for i in range(1, len(micro)):
+            _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
             s, e = micro[i]
             if edit[i - 1] not in seam_set:
                 continue
@@ -334,6 +335,7 @@ def _correct_exposure(images, seams, edit_points, mode, method, strength,
             logs.append((edit[i - 1], s, e, a, b, warn))
         return logs
     for i in range(1, len(micro)):
+        _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         s, e = micro[i]
         bnd = edit[i - 1]
         if bnd not in seam_set:

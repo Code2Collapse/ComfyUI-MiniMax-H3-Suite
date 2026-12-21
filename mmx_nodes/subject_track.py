@@ -24,6 +24,16 @@ import torch
 import torch.nn.functional as F
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -424,6 +434,7 @@ class _Source:
     def read(self, lo: int, hi: int) -> torch.Tensor:
         out = []
         for a in range(lo, hi, 16):
+            _c2c_interrupt_check()  # L9.525 Stop button
             b = min(hi, a + 16)
             if self.media is not None:
                 arr = _reader.read(self.media, list(range(a, b)), fmt="float32")[..., :3]

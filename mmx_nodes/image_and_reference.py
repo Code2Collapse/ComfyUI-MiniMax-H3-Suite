@@ -23,6 +23,16 @@ from pathlib import Path
 
 from comfy_api.latest import io
 
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    try:
+        import comfy.model_management as _c2c_mm
+    except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+        return
+    _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
@@ -270,6 +280,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                                    "out). Set image_batches to 'every image' to use them all.")
             singles = [img[i:i + 1] for i in range(count)] if image_batches == IMAGE_BATCHES[1] else [img[:1]]
             for single in singles:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 h, w = int(single.shape[1]), int(single.shape[2])
                 scale = reference_scale(width, height, w, h, ref_image_size)
                 tw, th = canvas_size(w, h, scale)
@@ -285,6 +296,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
 
         ref_video_audios = ref_video_audios or {}
         for name, video_frames in (ref_videos or {}).items():
+            _c2c_interrupt_check()  # L9.525 Stop button
             if video_frames is None:
                 continue
             soundtrack = ref_video_audios.get(soundtrack_key(name))
@@ -361,6 +373,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
         payload: dict = {}
         if keyframes:
             for kf in keyframes:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 kf["latent"] = vae.encode(kf.pop("image"))
             payload["minimax_keyframes"] = keyframes
         if ref_blocks:
