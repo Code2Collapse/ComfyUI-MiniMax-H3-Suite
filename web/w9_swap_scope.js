@@ -439,6 +439,17 @@ app.registerExtension({
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);
       if (this.size[0] < NODE_MIN_W) this.size[0] = NODE_MIN_W;
+      // L9.601: brand-new nodes from menu/search default to openpose_dots while restored/saved
+      // workflows (which call onConfigure right after onNodeCreated) keep their saved swap_lines.
+      queueMicrotask(() => {
+        if (this.__c2cRestored) return;
+        const w = widgetByName(this, "render_style");
+        if (w && w.value === "swap_lines") {
+          w.value = "openpose_dots";
+          try { w.callback?.(w.value, app.canvas, this); } catch (_e) { /* ignore */ }
+          this.setDirtyCanvas?.(true, true);
+        }
+      });
       try { build(this); } catch (_e) { /* a broken diagram must not kill the node */ }
       return r;
     };
@@ -455,6 +466,7 @@ app.registerExtension({
 
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...a) {
+      this.__c2cRestored = true;
       const r = onConfigure?.apply(this, a);
       this[STATE]?.paint?.();
       try { if (this[STATE] && LAST.has(lastKey(this))) showResult(this[STATE], this, LAST.get(lastKey(this))); } catch (_e) { /* display only */ }
