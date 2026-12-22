@@ -19,14 +19,16 @@ from typing import Any, Callable
 
 from mmx_utils import llm_http as L
 
+from .core_clip import CORE_CLIP
 from .modes import WriterError
 from .text import strip_thinking
 
 TEMPLATE = "template (no LLM)"
 HF_LOCAL = "huggingface transformers (local)"
 GGUF_LOCAL = "gguf llama.cpp (local)"
+# L9.468: CORE_CLIP appended last (a saved combo value is a string, so appending keeps every old workflow).
 PROVIDERS: tuple[str, ...] = (TEMPLATE, HF_LOCAL, GGUF_LOCAL, L.OLLAMA, L.OPENAI_COMPAT, L.OPENAI, L.ANTHROPIC,
-                              L.GEMINI)
+                              L.GEMINI, CORE_CLIP)
 HTTP_PROVIDERS: tuple[str, ...] = (L.OLLAMA, L.OPENAI_COMPAT, L.OPENAI, L.ANTHROPIC, L.GEMINI)
 LOCAL_PROVIDERS: tuple[str, ...] = (HF_LOCAL, GGUF_LOCAL)
 
@@ -47,6 +49,7 @@ class Settings:
     gguf_gpu_layers: int = -1
     context_tokens: int = 16384
     downloads: str = "download if missing"
+    clip: Any = None                # L9.468 core_clip: the CLIP object from the node's socket (never serialized)
 
 
 def _b64(data: bytes) -> str:
@@ -231,6 +234,9 @@ class HttpProvider:
 
 
 def open_provider(settings: Settings, progress: Callable[[str], None]):
+    if settings.provider == CORE_CLIP:
+        from .core_clip import CoreClipProvider
+        return CoreClipProvider(settings.clip, progress)
     if settings.provider in HTTP_PROVIDERS:
         return HttpProvider(settings, progress)
     if settings.provider == HF_LOCAL:
