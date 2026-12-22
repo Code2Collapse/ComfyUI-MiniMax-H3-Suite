@@ -27,6 +27,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt  # noqa: E402
 from mmx_utils.context_taper import (  # noqa: E402
     LATENT_SAFE_RUNS,
     POC_BLOCK,
@@ -99,6 +100,7 @@ def taper_frames(images, tail_frames, alpha, alpha_end, ramp_frames, seed, patte
     start = available - n
     alphas = []
     for position in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop button
         amount = alpha_for(position, n, float(alpha), float(alpha_end), ramp)
         alphas.append(amount)
         noise = _block_noise(pattern, grid_w, grid_h, yi, xi, rng, gen).to(device=out.device, dtype=out.dtype)

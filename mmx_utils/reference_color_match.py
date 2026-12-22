@@ -171,6 +171,7 @@ def reference_color_match_frames(
     per_frame: list[dict[str, Any]] = []
 
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         frame = images[i].to(cd) if streaming else images[i]
         em_i = em[i].to(cd) if streaming else em[i]
         lin = srgb_to_linear(frame[..., :3])

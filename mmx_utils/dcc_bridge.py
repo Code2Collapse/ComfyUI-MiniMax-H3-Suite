@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import torch
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 SIM_TYPES = ("fire", "smoke", "fluid", "cloth", "rigid_body", "crowd")
 INTERACTION_MODES = ("fully_preserved", "attribute_transfer", "reference")
 
@@ -324,6 +326,7 @@ def load_exr_sequence(exr_sequence: str, aov_layer: str = "", subimage: int = 0,
     legacy = not (aov_layer or "").strip() and int(subimage) == 0
     frames, infos = [], []
     for p in paths:
+        _c2c_check_interrupt()  # L9.525 Stop button
         if legacy:
             frames.append(read_exr_plane(p))
             infos.append({"subimage": 0, "layer": "", "channels": [], "dropped": [], "format": "", "colorspace": ""})

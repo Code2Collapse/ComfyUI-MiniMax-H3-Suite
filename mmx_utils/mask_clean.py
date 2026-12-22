@@ -6,6 +6,8 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 
 def _temporal(x: torch.Tensor, frames: int, op: str) -> torch.Tensor:
     if frames <= 0 or x.shape[0] < 2:
@@ -56,6 +58,7 @@ def _dilate_cv2(mask: torch.Tensor, radius: int):
     arr = mask.detach().to(device="cpu", dtype=torch.float32).contiguous().numpy()  # never .numpy() off-CPU
     out = np.empty_like(arr)
     for i in range(arr.shape[0]):
+        _c2c_check_interrupt()  # L9.525 Stop button
         out[i] = cv2.dilate(arr[i], k, iterations=int(radius), borderType=cv2.BORDER_CONSTANT,
                             borderValue=-float("inf"))
     return torch.from_numpy(out).to(device=mask.device, dtype=mask.dtype)

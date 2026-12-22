@@ -11,6 +11,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 from .affine_transform import affine_crop
 from .feather_composite import gaussian_blur_mask, subject_region_mask
 from .transform_types import H3Transform
@@ -504,6 +506,7 @@ def track_face_crop(
     preview = images[..., :3].clone()
 
     for i in range(b):
+        _c2c_check_interrupt()  # L9.525 Stop button
         bh = sz[i] * crop_factor
         bw = bh * aspect
         if bw > w:

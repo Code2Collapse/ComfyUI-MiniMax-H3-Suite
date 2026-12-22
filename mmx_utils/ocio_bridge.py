@@ -11,6 +11,8 @@ from typing import Literal
 import numpy as np
 import torch
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 from .ocio_config import (
     OCIO_AVAILABLE,
     OCIOColorSpaceError,
@@ -206,6 +208,7 @@ def transform_image_batch(
     for start in range(0, b, chunk_size):
         end = min(start + chunk_size, b)
         for i in range(start, end):
+            _c2c_check_interrupt()  # L9.525 Stop button
             plane = image[i].detach().cpu().numpy()
             outputs.append(
                 apply_bridge_plane(
