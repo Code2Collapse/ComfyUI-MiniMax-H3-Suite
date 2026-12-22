@@ -36,7 +36,10 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
                 io.String.Input("thresholds", multiline=True, default="", optional=True,
                                 tooltip='Optional JSON: {"neutral_pct": 1.0, "max_worse": {"clipped_fraction": '
                                         '0.002, ...}}. max_worse = largest allowed worsening per guard metric (merged '
-                                        'over the defaults: clipping, banding, flicker, drift). Empty = defaults.'),
+                                        'over the defaults: clipping, banding, flicker, drift). Empty = defaults. '
+                                        'Also optional (L9.422): "max_worse_pct" {metric: % of A}, "direction" '
+                                        '{metric: "higher"|"lower"}, "metrics" {name: {"direction", "eps", "label"}} '
+                                        'for extra numeric keys.'),
                 # L9.450 #17 - appended, optional; "off" = outputs and ui exactly as before
                 io.Combo.Input("golden_mode", options=list(GOLDEN_MODES), default="off", optional=True,
                                tooltip="Golden-frame regression: 'compare to golden' checks B against a stored golden "
