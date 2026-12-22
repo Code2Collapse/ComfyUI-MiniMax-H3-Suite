@@ -20,6 +20,8 @@ from typing import Any
 
 import torch
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 REGISTRY_KIND = "mmx_tagged_references"
 VERSION = 1
 TAG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
@@ -49,6 +51,7 @@ def tensor_fingerprint(value: torch.Tensor) -> str:
     d.update(str(tuple(int(s) for s in value.shape)).encode("ascii"))
     d.update(str(value.dtype).encode("ascii"))
     for chunk in (value.detach().split(8, dim=0) if value.ndim else (value.detach(),)):
+        _c2c_check_interrupt()  # L9.525 Stop button
         cpu = chunk.to(device="cpu").contiguous()
         if cpu.numel():
             d.update(memoryview(cpu.float().numpy() if cpu.dtype == torch.bfloat16 else cpu.numpy()).cast("B"))

@@ -312,6 +312,7 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
     frames, first = [], ""
     with torch.no_grad():
         for i in range(d.shape[0]):
+            _c2c_interrupt_check()  # L9.525 Stop button
             o, rep = HM.gain_map_join(d[i:i + 1], r[i:i + 1], float(eps), int(radius), float(guide_eps))
             frames.append(o)
             first = first or rep
@@ -398,8 +399,10 @@ def tpdf_dither16(x: torch.Tensor, seed: int = 0) -> torch.Tensor:
     g_b = torch.Generator(device="cpu").manual_seed(int(seed))
     n = rows.shape[1]
     for _ in range(rows.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         torch.rand(n, generator=g_b)       # skip the first draw (same piece sizes = same stream)
     for i in range(rows.shape[0]):
+        _c2c_interrupt_check()  # L9.525 Stop button
         tri = (torch.rand(n, generator=g_a) - torch.rand(n, generator=g_b)).to(x.device, torch.float32)
         flat[i] = _dither_chunk(rows[i], tri)
     return out

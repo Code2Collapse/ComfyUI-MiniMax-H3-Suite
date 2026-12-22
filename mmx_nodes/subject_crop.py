@@ -96,6 +96,7 @@ def _debug_summary(binary, boxes, scale, sel, info, output_size):
     worst = []
     img_h, img_w = binary.shape[1:]
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop button
         ys, xs = binary[i].nonzero()
         if len(xs) == 0:
             worst.append(np.nan)

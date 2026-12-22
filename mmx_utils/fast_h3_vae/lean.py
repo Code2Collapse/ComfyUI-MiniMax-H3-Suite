@@ -1,8 +1,9 @@
 # PORTED FROM: https://github.com/rdh9616/ComfyUI-Open-H3-Regenerate@46ff778 fast_vae_lean.py (Apache-2.0)
 # Copyright 2026 rdh9616. Licensed under the Apache License, Version 2.0 (THIRD_PARTY_LICENSES/
 # ComfyUI-Open-H3-Regenerate-LICENSE.txt / -NOTICE.txt).
-# Modified by Code2Collapse, 2026-11: file moved to mmx_utils/fast_h3_vae/lean.py; only the import of the decoder
-# changed (.fast_vae_decoder -> .decoder). Distributed as part of a GPL-3.0 work.
+# Modified by Code2Collapse, 2026-11: file moved to mmx_utils/fast_h3_vae/lean.py; the import of the decoder changed
+# (.fast_vae_decoder -> .decoder). 2026-12 (L9.525): a Stop-button check at the top of _layer's per-frame q/k/v loop.
+# Distributed as part of a GPL-3.0 work.
 """Memory-lean forward for NVIDIA's fast H3 VAE decoder (fast_vae_decoder.py, unchanged).
 
 The reference plain-PyTorch forward builds full-clip temporaries every layer (zero-padded q/k/v windows, padded block
@@ -20,6 +21,8 @@ from __future__ import annotations
 
 import torch
 from torch.nn import functional as F
+
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
 from .decoder import NonCausalViTDecoder, OUT_CH, PATCH, PATCH_T, _apply_qk_norm, _apply_rotary_pos_emb_impl
 
@@ -58,6 +61,7 @@ class LeanNonCausalViTDecoder(NonCausalViTDecoder):
         # dtype (bf16 under autocast, as in the reference) — never a clip-sized fused qkv
         qs = ks = vs = None
         for t in range(T):
+            _c2c_check_interrupt()  # L9.525 Stop button
             h = blk.norm1(x[:, t].float()).to(x.dtype)
             qt, kt, vt = blk.attn.to_qkv(h).view(B, H, W, nh_, 3 * self.dh).chunk(3, -1)
             if blk.attn.norm_q is not None:
