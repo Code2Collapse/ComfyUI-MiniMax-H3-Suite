@@ -7,6 +7,10 @@ Each folder is one clip: its images (png / jpg / jpeg / webp / bmp / tif / tiff)
 (RGB 8-bit or 16-bit, alpha dropped). Writes <out>.md (table + verdict) and <out>.json ({a, b, verdict}) and prints
 the table. Deterministic: same frames -> byte-identical outputs (CPU float32, sorted keys). Exit code 0 = PASS,
 1 = FAIL (a guard metric got worse beyond its threshold), 2 = bad input.
+
+--a / --b may also be metrics .json files (L9.422 W1.1): a ColorQC metrics_json, a recorded golden, or a
+{"c2c_metrics_suite": 1, "items": {...}} suite (both sides suites -> one row per item). JSON-only A/B needs no torch:
+python mmx_utils/quality_ab.py A.json B.json.
 """
 from __future__ import annotations
 
@@ -59,26 +63,44 @@ def measure_folder(folder: Path) -> dict:
     return json.loads(json.dumps(asdict(metrics)))
 
 
+def load_side(path: Path) -> tuple[str, dict]:
+    """L9.422 W1.1: a folder is measured (ColorQC); a .json file is read as metrics ('single') or a suite."""
+    if path.is_file() and path.suffix.lower() == ".json":
+        from mmx_utils.quality_ab import load_metrics_file
+
+        return load_metrics_file(str(path))
+    if not path.is_dir():
+        raise ValueError(f"{path}: not a folder of frames or a .json metrics file")
+    return "single", measure_folder(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--a", required=True, type=Path, help="folder of frames for render A (baseline)")
-    ap.add_argument("--b", required=True, type=Path, help="folder of frames for render B (candidate)")
+    ap.add_argument("--a", required=True, type=Path, help="folder of frames for render A (baseline), or a metrics "
+                    ".json file (ColorQC metrics_json / golden / c2c_metrics_suite)")
+    ap.add_argument("--b", required=True, type=Path, help="folder of frames for render B (candidate), or a metrics "
+                    ".json file")
     ap.add_argument("--thresholds", default="", help="JSON string or path to a JSON file (see H3 Quality A/B)")
     ap.add_argument("--out", type=Path, help="output stem: writes <out>.md and <out>.json")
     args = ap.parse_args(argv)
 
-    from mmx_utils.quality_ab import compare, to_markdown
+    from mmx_utils.quality_ab import compare, compare_suite, suite_to_markdown, to_markdown
 
     try:
         th = args.thresholds
         if th and Path(th).is_file():
             th = Path(th).read_text(encoding="utf-8")
-        ma, mb = measure_folder(args.a), measure_folder(args.b)
-        result = compare(ma, mb, th or None)
+        ka, ma = load_side(args.a)
+        kb, mb = load_side(args.b)
+        if ka != kb:
+            raise ValueError(f"--a is a {ka} and --b is a {kb}; both must be single clips or both suites")
+        result = compare_suite(ma, mb, th or None) if ka == "suite" else compare(ma, mb, th or None)
     except (ValueError, OSError) as exc:
         print(f"quality_ab: {exc}", file=sys.stderr)
         return 2
-    table = to_markdown(result, args.a.name or "A", args.b.name or "B")
+    name_a = (args.a.stem if args.a.is_file() else args.a.name) or "A"
+    name_b = (args.b.stem if args.b.is_file() else args.b.name) or "B"
+    table = (suite_to_markdown(result, name_a, name_b) if ka == "suite" else to_markdown(result, name_a, name_b))
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         Path(str(args.out) + ".md").write_text(table + "\n", encoding="utf-8", newline="\n")
