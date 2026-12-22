@@ -20,12 +20,15 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.h3_writer import assembly, catalog, guides, media, pipeline, template
+from mmx_utils.h3_writer import binding as BN  # noqa: E402
+from mmx_utils.h3_writer import brief_json as BJ  # noqa: E402
 from mmx_utils.h3_writer import downloads as dl  # noqa: E402
 from mmx_utils.h3_writer import judge as J  # noqa: E402
 from mmx_utils.h3_writer import json_prompt as JP  # noqa: E402
 from mmx_utils.h3_writer.hf_local import DEVICES, DTYPES, QUANTIZATIONS  # noqa: E402
 from mmx_utils.h3_writer.modes import ASPECT_RATIOS, MODES, WriterError, mode_for  # noqa: E402
 from mmx_utils.h3_writer.providers import (  # noqa: E402
+    CORE_CLIP,
     GGUF_LOCAL,
     HF_LOCAL,
     HTTP_PROVIDERS,
@@ -37,7 +40,8 @@ from mmx_utils.h3_writer.providers import (  # noqa: E402
 from mmx_utils.llm_http import OFFLINE_ENV, offline, scrub  # noqa: E402
 
 DEFAULT_NEGATIVE = "blurry, low quality, distorted faces, extra limbs, flicker, watermark, subtitles, garbled text"
-_LLM = [p for p in PROVIDERS if p != TEMPLATE]
+_LLM = [p for p in PROVIDERS if p not in (TEMPLATE, CORE_CLIP)]
+_GEN = _LLM + [CORE_CLIP]          # every provider that generates text (core_clip has no model_id / downloads)
 _LOCAL = [HF_LOCAL, GGUF_LOCAL]
 _HTTP = list(HTTP_PROVIDERS)
 _EDIT_MODES = [m for m in MODES if m.split(" - ")[0] in ("V2V edit", "Replacement", "Continuation")]
@@ -133,25 +137,25 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 io.Combo.Input("media_to_model", options=list(pipeline.MEDIA_CHOICES),
                                default=pipeline.MEDIA_CHOICES[0],
                                tooltip="What the model receives besides the reference labels.",
-                               extra_dict=_show(*_LLM)),
+                               extra_dict=_show(*_GEN)),
                 io.Int.Input("video_samples", default=6, min=2, max=24,
                              tooltip="Frames on each video's contact sheet."),
                 io.Float.Input("temperature", default=1.0, min=0.0, max=2.0, step=0.05,
                                tooltip="Sampling temperature of the model's reply (top_p 0.95); the one repair "
                                        "request always uses 0.3.",
-                               extra_dict=_show(*_LLM, section="Advanced")),
+                               extra_dict=_show(*_GEN, section="Advanced")),
                 io.Int.Input("max_tokens", default=2048, min=256, max=16384,
                              tooltip="Most tokens the model may reply with. A reply cut off at this limit is an "
                                      "error: raise it.",
-                             extra_dict=_show(*_LLM, section="Advanced")),
+                             extra_dict=_show(*_GEN, section="Advanced")),
                 # control_after_generate=False: the frontend would otherwise add a "randomize" control to any
                 # input named seed, so every queue would ask the model again and the prompt would never be cached.
                 io.Int.Input("seed", default=0, min=0, max=2**31 - 1, control_after_generate=False,
                              tooltip="Change it for a different reply from the same inputs.",
-                             extra_dict=_show(*_LLM, section="Advanced")),
+                             extra_dict=_show(*_GEN, section="Advanced")),
                 io.Boolean.Input("repair", default=True,
                                  tooltip="When an objective format check fails, ask the model for one correction.",
-                                 extra_dict=_show(*_LLM, section="Advanced")),
+                                 extra_dict=_show(*_GEN, section="Advanced")),
                 io.Int.Input("timeout_s", default=180, min=5, max=1800,
                              tooltip="Longest wait for one reply (HTTP request or llama.cpp child process).",
                              extra_dict=_show(*_HTTP, GGUF_LOCAL, section="Provider")),
@@ -160,7 +164,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                              extra_dict=_show(*_HTTP, section="Provider")),
                 io.String.Input("system_prompt_override", default="", multiline=True,
                                 tooltip="Blank = the ported mode instructions.",
-                                extra_dict=_show(*_LLM, section="Advanced")),
+                                extra_dict=_show(*_GEN, section="Advanced")),
                 io.String.Input("negative", default="", multiline=True,
                                 tooltip="Blank = a short default negative.", extra_dict={"c2c_section": "Advanced"}),
                 io.Boolean.Input("keep_plate_audio", default=True,
@@ -200,6 +204,20 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                        "prompt as validated JSON (C2C schema c2c.h3_prompt.v1: its own section "
                                        "names, mode, references, negative). No community JSON schema exists; "
                                        "a model reply that is already JSON is repaired (fences, trailing commas)."),
+                # L9.468 (H3 / core_clip / H1): appended last AND optional, defaults keep every old output byte for byte.
+                io.Combo.Input("prompt_structure", options=list(BJ.STRUCTURES), default=BJ.DIRECT, optional=True,
+                               tooltip="direct = as before. brief -> JSON -> prompt = the brief is first split into "
+                                       "JSON (subjects, <Picture N> bindings, action beats with timing, camera, "
+                                       "lighting / colour, audio, negatives as NegPiP terms), then the prompt is "
+                                       "written from that JSON (BRIEF_JSON output). A brief that is such a JSON is "
+                                       "used as written."),
+                io.Clip.Input("clip", optional=True,
+                              tooltip="core CLIP provider: the H3 text encoder already loaded for conditioning "
+                                      "(Gemma 4 / Qwen3-VL). It writes the prompt itself - no extra download."),
+                io.Conditioning.Input("audit_conditioning", optional=True,
+                                      tooltip="Optional check: the Reference to Video conditioning. The report warns "
+                                              "when the prompt names pictures / videos but no reference latent is "
+                                              "attached (no VAE connected). Nothing is changed."),
             ],
             outputs=[
                 io.String.Output("prompt", display_name="PROMPT",
@@ -217,6 +235,10 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 io.Float.Output("adherence_score", display_name="ADHERENCE",
                                 tooltip="Judge adherence: 0..1 over the scored clauses (camera clauses are not "
                                         "scored). -1 = NOT RUN (no frames, unparseable reply, or writing)."),
+                io.String.Output("brief_json", display_name="BRIEF_JSON",
+                                 tooltip="prompt_structure = brief -> JSON -> prompt: the structured brief the prompt "
+                                         "was written from (schema c2c.h3_brief.v1; negatives.negpip feeds the NegPiP "
+                                         "node's terms). Blank otherwise."),
             ],
         )
 
@@ -229,7 +251,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 system_prompt_override="", negative="", keep_plate_audio=True, images=None, images_2=None,
                 images_3=None, video=None, video_frames=None, video_frames_fps=24.0, audio=None, task=J.WRITE,
                 judge_frames=None, judge_prompt="", judge_samples=8,
-                output_format=JP.TEXT) -> io.NodeOutput:
+                output_format=JP.TEXT, prompt_structure=BJ.DIRECT, clip=None,
+                audit_conditioning=None) -> io.NodeOutput:
         t0 = time.perf_counter()
         report: list[str] = []
         notes: list[str] = []
@@ -241,7 +264,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
                                   model_id, base_url, api_key_env, timeout_s, retries, device, dtype, quantization,
                                   trust_remote_code, gguf_gpu_layers, context_tokens, downloads, seed, max_tokens,
-                                  unload_after, t0)
+                                  unload_after, t0, clip=clip)
             refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
                                             int(video_samples), notes)
             if m.key in ("V2VEdit", "Replacement", "Continuation") and keep_plate_audio:
@@ -251,12 +274,18 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                     notes.append("plate audio: not added - the 3-audio / 12-reference limit is reached")
             refs = assembly.validate(m, brief, float(duration_seconds), aspect_ratio, refs, notes)
             negative_out = negative.strip() or DEFAULT_NEGATIVE
+            structured = prompt_structure == BJ.STRUCTURED
+            brief_obj = None
+            brief_for = brief
 
             if provider == TEMPLATE:
                 for r in refs:
                     r.sent = False
-                prompt = template.write(m, brief, float(duration_seconds), refs)
-                assembled = assembly.build(m, brief, float(duration_seconds), aspect_ratio, refs,
+                if structured:
+                    brief_obj, brief_for, negative_out = _structure(None, brief, m, duration_seconds, refs,
+                                                                    negative_out, notes, max_tokens, seed)
+                prompt = template.write(m, brief_for, float(duration_seconds), refs)
+                assembled = assembly.build(m, brief_for, float(duration_seconds), aspect_ratio, refs,
                                            {"base": guides.BUILTIN_BASE, "reference": guides.BUILTIN_REFERENCE},
                                            send_visual=False, send_audio=False)
                 audit = pipeline.audit(prompt, assembled)
@@ -264,21 +293,27 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 report.extend("reference: " + r.manifest_line() for r in refs)
                 report.extend(notes)
                 report.append(_audit_line(audit))
+                report.extend(_binding_lines(m, prompt, refs, audit_conditioning))
                 prompt = _format(prompt, output_format, m, duration_seconds, aspect_ratio, refs, negative_out, report)
                 report.append(f"time: {time.perf_counter() - t0:.2f} s")
-                return io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE)
+                return io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE,
+                                     BJ.dumps(brief_obj) if brief_obj is not None else "")
 
             if provider in HTTP_PROVIDERS and offline():
                 raise WriterError(f"{OFFLINE_ENV} is set (no network): {provider} is not used. Pick template (no LLM) "
                                   f"or a local provider, or unset {OFFLINE_ENV}.")
             progress = dl.Progress(_node_id(), report)
             settings = _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device,
-                                 dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads)
+                                 dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads,
+                                 clip=clip)
             report.append(f"H3 Prompt Writer - {m.label} - {provider}")
             prov = open_provider(settings, progress)
             secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
             send_visual, send_audio, media_notes = pipeline.media_plan(prov, refs, media_to_model)
             notes.extend(media_notes)
+            if structured:
+                brief_obj, brief_for, negative_out = _structure(prov, brief, m, duration_seconds, refs, negative_out,
+                                                                notes, max_tokens, seed)
 
             gdir = dl.guide_dir()
             allow_fetch = dl.downloads_allowed(downloads)
@@ -290,7 +325,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                           + (f" (+ shared base rules: {base_src})" if m.guide == "reference" else ""))
             report.extend("guide note: " + n for n in guide_notes)
 
-            assembled = assembly.build(m, brief, float(duration_seconds), aspect_ratio, refs,
+            assembled = assembly.build(m, brief_for, float(duration_seconds), aspect_ratio, refs,
                                        {"base": base_text, "reference": ref_text,
                                         "base_official": base_src.startswith("official")},
                                        system_prompt_override, send_visual, send_audio)
@@ -306,6 +341,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                           f"{sent_aud} audio clip(s)" + (" ; custom system prompt" if assembled["system_custom"] else ""))
             report.extend(notes)
             report.append(_audit_line(result["audit"]))
+            report.extend(_binding_lines(m, result["prompt"], refs, audit_conditioning))
             if result["repair_attempted"]:
                 report.append(f"repair: {result['repair_method']} for {result['repair_reason']} - "
                               + ("applied" if result["repair_applied"] else f"not applied ({result['repair_failure']})"))
@@ -317,7 +353,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             out_prompt = _format(result["prompt"], output_format, m, duration_seconds, aspect_ratio, refs,
                                  negative_out, report)
             text = "\n".join(scrub(line, secret) for line in report)
-            return io.NodeOutput(out_prompt, negative_out, text, "", J.NOT_RUN_SCORE)
+            return io.NodeOutput(out_prompt, negative_out, text, "", J.NOT_RUN_SCORE,
+                                 scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else "")
         except WriterError as e:
             raise RuntimeError("H3 Prompt Writer: " + scrub(e.message, secret)) from None
         finally:
@@ -330,7 +367,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
     @classmethod
     def _judge(cls, provider, brief, judge_prompt, judge_frames, samples, negative, model_preset, model_id, base_url,
                api_key_env, timeout_s, retries, device, dtype, quantization, trust_remote_code, gguf_gpu_layers,
-               context_tokens, downloads, seed, max_tokens, unload_after, t0) -> io.NodeOutput:
+               context_tokens, downloads, seed, max_tokens, unload_after, t0, clip=None) -> io.NodeOutput:
         """Judge adherence (L9.468). Local or explicitly chosen providers only; the node never re-queues itself."""
         negative_out = negative.strip() or DEFAULT_NEGATIVE
         prompt = (judge_prompt or "").strip() or (brief or "").strip()
@@ -351,7 +388,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                       + (f" - {rep['reason']}" if rep.get("reason") else ""),
                                       f"time: {time.perf_counter() - t0:.2f} s"]
             return io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),
-                                 scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc))
+                                 scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc), "")
 
         if total < 1:
             return done(J.not_run("judge_frames is not connected or empty (zero frames)", clauses), prompt, [])
@@ -362,7 +399,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                               f"unset {OFFLINE_ENV}.")
         report: list[str] = []
         settings = _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device,
-                             dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads)
+                             dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads,
+                             clip=clip)
         prov = open_provider(settings, dl.Progress(_node_id(), report))
         secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
         try:
@@ -397,7 +435,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
 
 
 def _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device, dtype,
-              quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads) -> Settings:
+              quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads, clip=None) -> Settings:
     preset = catalog.lookup(model_preset) if provider in (HF_LOCAL, GGUF_LOCAL) else None
     if preset is not None and preset.get("provider") != ("hf" if provider == HF_LOCAL else "gguf"):
         raise WriterError(f"The preset {model_preset} is a {preset.get('provider').upper()} model; pick the "
@@ -409,7 +447,44 @@ def _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s
                     api_key_env=api_key_env, timeout_s=float(timeout_s), retries=int(retries),
                     device=device, dtype=dtype, quantization=quantization,
                     trust_remote_code=bool(trust_remote_code), gguf_gpu_layers=int(gguf_gpu_layers),
-                    context_tokens=int(context_tokens), downloads=downloads)
+                    context_tokens=int(context_tokens), downloads=downloads, clip=clip)
+
+
+def _structure(prov, brief, m, duration, refs, negative_out, notes, max_tokens, seed):
+    """L9.468 H3: brief -> validated JSON -> rendered brief. (obj, rendered brief, negative with the JSON's terms)."""
+    obj = BJ.from_text(brief)
+    if obj is not None:
+        notes.append("brief JSON: the brief is a c2c.h3_brief.v1 object - used as written")
+    elif prov is None:
+        obj = BJ.parse_brief(brief, m, float(duration), refs)
+        notes.append("brief JSON: deterministic parser (no LLM)")
+    else:
+        r = prov.complete(BJ.llm_messages(brief, m, float(duration), refs), temperature=0.0, top_p=1.0,
+                          max_tokens=int(max_tokens), seed=int(seed), check_interrupt=_interrupt_check())
+        parsed, fixes = JP.repair(r.get("text", ""))
+        if parsed is None:
+            obj = BJ.parse_brief(brief, m, float(duration), refs)
+            notes.append(f"brief JSON: the model's reply is not JSON ({'; '.join(fixes)}) - the deterministic "
+                         f"parser was used instead")
+        else:
+            obj = BJ.normalize(parsed, m, float(duration))
+            notes.append("brief JSON: written by the model" + (f" (repaired: {', '.join(fixes)})" if fixes else ""))
+    BJ.require_valid(obj, refs, float(duration))
+    rendered = BJ.render_brief(obj)
+    if not rendered.strip():
+        raise WriterError("brief JSON: nothing to render - it has no subject, action, camera, light or sound. "
+                          "Describe what happens in the brief.")
+    terms = (obj.get("negatives") or {}).get("terms") or []
+    if terms:
+        notes.append(f"brief JSON: {len(terms)} negative term(s) added to NEGATIVE (NegPiP terms in BRIEF_JSON)")
+    return obj, rendered, BJ.negative_with_terms(negative_out, obj)
+
+
+def _binding_lines(m, prompt, refs, conditioning) -> list[str]:
+    """L9.468 H1: warnings only. Reference modes name every reference; base-mode pictures are keyframes."""
+    out = BN.prompt_binding_warnings(prompt, BN.labels_of(refs)) if m.guide == "reference" else []
+    out += BN.conditioning_vae_warnings(conditioning, prompt)
+    return ["WARNING " + w for w in out]
 
 
 def _format(prompt, output_format, m, duration, aspect_ratio, refs, negative_out, report) -> str:
