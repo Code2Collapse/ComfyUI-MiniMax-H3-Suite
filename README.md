@@ -1,5 +1,7 @@
 # ComfyUI-MiniMaxSuite — H3 geometric spine + sampling guards
 
+> **Recent changes (2026-12-22, L9.525 rounds 3-6).** The Stop button now also interrupts the video encode/decode and movie-assembly loops, the latent upscaler (per time chunk and tile), EXR read/write, OCIO batches, colour match, gain-map join, dithering, plate restore and the lean VAE attention layer (per latent frame), plus other measured slow loops. On Stop, half-written movies are removed and ffmpeg/video writers are closed. Outputs are unchanged when Stop is not pressed (seeded CPU runs give identical tensors). Full test suite on CPU: 0 new failures.
+
 > **Recent changes (2026-12-21, L9.525 follow-up).** The Stop button now also interrupts 41 more heavy loops in 28 files, including loops whose work sits in a helper (face detection, detail match, pixel repair, film grain, previews) and the video/image loaders that caught Stop by mistake. The per-file Stop helper looks up ComfyUI once and caches it (under 1 µs per call). Outputs are unchanged: every changed file equals the previous code minus the inserted checks, and seeded CPU runs give identical tensors. Full test suite: 0 new failures.
 
 > **Recent changes (2026-12-21, L9.525).** The Stop button now interrupts 54 more heavy per-frame, chunk, tile and segment loops in 38 files (one check per iteration, about 1 µs). Outputs are unchanged: every changed file equals the previous code minus the inserted checks, and seeded CPU runs give identical tensors. Full test suite: 0 new failures.
