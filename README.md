@@ -1578,6 +1578,16 @@ pack and fails on an import failure, no registered node or a traceback from the 
 - The shared editor window can now belong to a node: Cancel puts the old values back, Save is one undo step, and a node deleted while the window is open is reported instead of written. No node of this pack uses that yet. Saved workflows are unchanged.
 - The bundled pose models (`mmx_vendor/wap_pose`) match ComfyUI-WanAnimatePreprocessV2 again: they can report which ONNX provider was used. The result is the same.
 
+## Renamed / merged nodes
+
+These old node ids were merged into another node. Saved workflows (and API prompts) that use the old id load as the
+new node with the same settings; nothing has to be rebuilt by hand. The table is `web/mmx_legacy_ids.json`.
+
+| Old node id (old name) | Now | How the old settings map |
+|---|---|---|
+| `MiniMaxH3_SubjectCropAdvanced` (H3 Subject Crop (Advanced)) | `MiniMaxH3_SubjectCrop` (H3 Subject Crop) | `mode` tracked / zoomed becomes `tracked (advanced)` / `zoomed (advanced)`; same settings, same result (D0.48 slice 2) |
+| `MiniMaxH3_BlockCacheT8` (H3 Block Cache (T8)) | `MiniMaxH3_FirstBlockCache` (H3 First-Block Cache) | `mode` = `t8`; same settings, same result; a report output is added after `model` (D0.48 slice 11) |
+
 ## Licence
 
 Ported utilities carry upstream licence headers and `# PORTED FROM:` provenance lines.

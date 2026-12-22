@@ -3,9 +3,13 @@ name = "comfyui-minimax-h3-suite"
 description = "MiniMax H3 Suite for ComfyUI: masked replacement spine, sampling guards, long video, Open-H3 Regenerate (STD + 2K IC) and HDR (log encode, IC-LoRA dataset + training, EXR / HDR10 delivery)."
 version = "1.2.0"
 license = { file = "LICENSE" }
+readme = "README.md"
+authors = [{ name = "Code2Collapse" }]
 
 [project.urls]
 Repository = "https://github.com/Code2Collapse/ComfyUI-MiniMax-H3-Suite"
+Documentation = "https://github.com/Code2Collapse/ComfyUI-MiniMax-H3-Suite#readme"
+Issues = "https://github.com/Code2Collapse/ComfyUI-MiniMax-H3-Suite/issues"
 
 [tool.comfy]
 PublisherId = "code2collapse"

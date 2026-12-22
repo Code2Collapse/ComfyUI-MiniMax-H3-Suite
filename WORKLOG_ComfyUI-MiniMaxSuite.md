@@ -114,7 +114,7 @@ was unverified. These are what running it caught.
 | 8 | `depth_hints.py` | `io.Image.Output(..., optional=True)` — **`optional` doesn't exist on Output** → broke all registration |
 | 9 | `optical_flow.py` | No guard for RAFT's **128 px floor** → raw torchvision error on small crops |
 | 10 | `drift_qc.py` | Hardcoded `device("cpu")` while mask stayed on cuda → device mismatch; also made `run_with_cpu_fallback` a no-op |
-| 11 | `vitpose_plate.py` | Hardcoded `D:/PROJECT/...` path — dead on the Linux box |
+| 11 | `vitpose_plate.py` | Hardcoded absolute Windows path — dead on the Linux box |
 | 12 | `vitpose_plate.py` | Pack root on `sys.path` made `models` top-level → `attempted relative import beyond top-level package`; ViTPose was **never reachable** |
 | 13 | package layout | **`utils`/`nodes` shadowing — 0 nodes in production** (§3) |
 | 14 | **all 4 Stage 4 widgets** | **Read socket values out of `onExecuted` — a browser-only failure** (§4a) |
@@ -249,7 +249,7 @@ frame size `_prep_for_raft` upscales to the 128 px RAFT floor — a free 2× sup
 - **DVD backend unavailable** — `third_party/DVD` not cloned. **DepthCrafter weight-gated** — UNet not
   local (SVD base is). `normals_from_depth` needs no model. N9 defaults to `passthrough`.
 - `comfy_kitchen` skew raises `AttributeError`, **not** `ImportError` → fallbacks use `except Exception`.
-- Test python: `D:/PROJECT/ComfyUI_windows_portable/comfy_env/python.exe` (shell python has no torch).
+- Test python: `<ComfyUI env>/python.exe` (shell python has no torch).
 - `node` v24.15.0 is on this box — usable for JS/Python parity tests.
 
 ---

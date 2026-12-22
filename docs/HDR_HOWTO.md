@@ -33,8 +33,8 @@ onto the 4K picture: gain = HDR / (4K picture, shrunk to draft size), smoothed u
    video, a caption and a line in `meta.jsonl`.
 
 ## 5. Train the HDR IC-LoRA (workflow `d_train.json`)
-Training runs through **ai-toolkit** (ostris). Your copy at `D:\PROJECT\ai-toolkit` is older than its MiniMax H3
-support: open a terminal there and run `git pull` once. ai-toolkit already does what this LoRA needs - the SDR clip
+Training runs through **ai-toolkit** (ostris). An ai-toolkit copy from before its MiniMax H3
+support is too old: open a terminal in your ai-toolkit folder and run `git pull` once. ai-toolkit already does what this LoRA needs - the SDR clip
 is a reference video and only the HDR target is learned (checked in its code). **HDR Train IC-LoRA** writes the
 training settings, starts ai-toolkit in the background, shows the log and the loss curve, and resumes after a stop.
 The example workflow ships with **dry_run on**: the first run only checks everything and writes the settings file.

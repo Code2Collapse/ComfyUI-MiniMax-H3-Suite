@@ -2,7 +2,7 @@
 
 Date: 2026-12-05. Suite commit at time of writing: e29a8cd (branch c2c/total-2026-10-05).
 Legend for the **Source** column:
-- `V-core` = verified by reading the installed core at `D:/PROJECT/_c2c_testbed/ComfyUI-0463` (`comfyui_version.py` = 0.46.3), file named in the row.
+- `V-core` = verified by reading an installed core 0.46.3 testbed (`comfyui_version.py` = 0.46.3), file named in the row.
 - `V-gh` = verified on GitHub with `gh search repos` / `gh api repos/<r>/license` on 2026-12-05 (licence = GitHub SPDX field).
 - `V-src` = verified by reading this repo's source (`mmx_nodes/`, `mmx_utils/`).
 - `NOT VERIFIED` = stated from a description only; nothing was run. No row in this file was executed: it is a static parity map (no testbed server was started).
