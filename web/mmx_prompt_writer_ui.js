@@ -17,8 +17,10 @@ import { app } from "../../scripts/app.js";
 
 const WRITER = "MiniMaxH3_H3PromptWriter";
 const TAGGED = "MiniMaxH3_TaggedReferenceToVideo";
+const IMG_REF = "MiniMaxH3_ImageAndReferenceToVideo";
+const SPLIT_UP = "MiniMaxH3_SplitUpscale";
 const CORE_CLIP = "core CLIP (connected text encoder)";
-const STYLE_ID = "mmx-prompt-writer-l9468-v1";
+const STYLE_ID = "mmx-prompt-writer-l9468-v2";
 
 function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
@@ -50,7 +52,12 @@ function ensureStyles() {
 .mmx-pw-line{color:#b6add6;word-break:break-word}
 .mmx-pw-line--warn{padding:2px 5px;border-radius:3px;background:rgba(245,194,107,.14);
   border-left:2px solid #ff2a55;color:#ffdca0;font-weight:600}
+.mmx-pw-line--ref{padding:2px 5px;border-radius:3px;background:rgba(155,92,255,.16);
+  border-left:2px solid #a855f7;color:#ede3ff;font-weight:600}
 .mmx-pw-line--note{color:#9fd3ff}
+.mmx-pw-pill--exp{border-color:rgba(245,194,107,.65);background:rgba(245,194,107,.15);color:#ffd98a}
+.mmx-pw-hint{padding:4px 7px;border-radius:5px;background:rgba(245,194,107,.12);
+  border-left:2px solid #f5c26b;color:#ffe0a3;font:500 10px/1.35 system-ui,sans-serif}
 .mmx-pw-empty{color:#7c739e;font-style:italic;font-size:10px}
 `;
     document.head.appendChild(s);
@@ -92,7 +99,7 @@ function tryParseBrief(raw) {
     return null;
 }
 
-function renderReportLines(box, text) {
+function renderReportLines(box, text, opts = {}) {
     box.innerHTML = "";
     const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!lines.length) {
@@ -101,11 +108,20 @@ function renderReportLines(box, text) {
     }
     box.style.display = "flex";
     let warnCount = 0;
+    let inRefBlock = false;
     for (const line of lines) {
         const div = document.createElement("div");
-        if (/^WARNING\b/i.test(line)) {
+        const isWarn = /^WARNING\b/i.test(line) || (opts.warnVisualAug && /^WARNING\s+visual\s+cond\s+noise\s+aug/i.test(line));
+        if (opts.highlightRefStrength && /^Reference strength\b/i.test(line)) {
+            inRefBlock = true;
+        } else if (inRefBlock && /^[A-Z][a-zA-Z0-9 _-]+:/.test(line) && !/^Reference strength\b/i.test(line)) {
+            inRefBlock = false;
+        }
+        if (isWarn) {
             div.className = "mmx-pw-line mmx-pw-line--warn";
             warnCount++;
+        } else if (inRefBlock) {
+            div.className = "mmx-pw-line mmx-pw-line--ref";
         } else if (/^NOTE:/i.test(line)) {
             div.className = "mmx-pw-line mmx-pw-line--note";
         } else {
@@ -339,17 +355,158 @@ function attachTaggedReportUI(node) {
     };
 }
 
+function attachImgRefUI(node) {
+    if (node.__mmxImgRefUI) return;
+    ensureStyles();
+
+    const root = document.createElement("div");
+    root.className = "mmx-pw-hud";
+    root.style.display = "none";
+    root.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const row = document.createElement("div");
+    row.className = "mmx-pw-row";
+    const hdr = document.createElement("span");
+    hdr.className = "mmx-pw-hdr";
+    hdr.textContent = "References · Strength";
+    const badgeWrap = document.createElement("div");
+    badgeWrap.style.display = "flex";
+    badgeWrap.style.gap = "4px";
+    const expPill = document.createElement("span");
+    expPill.className = "mmx-pw-pill mmx-pw-pill--exp";
+    expPill.textContent = "EXP";
+    const valPill = document.createElement("span");
+    valPill.className = "mmx-pw-pill";
+    valPill.textContent = "1.00";
+    badgeWrap.append(expPill, valPill);
+    row.append(hdr, badgeWrap);
+
+    const kfHint = document.createElement("div");
+    kfHint.className = "mmx-pw-hint";
+    kfHint.style.display = "none";
+    kfHint.textContent = "Global reference_strength < 1.0 also weakens connected first_frame / last_frame keyframes.";
+
+    const repBox = document.createElement("div");
+    repBox.className = "mmx-pw-rep";
+    repBox.style.display = "none";
+
+    root.append(row, kfHint, repBox);
+
+    const sync = () => {
+        const rsW = getW(node, "reference_strength");
+        const val = rsW ? Number(rsW.value) : 1.0;
+        const weakened = Number.isFinite(val) && val < 0.999;
+        const hasKf = (node.inputs || []).some((i) => (i?.name === "first_frame" || i?.name === "last_frame") && i.link != null);
+        if (rsW && !rsW.__mmxExpLabeled) {
+            rsW.__mmxExpLabeled = true;
+            rsW.label = "reference_strength [EXP]";
+        }
+        valPill.textContent = Number.isFinite(val) ? val.toFixed(2) : "1.00";
+        valPill.className = "mmx-pw-pill" + (weakened ? " mmx-pw-pill--clip" : "");
+        kfHint.style.display = (weakened && hasKf) ? "block" : "none";
+        const hasRep = repBox.style.display !== "none";
+        root.style.display = (weakened || hasRep) ? "flex" : "none";
+        node.setDirtyCanvas?.(true, true);
+    };
+
+    const w = node.addDOMWidget("mmx_imgref_strength_hud", "div", root, {
+        serialize: false,
+        hideOnZoom: false,
+        getMinHeight: () => {
+            if (root.style.display === "none") return 0;
+            if (repBox.style.display !== "none") return 118;
+            return kfHint.style.display !== "none" ? 68 : 34;
+        },
+    });
+    if (w) w.serialize = false;
+
+    const rsW = getW(node, "reference_strength");
+    if (rsW && !rsW.__mmxRefHooked) {
+        rsW.__mmxRefHooked = true;
+        const orig = rsW.callback;
+        rsW.callback = function (...args) {
+            const r = orig?.apply(this, args);
+            sync();
+            return r;
+        };
+    }
+
+    const origConn = node.onConnectionsChange;
+    node.onConnectionsChange = function () {
+        const r = origConn?.apply(this, arguments);
+        sync();
+        return r;
+    };
+
+    node.__mmxImgRefUI = {
+        sync,
+        onExecuted(out) {
+            const rep = out?.report?.[0] ?? out?.text?.[0] ?? "";
+            renderReportLines(repBox, rep, { highlightRefStrength: true });
+            sync();
+        },
+    };
+    sync();
+}
+
+function attachSplitUpscaleReportUI(node) {
+    if (node.__mmxSplitUpUI) return;
+    ensureStyles();
+
+    const root = document.createElement("div");
+    root.className = "mmx-pw-hud";
+    root.style.display = "none";
+    root.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const row = document.createElement("div");
+    row.className = "mmx-pw-row";
+    const hdr = document.createElement("span");
+    hdr.className = "mmx-pw-hdr";
+    hdr.textContent = "Split Upscale Audit";
+    const pill = document.createElement("span");
+    pill.className = "mmx-pw-pill";
+    row.append(hdr, pill);
+
+    const repBox = document.createElement("div");
+    repBox.className = "mmx-pw-rep";
+    root.append(row, repBox);
+
+    const w = node.addDOMWidget("mmx_splitup_audit_hud", "div", root, {
+        serialize: false,
+        hideOnZoom: false,
+        getMinHeight: () => (root.style.display === "none" ? 0 : 96),
+    });
+    if (w) w.serialize = false;
+
+    node.__mmxSplitUpUI = {
+        onExecuted(out) {
+            const rep = out?.report?.[0] ?? out?.text?.[0] ?? "";
+            const warns = renderReportLines(repBox, rep, { warnVisualAug: true });
+            if (!rep) {
+                root.style.display = "none";
+                return;
+            }
+            root.style.display = "flex";
+            pill.textContent = warns > 0 ? `${warns} WARNING${warns > 1 ? "S" : ""}` : "OK";
+            pill.className = "mmx-pw-pill" + (warns > 0 ? " mmx-pw-pill--warn" : "");
+            node.setDirtyCanvas?.(true, true);
+        },
+    };
+}
+
 app.registerExtension({
     name: "MMX.L9468PromptWriterUI",
     beforeRegisterNodeDef(nodeType, nodeData) {
         const name = nodeData?.name;
-        if (name !== WRITER && name !== TAGGED) return;
+        if (name !== WRITER && name !== TAGGED && name !== IMG_REF && name !== SPLIT_UP) return;
 
         const origCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = origCreated?.apply(this, arguments);
             if (name === WRITER) attachWriterUI(this);
             else if (name === TAGGED) attachTaggedReportUI(this);
+            else if (name === IMG_REF) attachImgRefUI(this);
+            else if (name === SPLIT_UP) attachSplitUpscaleReportUI(this);
             return r;
         };
 
@@ -361,6 +518,11 @@ app.registerExtension({
                 this.__mmxPwUI?.syncVisibility();
             } else if (name === TAGGED) {
                 attachTaggedReportUI(this);
+            } else if (name === IMG_REF) {
+                attachImgRefUI(this);
+                this.__mmxImgRefUI?.sync();
+            } else if (name === SPLIT_UP) {
+                attachSplitUpscaleReportUI(this);
             }
             return r;
         };
@@ -370,6 +532,8 @@ app.registerExtension({
             const r = origExec?.apply(this, arguments);
             if (name === WRITER) this.__mmxPwUI?.onExecuted(output);
             else if (name === TAGGED) this.__mmxTaggedUI?.onExecuted(output);
+            else if (name === IMG_REF) this.__mmxImgRefUI?.onExecuted(output);
+            else if (name === SPLIT_UP) this.__mmxSplitUpUI?.onExecuted(output);
             return r;
         };
     },
