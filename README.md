@@ -32,6 +32,454 @@ GPL-3.0 node pack (see `LICENSE`) for MiniMax H3 production workflows (V3 `io.Co
 
 ## Nodes
 
+MiniMaxSuite registers **234 nodes**. Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+
+### 🐺 C2C/🎞️ MiniMax H3/Audio
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Audio Transcript | [`MiniMaxH3_AudioTranscript`](NODE_REFERENCE.md#minimaxh3_audiotranscript) | Transcribes one source audio clip locally with official Whisper, using CUDA Smart Swap and first-use model download, then returns structured context plus the effective transcript. |
+| H3 Audio Trim Start | [`MiniMaxH3_AudioTrimStart`](NODE_REFERENCE.md#minimaxh3_audiotrimstart) | Trim N seconds off the FRONT of an audio clip. |
+| H3 Native Exact-Audio Lock | [`MiniMaxH3_NativeAudioLock`](NODE_REFERENCE.md#minimaxh3_nativeaudiolock) | Encodes exact user audio into H3's target AV latent, fixes the audio stream at its clean timestep, and masks sampling so H3 denoises only video while jointly attending to the song. |
+| H3 Reference Audio (stereo guard) | [`MiniMaxH3_ReferenceAudio`](NODE_REFERENCE.md#minimaxh3_referenceaudio) | Force a reference audio clip to stereo 32 kHz before Ref2VA. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Authoring
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Edit Validator | [`MiniMaxH3_EditValidator`](NODE_REFERENCE.md#minimaxh3_editvalidator) | Pre-flight gate (#8): validates six-section prompt, pipeline_notes, optional region_mask and drift_report. |
+| H3 Family Presets | [`MiniMaxH3_FamilyPresets`](NODE_REFERENCE.md#minimaxh3_familypresets) | Emit catalog #14 six-section prompt shape and #16 style DNA fields. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Bridge
+
+| Node | id | What it does |
+|---|---|---|
+| H3 DCC Bridge | [`MiniMaxH3_DCCBridge`](NODE_REFERENCE.md#minimaxh3_dccbridge) | Ingest externally-rendered EXR sim frames via OpenImageIO. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Color
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Color Round-Trip QC | [`MiniMaxH3_ColorRoundTripQC`](NODE_REFERENCE.md#minimaxh3_colorroundtripqc) | Encode a probe through scene-linear → display → scene-linear and report error. |
+| H3 HDR Roundtrip | [`MiniMaxH3_HDRRoundtrip`](NODE_REFERENCE.md#minimaxh3_hdrroundtrip) | Scene-linear ↔ view via OCIO with HDR tag propagation. |
+| H3 OCIO Bridge | [`MiniMaxH3_OCIOBridge`](NODE_REFERENCE.md#minimaxh3_ociobridge) | Scene-linear ↔ display via OpenColorIO. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Conditioning
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Identity Fusion Controller (experimental) | [`MiniMaxH3_IdentityFusion`](NODE_REFERENCE.md#minimaxh3_identityfusion) | Where, when and how the character's identity enters H3: identity attention only inside the replacement region, eased on mouth / eye rows (the plate's performance strengthened there), off on occluders, in chosen blocks and steps. |
+| H3 Image + Reference to Video | [`MiniMaxH3_ImageAndReferenceToVideo`](NODE_REFERENCE.md#minimaxh3_imageandreferencetovideo) | Keyframes AND references in one conditioning. |
+| H3 Mask-Aware ControlNet | [`MiniMaxH3_MaskAwareControlNet`](NODE_REFERENCE.md#minimaxh3_maskawarecontrolnet) | H3 Fun ControlNet-Union that works alongside a latent noise mask. |
+| H3 Region Edit (plate + mask + ControlNet) | [`MiniMaxH3_RegionEdit`](NODE_REFERENCE.md#minimaxh3_regionedit) | One node for a masked edit steered by a ControlNet. |
+| H3 Tagged Audio | [`MiniMaxH3_TaggedAudio`](NODE_REFERENCE.md#minimaxh3_taggedaudio) | Register a standalone voice / music / sound reference under an @tag. |
+| H3 Tagged Picture | [`MiniMaxH3_TaggedPicture`](NODE_REFERENCE.md#minimaxh3_taggedpicture) | Register one reference picture under an @tag. |
+| H3 Tagged Reference to Video | [`MiniMaxH3_TaggedReferenceToVideo`](NODE_REFERENCE.md#minimaxh3_taggedreferencetovideo) | Core MiniMax H3 Reference to Video, driven by @tags. |
+| H3 Tagged Video | [`MiniMaxH3_TaggedVideo`](NODE_REFERENCE.md#minimaxh3_taggedvideo) | Register one reference video (24 fps frames) and, optionally, its soundtrack under @tags. |
+| MiniMax H3 NegPiP (negative prompt in prompt) | [`MiniMaxH3_NegPiP`](NODE_REFERENCE.md#minimaxh3_negpip) | Negative prompting for H3 that rides in the SAME forward pass as the prompt, so it costs no extra step time the way CFG does. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Continuation
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Tail From Latent | [`MiniMaxH3_TailFromLatent`](NODE_REFERENCE.md#minimaxh3_tailfromlatent) | Decode an H3 AV latent and return its TAIL - the last N seconds of picture with the matching audio - so the next clip can continue from it instead of restarting. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Control
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Pose Puppeteer | [`MiniMaxH3_PosePuppeteer`](NODE_REFERENCE.md#minimaxh3_posepuppeteer) | Package N8 driving pose as motion_hints + motion_text (#61), sized to the character plate. |
+| H3 Region Mask | [`MiniMaxH3_RegionMask`](NODE_REFERENCE.md#minimaxh3_regionmask) | Produces a pixel-space region MASK for the N2→N4→N5 spine (R18). |
+| H3 Strongest Pose | [`MiniMaxH3_StrongestPose`](NODE_REFERENCE.md#minimaxh3_strongestpose) | Detect pose in PLATE space (ViTPose-H wholebody when available), then warp hints to crop space via the N1 H3_TRANSFORM — never detect in crop space (INVARIANT 10). |
+| H3 Swap Control (face / head / body / lips) | [`MiniMaxH3_SwapControl`](NODE_REFERENCE.md#minimaxh3_swapcontrol) | Turn a dupe's detected pose into the control video that drives a swap on H3. |
+| H3 Temporal Depth | [`MiniMaxH3_TemporalDepth`](NODE_REFERENCE.md#minimaxh3_temporaldepth) | Depth hints in crop space: plate depth from a backend, warped through the N1 transform. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Crop
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Subject Crop | [`MiniMaxH3_SubjectCrop`](NODE_REFERENCE.md#minimaxh3_subjectcrop) | Crops a region around the masked subject from every frame, sized so the whole batch stacks into one tensor. |
+| H3 Subject Uncrop | [`MiniMaxH3_SubjectUncrop`](NODE_REFERENCE.md#minimaxh3_subjectuncrop) | Pastes processed crops back into the original frames with a feathered border, optionally confined by a mask. |
+
+### 🐺 C2C/🎞️ MiniMax H3/DEPR/Regenerate IC
+
+| Node | id | What it does |
+|---|---|---|
+| DEPR · H3 Open Regen IC · Compose Target Latent | [`MiniMaxH3_OpenRegenICComposeLatent`](NODE_REFERENCE.md#minimaxh3_openregeniccomposelatent) | Target AV latent for the IC refine: the upscaled draft video (must equal the Ref2VA width/height/length, 2560x1440x124 by default) + silence pinned by noise mask 0. |
+| DEPR · H3 Open Regen IC · LoRA Chain (speed → LMS Sharp → IC) | [`MiniMaxH3_OpenRegenICLoRAChain`](NODE_REFERENCE.md#minimaxh3_openregeniclorachain) | The IC refine adapters in the documented order, fixed in code: speed (HyperFlow 8-step; DMAD 4-step accepted) -> LMS Sharp r64 -> Open-H3 IC. |
+| DEPR · H3 Open Regen IC · Official Prompt | [`MiniMaxH3_OpenRegenICPrompt`](NODE_REFERENCE.md#minimaxh3_openregenicprompt) | The verbatim IC TASK prompt + 'Scene description: <caption>'. |
+| DEPR · H3 Open Regen IC · Prepare Draft (17k+5 / 24 fps) | [`MiniMaxH3_OpenRegenICPrepareDraft`](NODE_REFERENCE.md#minimaxh3_openregenicpreparedraft) | IC draft preparation (port of OpenH3ICDraft): resample to 24 fps with FLOOR (STD uses round), repeat the last frame up to frame_count, cover or stretch to the draft canvas, fit the soundtrack. |
+| DEPR · H3 Open Regen IC · Sigma Grid | [`MiniMaxH3_OpenRegenICSigmas`](NODE_REFERENCE.md#minimaxh3_openregenicsigmas) | Fixed IC grids: up3 (3 steps, default), up4, hf8. |
+
+### 🐺 C2C/🎞️ MiniMax H3/DEPR/Regenerate STD
+
+| Node | id | What it does |
+|---|---|---|
+| DEPR · H3 Open Regen · Fast VAE Decode | [`MiniMaxH3_OpenRegenFastVAEDecode`](NODE_REFERENCE.md#minimaxh3_openregenfastvaedecode) | NVIDIA's fast H3 VAE decoder (StreamRender-H3): the released decoder pruned to 24 layers and distilled, whole 5-latent blocks with window attention, no tiling (plain PyTorch SDPA). |
+| DEPR · H3 Open Regen · Finish Frames | [`MiniMaxH3_OpenRegenFinish`](NODE_REFERENCE.md#minimaxh3_openregenfinish) | Keeps the real frames (drops the 17k+5 padding), crops the latent-grid overhang (1088 -> 1080, 2176 -> 2160 rows; columns for portrait) and cuts the soundtrack to frame_count / 24 s from t = 0. |
+| DEPR · H3 Open Regen · Latent Upscale | [`MiniMaxH3_OpenRegenUpscale`](NODE_REFERENCE.md#minimaxh3_openregenupscale) | The trained H3 3D latent upscaler (the Suite's engine) straight onto the regenerate target grid, no decode / re-encode. |
+| DEPR · H3 Open Regen · Load Refined Latent | [`MiniMaxH3_OpenRegenLoadLatent`](NODE_REFERENCE.md#minimaxh3_openregenloadlatent) | Loads a latent saved by Save Refined Latent (or by upstream Open-H3 Regenerate) from output/open_h3_latents/, with its frame count and soundtrack (silence when none was stored). |
+| DEPR · H3 Open Regen · LoRA (refiner + Turbo + Sharp) | [`MiniMaxH3_OpenRegenLoRA`](NODE_REFERENCE.md#minimaxh3_openregenlora) | Applies NVIDIA's merged Open-H3-Regenerate-2K LoRA (refiner + LightX2V FL2VA Turbo + LMS Sharp, Diffusers keys converted to ComfyUI's H3 keys) and LMS Sharp's 50 AdaLN curve branches to an H3 FL2VA model. |
+| DEPR · H3 Open Regen · Prepare Draft | [`MiniMaxH3_OpenRegenPrepareDraft`](NODE_REFERENCE.md#minimaxh3_openregenpreparedraft) | Resamples the draft to 24 fps, cuts it to max_frames, cover-scales (bilinear) and centre-crops it to 768p / 576p (or keeps it on a 32 px grid) and holds the last frame up to H3's 17k+5 frames (121 -> 124 = 37 latent steps). |
+| DEPR · H3 Open Regen · Refine Latent | [`MiniMaxH3_OpenRegenRefineLatent`](NODE_REFERENCE.md#minimaxh3_openregenrefinelatent) | H3 audio + video latent for the refine: the upscaled video is re-noised by the sampler (start sigma 0.909 or 0.8), the audio stream is masked out and stays clean. |
+| DEPR · H3 Open Regen · Save Refined Latent | [`MiniMaxH3_OpenRegenSaveLatent`](NODE_REFERENCE.md#minimaxh3_openregensavelatent) | Saves the refined latent (+ frame count and soundtrack) to output/open_h3_latents/ and passes it on. |
+| DEPR · H3 Open Regen · Sigmas | [`MiniMaxH3_OpenRegenSigmas`](NODE_REFERENCE.md#minimaxh3_openregensigmas) | The refine's Euler sigmas (CFG 1): 3 steps 0.909375 / 0.857 / 0.667 (NVIDIA release), 2 steps 0.7 / 0.494, or the shift-6 grid from start_sigma. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Decode
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Tiled VAE Decode (Stream) | [`MiniMaxH3_TiledVAEDecodeStream`](NODE_REFERENCE.md#minimaxh3_tiledvaedecodestream) | Decodes a very large H3 image or video latent tile by tile with Hann-feathered overlaps, so VRAM holds one tile and host RAM one band of rows. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Diagnostics
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Geometry Report | [`MiniMaxH3_GeometryReport`](NODE_REFERENCE.md#minimaxh3_geometryreport) | Before sampling: where each reference, guide and mask lands on H3's token grid. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Director
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Director (All-in-One, chunked) | [`MiniMaxH3_DirectorAllInOne`](NODE_REFERENCE.md#minimaxh3_directorallinone) | Runs the whole H3 pipeline internally and hands back finished frames and audio. |
+| MiniMax H3 Director | [`MiniMaxH3_Director`](NODE_REFERENCE.md#minimaxh3_director) | Visual timeline for MiniMax H3. |
+| MiniMax H3 Enhance Prompt | [`MiniMaxH3_EnhancePrompt`](NODE_REFERENCE.md#minimaxh3_enhanceprompt) | Turns a one-line idea plus reference images into a MiniMax-H3 prompt, using a local vision model (Ollama / LM Studio / OpenAI-compatible). |
+| MiniMax H3 Preview Override | [`MiniMaxH3_PreviewOverride`](NODE_REFERENCE.md#minimaxh3_previewoverride) | Live preview of the whole shot while it denoises, shown on this node. |
+| MiniMax H3 Retake Stitch | [`MiniMaxH3_RetakeStitch`](NODE_REFERENCE.md#minimaxh3_retakestitch) | Splices a Retake Mode result back into its base video: base head + the generated range + base tail, video and audio, all on H3's 24 fps grid. |
+| MiniMax H3 Save Last Frame | [`MiniMaxH3_SaveLastFrame`](NODE_REFERENCE.md#minimaxh3_savelastframe) | Saves the LAST frame of an image batch as a PNG, whatever the length, and passes the whole batch through unchanged. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Director/NG
+
+| Node | id | What it does |
+|---|---|---|
+| H3 AI Loader | [`NGAIProvider`](NODE_REFERENCE.md#ngaiprovider) | Connect a generative CLIP loader, local model server or compatible API. |
+| H3 Context Audio | [`NGContextAudio`](NODE_REFERENCE.md#ngcontextaudio) | A sound: a character's voice, a song to keep exactly (lock) or copy, a music style. |
+| H3 Context Connector | [`NGContextConnector`](NODE_REFERENCE.md#ngcontextconnector) | Collect H3 models, encoders, VAEs and reusable Context nodes for the Director. |
+| H3 Context Image | [`NGContextImage`](NODE_REFERENCE.md#ngcontextimage) | A picture and what it means: a character, an outfit, a place, a first frame. |
+| H3 Context Text (Style & Rules) | [`NGContextText`](NODE_REFERENCE.md#ngcontexttext) | A note that applies to the whole video: style, camera rules, world. |
+| H3 Context Video | [`NGContextVideo`](NODE_REFERENCE.md#ngcontextvideo) | A video reference, a Canny/Pose/Depth control video, or an Inpaint source with a mask on the Control lane. |
+| H3 Guide | [`NGGuide`](NODE_REFERENCE.md#ngguide) | The H3 Director's guide with pictures, chapter by chapter. |
+| H3 Live Preview | [`NGH3Preview`](NODE_REFERENCE.md#ngh3preview) | TAEHV preview of the complete H3 shot while sampling. |
+| H3 Storyboard | [`NGStoryboard`](NODE_REFERENCE.md#ngstoryboard) | Lay out a storyboard: numbered panels with pictures, cut-out figures and text layers, a time, a title and a caption each. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Director/NG/Custom loop
+
+| Node | id | What it does |
+|---|---|---|
+| NG Chunk Planner | [`NGDirector`](NODE_REFERENCE.md#ngdirector) | Plans a video of any length as chunks of H3 runs. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Director/NG/Technical
+
+| Node | id | What it does |
+|---|---|---|
+| H3 AI Encoder Check | [`NGAICheckEncoder`](NODE_REFERENCE.md#ngaicheckencoder) |  |
+| H3 AI Media | [`NGAIReadMedia`](NODE_REFERENCE.md#ngaireadmedia) |  |
+| H3 AI Request | [`NGAIRequest`](NODE_REFERENCE.md#ngairequest) |  |
+| H3 AI Suggestion | [`NGAIResult`](NODE_REFERENCE.md#ngairesult) |  |
+| NG Still Collect | [`NGStillCollect`](NODE_REFERENCE.md#ngstillcollect) |  |
+| NG Still Latent | [`NGStillLatent`](NODE_REFERENCE.md#ngstilllatent) |  |
+
+### 🐺 C2C/🎞️ MiniMax H3/Face
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Face Mask (SAM) | [`MiniMaxH3_FaceMaskSAM`](NODE_REFERENCE.md#minimaxh3_facemasksam) | Per-frame SAM face masks on the stabilised crops, temporally smoothed. |
+| H3 Face Stitch Back | [`MiniMaxH3_FaceStitch`](NODE_REFERENCE.md#minimaxh3_facestitch) | Composite H3-refined face crops back into the source frames. |
+| H3 Face Track + Crop | [`MiniMaxH3_FaceTrackCrop`](NODE_REFERENCE.md#minimaxh3_facetrackcrop) | Per-frame face track -> smoothed, normalised crop -> constant-size batch for H3, plus the transform needed to paste the result back. |
+| H3 Face Transform Info | [`MiniMaxH3_FaceTransformInfo`](NODE_REFERENCE.md#minimaxh3_facetransforminfo) | Print the per-frame transform - sanity-check tracking before spending GPU time. |
+| H3 Inject Video Latent (img2img) | [`MiniMaxH3_InjectVideoLatent`](NODE_REFERENCE.md#minimaxh3_injectvideolatent) | Encode real frames into the video stream of an H3 joint AV latent. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Face Refine
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Full-Body 2nd-Pass FaceRefine Prep | [`MiniMaxH3_FullBodyFaceRefinePrep`](NODE_REFERENCE.md#minimaxh3_fullbodyfacerefineprep) | Tracks & extracts a jitter-free high-res square face clip from a wide/full-body MiniMax H3 video (100% frame-accurate lip-sync timing preserved). |
+| H3 Full-Body 2nd-Pass FaceRefine Stitch (Rust Zero-Bleed) | [`MiniMaxH3_FullBodyFaceRefineStitch`](NODE_REFERENCE.md#minimaxh3_fullbodyfacerefinestitch) | Composites the 2nd-pass refined face video seamlessly back onto the wide/full-body H3 video via Rust 32-bit float strictly inward EDT feather + outer-ring CIE-Lab color match + 6-level Laplacian pyramid + cinema grain restore (0.00000000 outside-mask bleed!). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Finish
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Detail Match (measured sharpness + plate grain) | [`MiniMaxH3_DetailMatch`](NODE_REFERENCE.md#minimaxh3_detailmatch) | Restore the plate's measured sharpness and grain on decoded crops BEFORE Plate Restore composites them back. |
+| H3 Film Grain Match | [`MiniMaxH3_FilmGrainMatch`](NODE_REFERENCE.md#minimaxh3_filmgrainmatch) | Measures the camera grain of the plate OUTSIDE the mask (size and strength per brightness band, luma and colour grain separately) and adds the grain the generated image is missing INSIDE the mask, so H3 patches stop looking plastic. |
+| H3 Pixel Repair (snow · specks · colour blotches) | [`MiniMaxH3_PixelRepair`](NODE_REFERENCE.md#minimaxh3_pixelrepair) | Clean impulse snow and local chroma blotches after colour matching. |
+| H3 Plate Restore (offset · colour · clean plate) | [`MiniMaxH3_PlateRestore`](NODE_REFERENCE.md#minimaxh3_platerestore) | Paste decoded crops back onto the plate with sub-pixel registration, linear-light colour matching on the preserved ring, and a composite that keeps literal plate pixels everywhere the edit mask is off. |
+| H3 Reference Colour Match (identity tone vs <Picture 1>) | [`MiniMaxH3_ReferenceColorMatch`](NODE_REFERENCE.md#minimaxh3_referencecolormatch) | Hold the regenerated subject's colour to the reference still (<Picture 1>) in Oklab chroma after Plate Restore. |
+| H3 Temporal Deflicker | [`MiniMaxH3_TemporalDeflicker`](NODE_REFERENCE.md#minimaxh3_temporaldeflicker) | Removes the fine frame-to-frame boil of a generated sequence where nothing moves (fine detail the three-frame median does not share), and leaves real motion alone: where the difference is coherent - an arm, an ear moving faster than its own width - the filter fades out. |
+| H3 Temporal Matte Chatter Corrector | [`MiniMaxH3_TemporalMatteChatterCorrector`](NODE_REFERENCE.md#minimaxh3_temporalmattechattercorrector) | Closes short dropouts in a mask sequence: a pixel stays covered while the mask covered it within 'window' frames before AND after, so a segmenter losing the hair, a sleeve or the whole subject for a few frames no longer pastes the plate back over the new cast (it reads as flicker). |
+
+### 🐺 C2C/🎞️ MiniMax H3/HDR
+
+| Node | id | What it does |
+|---|---|---|
+| H3 HDR Dataset · Fetch Hugging Face | [`MiniMaxH3_HDRFetchHuggingFace`](NODE_REFERENCE.md#minimaxh3_hdrfetchhuggingface) | Downloads the files of a Hugging Face repo that match the allow patterns (snapshot download). |
+| H3 HDR Dataset · Fetch Poly Haven | [`MiniMaxH3_HDRFetchPolyHaven`](NODE_REFERENCE.md#minimaxh3_hdrfetchpolyhaven) | Downloads CC0 HDRIs from Poly Haven (public API api.polyhaven.com) into a folder: most downloaded first, resumable (.part files continue), size + md5 checked, files already there are skipped. |
+| H3 HDR Dataset · HDRI -> Clips | [`MiniMaxH3_HDRHDRIToClips`](NODE_REFERENCE.md#minimaxh3_hdrhdritoclips) | Renders camera moves (pan / tilt / push-in, seeded) through each equirect HDRI (.hdr / .exr) into EXR (half) frame folders at the H3 draft size, scene-linear Rec.709 with 1.0 = diffuse white (exposure: the clip's median becomes 18 % grey). |
+| H3 HDR Dataset · Make Pairs | [`MiniMaxH3_HDRMakePairs`](NODE_REFERENCE.md#minimaxh3_hdrmakepairs) | EXR clips -> the HDR IC-LoRA training set ai-toolkit reads: control/<clip>.mp4 = SDR reference (random exposure shift, half hard clip / half soft roll-off, a share left unclipped, sRGB 8-bit h264 crf 16-28) and targets/<clip>.mp4 = the same frames in diffhdr_log_16384 as lossless RGB (8-bit codes), |
+| H3 HDR · Bias Correct | [`MiniMaxH3_HDRBiasCorrect`](NODE_REFERENCE.md#minimaxh3_hdrbiascorrect) | Undoes the H3 VAE's known exposure bias: every pixel is multiplied by 2^(-bias(luma) x strength), the bias looked up in an editable 'luma: stops' table (log-luma interpolation). |
+| H3 HDR · Clip Mask | [`MiniMaxH3_HDRClipMask`](NODE_REFERENCE.md#minimaxh3_hdrclipmask) | Where the SDR source is clipped: over = any channel at or above 'over'; under = luma at or below 'under'. |
+| H3 HDR · Eval Report | [`MiniMaxH3_HDREvalReport`](NODE_REFERENCE.md#minimaxh3_hdrevalreport) | Decoded HDR vs ground truth: luminance error in stops per brightness band (mean, p99, bias), worst channel, 8-bit rounding baseline and code-domain PSNR (the H3HDR-Test report). |
+| H3 HDR · Gain Map Join | [`MiniMaxH3_HDRGainMapJoin`](NODE_REFERENCE.md#minimaxh3_hdrgainmapjoin) | Draft-resolution linear HDR + the Regenerate 4K SDR output -> 4K linear HDR: gain = hdr / max(downscale(regen_linear), eps), upsampled to 4K with a guided filter on the 4K luma, times the 4K linear picture. |
+| H3 HDR · Gamut Convert | [`MiniMaxH3_HDRGamutConvert`](NODE_REFERENCE.md#minimaxh3_hdrgamutconvert) | Linear RGB 3x3 matrix between Rec.709, Rec.2020 and ACEScg (AP1). |
+| H3 HDR · Load EXR Sequence | [`MiniMaxH3_HDRLoadEXRSequence`](NODE_REFERENCE.md#minimaxh3_hdrloadexrsequence) | Loads a folder of EXR frames (natural sort) as float IMAGE frames - no clamp, values above 1 kept. |
+| H3 HDR · Log Decode | [`MiniMaxH3_HDRLogDecode`](NODE_REFERENCE.md#minimaxh3_hdrlogdecode) | Log code values (the H3 VAE decode of a log-HDR generation) -> scene-linear HDR, 1.0 = diffuse white. |
+| H3 HDR · Log Encode | [`MiniMaxH3_HDRLogEncode`](NODE_REFERENCE.md#minimaxh3_hdrlogencode) | Scene-linear HDR (1.0 = diffuse white) -> log code values 0..1 that H3's VAE can carry. |
+| H3 HDR · Prompt | [`MiniMaxH3_HDRPrompt`](NODE_REFERENCE.md#minimaxh3_hdrprompt) | Builds the HDR caption / inference prompt from three fields and a template ({scene}, {lighting}, {camera}). |
+| H3 HDR · Save EXR Sequence | [`MiniMaxH3_HDRSaveEXRSequence`](NODE_REFERENCE.md#minimaxh3_hdrsaveexrsequence) | Saves linear HDR frames as an OpenEXR sequence (half or float32, ZIP) in a new folder under ComfyUI's output folder. |
+| H3 HDR · Save HDR10 Video | [`MiniMaxH3_HDRSaveHDR10`](NODE_REFERENCE.md#minimaxh3_hdrsavehdr10) | Linear Rec.709 HDR -> Rec.2020 -> nits (1.0 = paper white) -> PQ -> 10-bit HEVC .mp4 with HDR10 metadata (ffmpeg / libx265). |
+| H3 HDR · Save Log 16-bit | [`MiniMaxH3_HDRSaveLog16`](NODE_REFERENCE.md#minimaxh3_hdrsavelog16) | Saves the LOG image (code values 0..1) as a 16-bit PNG or TIFF sequence - compact, lossless at 16 bits, decodes back to linear with Log Decode. |
+| H3 HDR · Tonemap Preview | [`MiniMaxH3_HDRTonemapPreview`](NODE_REFERENCE.md#minimaxh3_hdrtonemappreview) | Display-only sRGB view of linear HDR: exposure, then a soft shoulder that rolls highlights off instead of clipping them. |
+| H3 HDR · Train IC-LoRA | [`MiniMaxH3_HDRTrainICLoRA`](NODE_REFERENCE.md#minimaxh3_hdrtrainiclora) | Trains the HDR in-context LoRA with ai-toolkit (ostris, MIT; run as a separate program): SDR clip = <Video 1> reference, log-HDR clip = target, loss on the target only, LoRA on qkv_proj / out_proj / fc1 / fc2. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Image
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Detail Tone Lock | [`MiniMaxH3_DetailToneLock`](NODE_REFERENCE.md#minimaxh3_detailtonelock) | After a detail-refinement pass, restore the source's broad lighting and colour while keeping sharpened micro-detail. |
+| H3 Image Exact Frame Decode | [`MiniMaxH3_ImageDecode`](NODE_REFERENCE.md#minimaxh3_imagedecode) | Decode the requested temporal frame profile from a sampled H3 latent. |
+| H3 Image Prepare (combined) | [`MiniMaxH3_ImagePrepare`](NODE_REFERENCE.md#minimaxh3_imageprepare) | Prepare T2I, I2I, or REF2VA conditioning plus an empty H3 AV latent for still-image sampling. |
+| H3 Image Resolution | [`MiniMaxH3_ImageResolution`](NODE_REFERENCE.md#minimaxh3_imageresolution) | Calculate a custom H3 canvas on the 32-pixel grid with an optional native-area cap. |
+| H3 Image Resolution Preset | [`MiniMaxH3_ImageResolutionPreset`](NODE_REFERENCE.md#minimaxh3_imageresolutionpreset) | Preset megapixel targets for still generation on H3's 32-pixel grid. |
+| H3 Image Sampling Preset | [`MiniMaxH3_ImageSamplingPreset`](NODE_REFERENCE.md#minimaxh3_imagesamplingpreset) | Documented still-image sampling recipes. |
+| H3 Image Single Output | [`MiniMaxH3_ImageFrameSelector`](NODE_REFERENCE.md#minimaxh3_imageframeselector) | Select one decoded still by index or quality metric. |
+| H3 Image to Image Prepare | [`MiniMaxH3_ImageToImagePrepare`](NODE_REFERENCE.md#minimaxh3_imagetoimageprepare) | Multi-frame FL2VA anchor or one-frame REF2VA-conditioned image editing. |
+| H3 Reference Edit Prepare | [`MiniMaxH3_ReferenceEditPrepare`](NODE_REFERENCE.md#minimaxh3_referenceeditprepare) | REF2VA editing with up to nine ordered references. |
+| H3 Text to Image Prepare | [`MiniMaxH3_TextToImagePrepare`](NODE_REFERENCE.md#minimaxh3_texttoimageprepare) | FL2VA text-to-image conditioning and empty H3 latent for still generation. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Image Edit Pro
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Image Edit Pro (Masked Lock + Official Sigmas) | [`MiniMaxH3_ImageEditPro`](NODE_REFERENCE.md#minimaxh3_imageeditpro) | Dedicated MiniMax-H3-Image editing node with official 6-step / 2-step pDMD schedules, zero-drift latent Edit Lock + Differential Diffusion (with or without mask), and masked FreSca high-frequency pore/groom detail boost. |
+| H3 Image Prompt Director & Enhancer Guard | [`MiniMaxH3_ImagePromptDirector`](NODE_REFERENCE.md#minimaxh3_imagepromptdirector) | Forces MiniMax-H3-Image (and any LLM prompt enhancer) to obey your exact edit or T2I instructions. |
+| H3 Image T2I Pro Studio (Grounding + Prompt Boost) | [`MiniMaxH3_ImageT2IPro`](NODE_REFERENCE.md#minimaxh3_imaget2ipro) | Native MiniMax-H3-Image Text-to-Image studio up to 16MP: fixes washed-out/ignored T2I prompts via Virtual Vision Grounding + DiT text-token attention boost, official 6/8/2-step schedules, 3-stage LCM grain-cleanup split sigmas, and FreSca micro-detail scaling. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Job
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Compatibility Validator | [`MiniMaxH3_CompatibilityValidator`](NODE_REFERENCE.md#minimaxh3_compatibilityvalidator) | Checks a task spec against its inputs before anything runs: the 17k + 5 grid, sizes in multiples of 32, 24 fps, the frame range inside the media, the context length. |
+| H3 Job Commit | [`MiniMaxH3_JobCommit`](NODE_REFERENCE.md#minimaxh3_jobcommit) | Records the segment: accepted (its frames kept, numbered by global frame), retried with a new seed, or held for review - by the QC verdict and the approval policy, or your decision. |
+| H3 Job Controller | [`MiniMaxH3_JobController`](NODE_REFERENCE.md#minimaxh3_jobcontroller) | Opens (or creates) the job, applies an action, and hands THIS run the next segment: its source window, seed and ranges. |
+| H3 QC Gate | [`MiniMaxH3_QCGate`](NODE_REFERENCE.md#minimaxh3_qcgate) | Judges the generated segment: frame count, finite values, no black frames, not frozen, continues the accepted frames at the context, optionally the difference from the source (an H3 Sequence Diff report). |
+| H3 Reference Bank | [`MiniMaxH3_ReferenceBank`](NODE_REFERENCE.md#minimaxh3_referencebank) | Keeps a job's reference images with their roles (identity, face, outfit, scene, lighting ...), marks exact and near duplicates, and saves each once. |
+| H3 Segment Planner | [`MiniMaxH3_SegmentPlanner`](NODE_REFERENCE.md#minimaxh3_segmentplanner) | Splits the job's range into H3 segments. |
+| H3 Shot Planner | [`MiniMaxH3_ShotPlanner`](NODE_REFERENCE.md#minimaxh3_shotplanner) | A prompt timeline -> the shots of a long job. |
+| H3 Subject Memory | [`MiniMaxH3_SubjectMemory`](NODE_REFERENCE.md#minimaxh3_subjectmemory) | What the subject looks like so far, rebuilt from the job on every run: the bank's identity images plus approved frames from ACCEPTED segments of the current scene (never a rejected one; a cut starts over). |
+| H3 Task Spec | [`MiniMaxH3_TaskSpec`](NODE_REFERENCE.md#minimaxh3_taskspec) | What a job does: the task, the frame range, segment length / context / blend / tracking handles, seed, retries, the QC and approval policy, auto-continue. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Latent
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Source AV Latent | [`MiniMaxH3_SourceAVLatent`](NODE_REFERENCE.md#minimaxh3_sourceavlatent) | Encode the source frames and their sound into the joint picture + sound latent H3 edits, with the edit mask on H3's own grid. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Long
+
+| Node | id | What it does |
+|---|---|---|
+| H3 AV Bridge (generate between two clips) | [`MiniMaxH3_AVBridge`](NODE_REFERENCE.md#minimaxh3_avbridge) | Generate the middle between two existing clips: the end of clip A and the start of clip B are encoded into the target and protected (picture and sound), only the middle is generated - so it starts exactly where A ends and lands exactly where B begins. |
+| H3 AV Bridge Assemble | [`MiniMaxH3_AVBridgeAssemble`](NODE_REFERENCE.md#minimaxh3_avbridgeassemble) | Clip A + the generated middle + clip B, picture and sound: the bridge's two kept contexts are dropped (the clips themselves are used there) and the sound is cut on the picture's absolute sample boundaries, so nothing drifts. |
+| H3 Blend Latents By Frames | [`MiniMaxH3_BlendLatentsByFrames`](NODE_REFERENCE.md#minimaxh3_blendlatentsbyframes) | Blend two latents of the same segment frame by frame: keyframes give latent 2's weight per pixel frame (0 = all latent 1, 1 = all latent 2), e.g. |
+| H3 Context Taper Noise (frames, experimental) | [`MiniMaxH3_ContextTaperNoise`](NODE_REFERENCE.md#minimaxh3_contexttapernoise) | Blocky chroma noise on the tail of the previous clip before it reaches Motion Context's context_frames, ramping down towards the seam, so H3 keeps the motion but stops copying the old colour (character-swap chains). |
+| H3 Context Taper Noise (latent, experimental) | [`MiniMaxH3_ContextLatentTaperNoise`](NODE_REFERENCE.md#minimaxh3_contextlatenttapernoise) | Gaussian noise on the last latent steps of the previous clip's AV latent, ramping down towards the seam, for Motion Context's context_latent (which wins over context_frames). |
+| H3 Context Window Sampling (experimental) | [`MiniMaxH3_ContextWindowSampling`](NODE_REFERENCE.md#minimaxh3_contextwindowsampling) | Experimental. |
+| H3 Context Windows (long / infinite length) | [`MiniMaxH3_ContextWindows`](NODE_REFERENCE.md#minimaxh3_contextwindows) | Plan a long clip as overlapping H3 passes. |
+| H3 Continuation Commit | [`MiniMaxH3_ContinuationCommit`](NODE_REFERENCE.md#minimaxh3_continuationcommit) | Finish a segment started by H3 Continuation Next: check the pinned head came back unchanged, keep only the new frames and sound (cut on the video's global time, so sound never drifts), store the new tail, measure drift against the first segment, and accept the segment, hold it for your approval, or |
+| H3 Continuation Next | [`MiniMaxH3_ContinuationNext`](NODE_REFERENCE.md#minimaxh3_continuationnext) | Start the next segment of a long H3 video. |
+| H3 Merge AV | [`MiniMaxH3_MergeAV`](NODE_REFERENCE.md#minimaxh3_mergeav) | Blend one AV latent toward another, picture and sound independently. |
+| H3 Pack AV | [`MiniMaxH3_PackAV`](NODE_REFERENCE.md#minimaxh3_packav) | Combine a separate video latent and audio latent into the single joint AV latent H3 samples. |
+| H3 Prepare Continuation | [`MiniMaxH3_PrepareContinuation`](NODE_REFERENCE.md#minimaxh3_preparecontinuation) | Build the NEXT segment's latent with the previous segment's tail pinned at its start, so the model continues a shot instead of starting a new one. |
+| H3 Seam Correction | [`MiniMaxH3_SeamCorrection`](NODE_REFERENCE.md#minimaxh3_seamcorrection) | Find the seams of a long video made of H3 segments and remove their exposure / colour steps (affine or MKL colour transfer per segment), optionally the motion jolts (optical-flow warp + blend at the seam) and single flash frames. |
+| H3 Split AV | [`MiniMaxH3_SplitAV`](NODE_REFERENCE.md#minimaxh3_splitav) | Take a joint AV latent apart into its video and audio streams. |
+| H3 Stitch Continuation | [`MiniMaxH3_StitchContinuation`](NODE_REFERENCE.md#minimaxh3_stitchcontinuation) | Join a sampled continuation onto the previous segment along their shared overlap, without shifting time. |
+| H3 Tone Compensate (seam brightness) | [`MiniMaxH3_ToneCompensate`](NODE_REFERENCE.md#minimaxh3_tonecompensate) | Remove the brightness step where two chained H3 segments meet. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Long Video
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Keystone Context Guard (Anti-Drift / Late-Lock) | [`MiniMaxH3_KeystoneContextGuard`](NODE_REFERENCE.md#minimaxh3_keystonecontextguard) | Stops cumulative color shift, brightness decay, and blur across long chained MiniMax H3 clips. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Mask
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Audio Mask Debug | [`MiniMaxH3_AudioMaskDebug`](NODE_REFERENCE.md#minimaxh3_audiomaskdebug) | Report which audio time ranges the latent's noise mask keeps (0.0) and generates (1.0). |
+| H3 Audio Mask To Latent | [`MiniMaxH3_AudioMaskToLatent`](NODE_REFERENCE.md#minimaxh3_audiomasktolatent) | Regenerate the selected audio time ranges and keep the rest. |
+| H3 Latent Mask To Mask | [`MiniMaxH3_LatentMaskToMask`](NODE_REFERENCE.md#minimaxh3_latentmasktomask) | Expands a latent-resolution mask back to pixel resolution for visualization or testing. |
+| H3 Mask Cleanup | [`MiniMaxH3_MaskCleanup`](NODE_REFERENCE.md#minimaxh3_maskcleanup) | Removes specks and brief flickering blobs from a video mask batch while keeping the real subject, including its soft edges. |
+| H3 Mask To Latent Space | [`MiniMaxH3_MaskToLatentSpace`](NODE_REFERENCE.md#minimaxh3_masktolatentspace) | Reduces a pixel-space mask batch to latent resolution using the VAE's spatial and temporal compression, aligned to causal video VAE frame grouping and to the model's token grid (2x2 latent pixels for MiniMax H3). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Masking
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Clear AV Noise Mask | [`MiniMaxH3_ClearAVNoiseMask`](NODE_REFERENCE.md#minimaxh3_clearavnoisemask) | Remove the whole denoise mask (both streams) from an H3 AV latent; the samples are unchanged. |
+| H3 Hard Keyframes (protected stills) | [`MiniMaxH3_HardKeyframes`](NODE_REFERENCE.md#minimaxh3_hardkeyframes) | Write still images into the target latent at chosen frames and protect those latent steps from denoising, for frames that must appear as given (core's Add Guide only suggests them). |
+| H3 Keyframe Mask | [`MiniMaxH3_KeyframeMask`](NODE_REFERENCE.md#minimaxh3_keyframemask) | A mask whose value changes over time, from frame:value keyframes (e.g. |
+| H3 Mask Levels | [`MiniMaxH3_MaskLevels`](NODE_REFERENCE.md#minimaxh3_masklevels) | Output levels for a mask: black becomes black_level, white becomes white_level, gamma bends the middle. |
+| H3 Set AV Noise Mask | [`MiniMaxH3_SetAVNoiseMask`](NODE_REFERENCE.md#minimaxh3_setavnoisemask) | Set the video and/or audio denoise masks of an H3 AV latent (white = generate, black = keep, grey = partial). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Media
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Frame Window Reader | [`MiniMaxH3_FrameWindow`](NODE_REFERENCE.md#minimaxh3_framewindow) | Decodes only a window of a long video - start, count, plus tracking handles before and after - checked against free memory first. |
+| H3 Media Conform | [`MiniMaxH3_MediaConform`](NODE_REFERENCE.md#minimaxh3_mediaconform) | Conforms a lazy video to a source range, a constant frame rate (variable-rate clips are judged on their real timestamps) and a size (fit / fill / exact, optionally a multiple of N) - still lazy, nothing decoded. |
+| H3 Media Probe | [`MiniMaxH3_MediaProbe`](NODE_REFERENCE.md#minimaxh3_mediaprobe) | Reads a video's streams, frame count, frame rate (constant or variable), size, rotation, colour tags and audio WITHOUT decoding the pictures, and hands on a lazy handle for H3 Frame Window Reader. |
+| H3 Proxy Manager | [`MiniMaxH3_ProxyManager`](NODE_REFERENCE.md#minimaxh3_proxymanager) | Writes a smaller proxy of a lazy video (1/2, 1/4, 1/8 or custom; h264 / ProRes / FFV1; audio kept or not) into a job folder and returns it as a lazy handle. |
+| H3 Review Package | [`MiniMaxH3_ReviewPackage`](NODE_REFERENCE.md#minimaxh3_reviewpackage) | Writes a review folder: review.html (A/B wipe per frame, difference heatmaps, QC markers, notes), a contact sheet, an A / B movie and a JSON manifest with checksums. |
+| H3 Segment Writer | [`MiniMaxH3_SegmentWriter`](NODE_REFERENCE.md#minimaxh3_segmentwriter) | Writes this run's frames as ONE segment file (seg_00012.mp4 + a .json note) in a job folder inside ComfyUI's output folder, without keeping them. |
+| H3 Sequence Assembler | [`MiniMaxH3_SequenceAssembler`](NODE_REFERENCE.md#minimaxh3_sequenceassembler) | Joins the segment files of a job folder (seg_00000, seg_00001, ...) into one video by remuxing - no decoding, no re-encoding, nothing held in memory. |
+| H3 Sequence Auditor | [`MiniMaxH3_SequenceAuditor`](NODE_REFERENCE.md#minimaxh3_sequenceauditor) | Checks an image sequence before anything renders from it: missing frames, duplicates, unreadable or empty files and frames of another size, against an expected range and size. |
+| H3 Sequence Diff | [`MiniMaxH3_SequenceDiff`](NODE_REFERENCE.md#minimaxh3_sequencediff) | Compares two versions frame by frame (pixel, SSIM or multi-scale SSIM on luma), inside a mask if given, aligned by their frame maps if given. |
+| H3 Shot Boundary Analyzer | [`MiniMaxH3_ShotBoundaries`](NODE_REFERENCE.md#minimaxh3_shotboundaries) | Finds the shots of a clip: hard cuts with a confidence (and dips to black / white if asked), a minimum shot length, manual add / remove, and a contact sheet of every shot's first frame. |
+| H3 Shot Publisher | [`MiniMaxH3_ShotPublisher`](NODE_REFERENCE.md#minimaxh3_shotpublisher) | Publishes rendered media into <output>/<publish_root>/<show>/<seq>/<shot>/<task>/v###/ with a reserved version, a stage, optional required QC, verified checksums and a manifest. |
+| H3 Timeline Mapper | [`MiniMaxH3_TimelineMapper`](NODE_REFERENCE.md#minimaxh3_timelinemapper) | Builds the frame ledger: which source frame every output frame shows, after trim, reverse and frame-rate conversion, numbered from 'offset'. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Motion
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Motion Context | [`MiniMaxH3_MotionContext`](NODE_REFERENCE.md#minimaxh3_motioncontext) | Pin a run of consecutive frames from a previous clip as never-denoised conditioning rows. |
+| H3 Motion Context Chain | [`MiniMaxH3_MotionContextChain`](NODE_REFERENCE.md#minimaxh3_motioncontextchain) | Deprecated: replaced by H3 Continuation Next + Commit (long video in segments, resumable, state on disk). |
+| H3 Motion Context Load Latent | [`MiniMaxH3_MotionContextLoadLatent`](NODE_REFERENCE.md#minimaxh3_motioncontextloadlatent) | Load a latent saved by H3 Motion Context Save Latent, for the context_latent input only. |
+| H3 Motion Context Save Latent | [`MiniMaxH3_MotionContextSaveLatent`](NODE_REFERENCE.md#minimaxh3_motioncontextsavelatent) | Save the sampler's AV latent so the next run's Motion Context node can pin audio from it via the matching Load node. |
+| H3 Motion Context Seam Probe | [`MiniMaxH3_MotionContextSeamProbe`](NODE_REFERENCE.md#minimaxh3_motioncontextseamprobe) | Measure a chain join in the graph: does clip B continue clip A's audio, and does the level step at the cut. |
+| H3 Motion Context Trim | [`MiniMaxH3_MotionContextTrim`](NODE_REFERENCE.md#minimaxh3_motioncontexttrim) | Remove the leading pinned frames from a decoded H3 clip, trimming picture and sound by the same duration. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Prompt
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Prompt Writer | [`MiniMaxH3_H3PromptWriter`](NODE_REFERENCE.md#minimaxh3_h3promptwriter) | Writes a MiniMax H3 prompt in the official format for the chosen mode, looking at the connected pictures, video and audio. |
+| MiniMax H3 Prompt Composer | [`MiniMaxH3_PromptComposer`](NODE_REFERENCE.md#minimaxh3_promptcomposer) | Write an H3 prompt by hand. |
+| MiniMax H3 Prompt Preview & Edit | [`MiniMaxH3_PromptEditor`](NODE_REFERENCE.md#minimaxh3_prompteditor) | Shows the prompt that reaches H3 and lets you edit it: a wired PROMPT wins until you edit the text (use_edited_text). |
+| MiniMax H3 Prompt Writer v2 | [`MiniMaxH3_PromptWriter`](NODE_REFERENCE.md#minimaxh3_promptwriter) | Writes the structured H3 prompt for a task from a plain-language brief. |
+| MiniMax H3 Promptor | [`MiniMaxH3_Promptor`](NODE_REFERENCE.md#minimaxh3_promptor) | Two-stage director pipeline for MiniMax H3 structured prompts. |
+| MiniMax H3 Vision | [`MiniMaxH3_Vision`](NODE_REFERENCE.md#minimaxh3_vision) | Multimodal vision analysis for H3 prompt pipelines. |
+
+### 🐺 C2C/🎞️ MiniMax H3/QC
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Color QC | [`MiniMaxH3_ColorQC`](NODE_REFERENCE.md#minimaxh3_colorqc) | Score a decoded clip for Hybrid HDR A/B: Hasler-Süsstrunk colourfulness (display sRGB 0-255), linear luma DR, clipped highlight fraction, headroom, texture energy, temporal flicker, and optional Oklab distance to a reference. |
+| H3 Drift QC | [`MiniMaxH3_DriftQC`](NODE_REFERENCE.md#minimaxh3_driftqc) | Measure pixel displacement OUTSIDE the edit mask only (RAFT-small, CPU). |
+| H3 Quality A/B | [`MiniMaxH3_QualityAB`](NODE_REFERENCE.md#minimaxh3_qualityab) | A/B Quality Metric Lab: compares two H3 Color QC metrics_json outputs (A = baseline, B = candidate). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Regenerate
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Open Regen (Regenerate + IC) | [`MiniMaxH3_OpenRegen`](NODE_REFERENCE.md#minimaxh3_openregen) | Regenerates a draft video at any size and aspect ratio in one node: Open-H3 Regenerate (rdh9616) or Regenerate 2K IC (slmonker). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Replace
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Bidirectional Join (Viggle) | [`MiniMaxH3_BidirectionalJoin`](NODE_REFERENCE.md#minimaxh3_bidirectionaljoin) | Joins backward and forward passes emitted by H3 Remake Replace / H3 Remake Conditioning when keyframe_mode='bidirectional': un-pads both passes, un-reverses the backward pass, blends the shared anchor frame, and restores the exact original frame count and order. |
+| H3 Remake Conditioning (Viggle) | [`MiniMaxH3_RemakeConditioning`](NODE_REFERENCE.md#minimaxh3_remakeconditioning) | Viggle Remake's conditioning, ported faithfully: the source clip as <Video 1> (text-only labels), each image as <Picture N> and, with pins, also a keyframe at that output frame; the source soundtrack held clean. |
+| H3 Remake Keyframe Until | [`MiniMaxH3_RemakeKeyframeUntil`](NODE_REFERENCE.md#minimaxh3_remakekeyframeuntil) | Drops Remake's pinned keyframes once sigma falls below keyframe_until (0.9 = the last two of six forwards); the references alone remain. |
+| H3 Remake Noise | [`MiniMaxH3_RemakeNoise`](NODE_REFERENCE.md#minimaxh3_remakenoise) | Draws the starting noise in Remake's reference order (refs and keyframes first, then the target), so a seed gives the same video as the reference script. |
+| H3 Remake Prefix | [`MiniMaxH3_RemakePrefix`](NODE_REFERENCE.md#minimaxh3_remakeprefix) | A hop: the previous take's frames open this render, their latents clean with noise_mask 0 - never stepped, they come out unchanged, like the held soundtrack. |
+| H3 Remake Replace (anchor -> plate window) | [`MiniMaxH3_RemakeReplace`](NODE_REFERENCE.md#minimaxh3_remakereplace) | Replace a character, a head / face or an item through Viggle Remake: the approved anchor (H3 Anchor Approval) and this segment's plate window become Remake conditioning in the window's own framing, so <Video 1> sits token-for-token on the output and the result maps back onto the plate. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Sampling
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Accelerator Conflict Guard | [`MiniMaxH3_AcceleratorConflict`](NODE_REFERENCE.md#minimaxh3_acceleratorconflict) | Fail loud before sampling if incompatible H3 accelerators are stacked (EasyCache + Block Cache, Spectrum + Block Cache, another node on a cached block). |
+| H3 Audio Quality Gate | [`MiniMaxH3_AudioQualityGate`](NODE_REFERENCE.md#minimaxh3_audioqualitygate) | Post-sampling QC on the decoded audio stream: mel L1 vs reference, spectral-centroid drift (EasyCache muffled-bass signature), and RMS. |
+| H3 Differential Denoise (soft edge) | [`MiniMaxH3_DifferentialDenoise`](NODE_REFERENCE.md#minimaxh3_differentialdenoise) | Differential diffusion whose PER-STEP masks keep a soft edge instead of the usual hard binary threshold. |
+| H3 Dual-Clock Shim | [`MiniMaxH3_DualClockShim`](NODE_REFERENCE.md#minimaxh3_dualclockshim) | Detect whether this MODEL uses ComfyUI's native ModelSamplingAV (single coupled video/audio σ schedule). |
+| H3 First-Block Cache | [`MiniMaxH3_FirstBlockCache`](NODE_REFERENCE.md#minimaxh3_firstblockcache) | Skip the transformer stack on steps where block 0 says almost nothing changed, reusing the previous step's result for blocks 1..N. |
+| H3 Frame-Count Schedule | [`MiniMaxH3_FrameCountSchedule`](NODE_REFERENCE.md#minimaxh3_framecountschedule) | Steps and shift_video from the clip length (turbo / base / refine), plus a megapixel budget check. |
+| H3 Hybrid HDR Extract | [`MiniMaxH3_HybridExtract`](NODE_REFERENCE.md#minimaxh3_hybridextract) | Extract the Hybrid HDR LoRA from matched Ref2VA / FL2VA / Singularity checkpoints (a checkpoint-delta experiment: the residual is not proven to be HDR-only). |
+| H3 Hybrid HDR LoRA | [`MiniMaxH3_HybridHDR`](NODE_REFERENCE.md#minimaxh3_hybridhdr) | Apply the extracted Hybrid HDR LoRA (a checkpoint-delta experiment, not proven HDR-specific) to a Ref2VA MODEL. |
+| H3 Latent Colour Anchor (stop red drift) | [`MiniMaxH3_LatentColorAnchor`](NODE_REFERENCE.md#minimaxh3_latentcoloranchor) | Patches the sampler to remove temporal colour drift every step, before it compounds into the red/blush segments seen on ref2va (Comfy-Org #55). |
+| H3 Latent Upscale (Model) | [`MiniMaxH3_LatentUpscaleModel`](NODE_REFERENCE.md#minimaxh3_latentupscalemodel) | Resize the video half of an H3 AV latent to a new pixel size, with the trained H3 3D latent upscaler (LBH-123-AI, models/latent_upscale_models, .safetensors only) or plain interpolation. |
+| H3 Legal Scheduler | [`MiniMaxH3_LegalScheduler`](NODE_REFERENCE.md#minimaxh3_legalscheduler) | Validate a sigma schedule for H3 sampling. |
+| H3 Multishot Sampler (one node) | [`MiniMaxH3_MultishotSampler`](NODE_REFERENCE.md#minimaxh3_multishotsampler) | Parse a multishot script, sample each shot with frame chaining, seam-trim, and optional exact-audio lock per shot. |
+| H3 Multishot Sampler + Memory (long form) | [`MiniMaxH3_MultishotMemorySampler`](NODE_REFERENCE.md#minimaxh3_multishotmemorysampler) | Long-form multishot with a memory bank: persistent identity anchor plus recent shot-end frames for the encoder, while keyframes always continue from the latest frame for smooth seams. |
+| H3 Per-Frame Denoise | [`MiniMaxH3_PerFrameDenoise`](NODE_REFERENCE.md#minimaxh3_perframedenoise) | Scale denoise per latent frame inversely to face size (small face → stronger). |
+| H3 Protected Layer Guard | [`MiniMaxH3_ProtectedLayerGuard`](NODE_REFERENCE.md#minimaxh3_protectedlayerguard) | Refuse sampling if patches_replace hijacks protected DiT blocks (block 0, last block, Union injection blocks 10/20/30/40) or FinalLayer / norm_out / proj_out / audio_proj_out. |
+| H3 Shot List | [`MiniMaxH3_ScriptSplit`](NODE_REFERENCE.md#minimaxh3_scriptsplit) | Split a multishot script into per-shot prompt strings. |
+| H3 Sigma Inspector | [`MiniMaxH3_SigmaInspector`](NODE_REFERENCE.md#minimaxh3_sigmainspector) | Read-only debug table: per-step sigma_v, sigma_a, analytic dσa/dσv (shift-invariant), finite-difference dσa/dσv (what the sampler steps), and carry factor σv/σa. |
+| H3 Sigma Shift (Ratio Locked) | [`MiniMaxH3_SigmaShiftLocked`](NODE_REFERENCE.md#minimaxh3_sigmashiftlocked) | Patch ModelSamplingAV with a coherent video/audio shift pair. |
+| H3 Spatial Split Params | [`MiniMaxH3_SpatialSplitParams`](NODE_REFERENCE.md#minimaxh3_spatialsplitparams) | Spatial tiling for Split Upscale: tile size, overlap, fade and seam-denoise cap. |
+| H3 Split Upscale | [`MiniMaxH3_SplitUpscale`](NODE_REFERENCE.md#minimaxh3_splitupscale) | Re-sample a MiniMax H3 AV latent tile by tile, in time and/or space, with frozen overlap bands, colour matching and optional seam repolish. |
+| H3 Temporal Split Params | [`MiniMaxH3_TemporalSplitParams`](NODE_REFERENCE.md#minimaxh3_temporalsplitparams) | Temporal chunking on H3's native grid (5-frame head + 17-frame cycles). |
+| H3 Text Encoder Unload | [`MiniMaxH3_TextEncoderUnload`](NODE_REFERENCE.md#minimaxh3_textencoderunload) | Free the text encoder from VRAM after conditioning and before sampling. |
+| H3 Tiled Diffusion (experimental) | [`MiniMaxH3_TiledDiffusion`](NODE_REFERENCE.md#minimaxh3_tileddiffusion) | Experimental. |
+| H3 TST Attention (experimental) | [`MiniMaxH3_TSTAttention`](NODE_REFERENCE.md#minimaxh3_tstattention) | Experimental, unmeasured on H3 here. |
+| H3 Turbo LoRA | [`MiniMaxH3_TurboLoRA`](NODE_REFERENCE.md#minimaxh3_turbolora) | Apply the MiniMax-H3 Turbo LoRA. |
+| H3 Turbo Sampler (4-step) | [`MiniMaxH3_TurboSampler`](NODE_REFERENCE.md#minimaxh3_turbosampler) | 4-step sampler for the MiniMax-H3 Turbo LoRA. |
+| Sigma Presets (official templates) | [`MiniMaxH3_SigmaPresets`](NODE_REFERENCE.md#minimaxh3_sigmapresets) | The sigma schedule, sampler and cfg for a model - MiniMax H3 (+ turbo and FastH3), Wan 2.1 / 2.2 / Animate, Flux.1 / Flux.2, SDXL, SD 1.5, SD 3.5, LTX-2 / 2.3 / 2.5, HunyuanVideo, Qwen-Image, Z-Image, Chroma, HiDream - as ComfyUI's official workflow templates ship them, with a graph and a how-to. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Spectrum
+
+| Node | id | What it does |
+|---|---|---|
+| Spectrum Apply MiniMax H3 | [`MiniMaxH3_SpectrumApply`](NODE_REFERENCE.md#minimaxh3_spectrumapply) | Install Spectrum H3 spectral forecasting on a native MiniMax-H3 model. |
+| Spectrum H3 Objective Media Capture (Sequential - Bounded) | [`MiniMaxH3_ObjectiveSequentialCapture`](NODE_REFERENCE.md#minimaxh3_objectivesequentialcapture) | Recommended objective benchmark workflow. |
+| Spectrum H3 Objective Media Capture Reset | [`MiniMaxH3_ObjectiveCaptureReset`](NODE_REFERENCE.md#minimaxh3_objectivecapturereset) | Optional helper to release incomplete sequential objective-media analysis captures from CPU RAM. |
+| Spectrum H3 Objective Media Stage (One-Shot / Full Media) | [`MiniMaxH3_ObjectiveMediaStage`](NODE_REFERENCE.md#minimaxh3_objectivemediastage) | One-shot three-branch helper only: moves one decoded result to CPU. |
+| Spectrum H3 Objective Quality Compare (One-Shot / Full Media) | [`MiniMaxH3_ObjectiveQualityCompare`](NODE_REFERENCE.md#minimaxh3_objectivequalitycompare) | One-shot full-reference decoded-media comparison requiring native R, legacy A, and candidate B in the same execution. |
+| Spectrum H3 Objective Quality Compare (Staged One-Shot / Full Media) | [`MiniMaxH3_ObjectiveStagedQualityCompare`](NODE_REFERENCE.md#minimaxh3_objectivestagedqualitycompare) | One-shot CPU-staged comparison. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Spine
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Control Hints | [`MiniMaxH3_ControlHints`](NODE_REFERENCE.md#minimaxh3_controlhints) | Produce control hints in CROP space using the exact H3_TRANSFORM from Track + Crop (same affine_crop_batch as N1 — never re-detect). |
+| H3 Detail Reinject | [`MiniMaxH3_DetailReinject`](NODE_REFERENCE.md#minimaxh3_detailreinject) | Transfer plate micro-texture onto the regenerated region so the texture seam dies even when geometry is perfect. |
+| H3 Frame Handles | [`MiniMaxH3_FrameHandles`](NODE_REFERENCE.md#minimaxh3_framehandles) | Add or trim editorial handles and land frame count on a model grid. |
+| H3 Frame Range Mask | [`MiniMaxH3_FrameRangeMask`](NODE_REFERENCE.md#minimaxh3_framerangemask) | Build a video MASK straight from a frame list - selected frames are fully masked, the rest empty. |
+| H3 Mask Prep | [`MiniMaxH3_MaskPrep`](NODE_REFERENCE.md#minimaxh3_maskprep) | Clean a pixel mask and reduce it to H3 video-latent resolution with max-reduction on the 16x VAE grid, 2x2 DiT token patches, and the (1,4,4,4,4) temporal cycle. |
+| H3 Masked Replace | [`MiniMaxH3_MaskedReplace`](NODE_REFERENCE.md#minimaxh3_maskedreplace) | Two sequential steps on an H3 AV latent: 1) Inject encoded plate crops into the VIDEO stream (audio intact). |
+| H3 Stitch Back | [`MiniMaxH3_StitchBack`](NODE_REFERENCE.md#minimaxh3_stitchback) | Paste crops back using the exact H3_TRANSFORM from Track + Crop. |
+| H3 Track + Crop | [`MiniMaxH3_TrackCrop`](NODE_REFERENCE.md#minimaxh3_trackcrop) | Plan a stable per-frame crop path and emit sub-pixel warped crops plus an H3_TRANSFORM spine for stitch-back. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Subject
+
+| Node | id | What it does |
+|---|---|---|
+| H3 Anchor Approval | [`MiniMaxH3_AnchorApproval`](NODE_REFERENCE.md#minimaxh3_anchorapproval) | Approve or reject an anchor candidate (H3 Anchor Studio's '#'). |
+| H3 Anchor Studio | [`MiniMaxH3_AnchorStudio`](NODE_REFERENCE.md#minimaxh3_anchorstudio) | Compares anchor candidates (the take's first frame repainted with the new character, made by your H3 image path) with the source frame: a contact sheet with each candidate's numbers, the new character's mask in each (the person standing where the performer stands, found by core SAM 3), its colour ma |
+| H3 Multi-Subject Selector | [`MiniMaxH3_MultiSubjectSelector`](NODE_REFERENCE.md#minimaxh3_multisubjectselector) | Picks the person to replace from core SAM 3 Detect's candidates and gives them a stable subject id. |
+| H3 Prop Consistency Checker | [`MiniMaxH3_PropConsistencyChecker`](NODE_REFERENCE.md#minimaxh3_propconsistencychecker) | Stops a take whose references (or anchor, or prompt) give the new character a prop the performer does not hold in the source - a hat, a bag, a phone. |
+| H3 Subject Re-Identification | [`MiniMaxH3_SubjectReIdentification`](NODE_REFERENCE.md#minimaxh3_subjectreidentification) | Finds the tracked person again among new detections (after a cut, an occlusion, a lost track). |
+| H3 Temporal Subject Tracker | [`MiniMaxH3_TemporalSubjectTracker`](NODE_REFERENCE.md#minimaxh3_temporalsubjecttracker) | Tracks one person through a clip of any length with core SAM 3, a window per run, and queues the next run itself. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Temporal Windows
+
+| Node | id | What it does |
+|---|---|---|
+| Minimax H3 Long Generation | [`MiniMaxH3_LongGeneration`](NODE_REFERENCE.md#minimaxh3_longgeneration) | For text-to-video, image-to-video and first/last-frame generation (no reference video). |
+| Minimax H3 Multi Guide | [`MiniMaxH3_MultiGuide`](NODE_REFERENCE.md#minimaxh3_multiguide) | Add Guide for MiniMax H3, for many guides in one node. |
+| Minimax H3 V2V Temporal Window & Spatial Tiles | [`MiniMaxH3_V2VWindows`](NODE_REFERENCE.md#minimaxh3_v2vwindows) | Put after the model, and route the CLIP through it into Reference to Video. |
+
+### 🐺 C2C/🎞️ MiniMax H3/Upscale
+
+| Node | id | What it does |
+|---|---|---|
+| H3 RefVSR Pro (TaoMate) | [`MiniMaxH3_RefVSR`](NODE_REFERENCE.md#minimaxh3_refvsr) | Production VFX video super-resolution powered by TaoMate-RefVSR (MiniMax H3 Ref2VA). |
+
+### 🐺 C2C/🎞️ MiniMax H3/Utils
+
+| Node | id | What it does |
+|---|---|---|
+| H3 VRAM Budget Planner | [`MiniMaxH3_VRAMBudgetPlanner`](NODE_REFERENCE.md#minimaxh3_vrambudgetplanner) | Estimates whether an H3 job (size, frames, precision) fits the GPU before sampling, and recommends a Tiled Diffusion tile and a Context Window length that should. |
+
+### 🐺 C2C/🎞️ MiniMax H3/model/conditioning/minimax
+
+| Node | id | What it does |
+|---|---|---|
+| Minimax H3 Reference to Video HiRes | [`MiniMaxH3_ReferenceToVideoHiRes`](NODE_REFERENCE.md#minimaxh3_referencetovideohires) | MiniMax H3 Reference to Video with one extra setting, ref_video_size. |
+
+## Node details
+
 Every node shows its stage, its run status and H3 errors in plain English. That status follows the node inside (nested) subgraphs too: the server names such a node `outer:inner`, and the root graph alone never finds it.
 
 | Node | Role |
