@@ -51,8 +51,13 @@ from mmx_utils.reference_prep import (
     ReferencePrepError,
     canvas_size,
     check_reference_order,
+    VISUAL_COND_AUG_KEY,
+    VISUAL_COND_AUG_WRITER_KEY,
+    core_visual_cond_aug,
     describe,
     reference_scale,
+    reference_strength_note,
+    reference_strength_to_aug,
     sample_indices,
     sample_timestamps,
     snap_to_latent_grid,
@@ -214,6 +219,17 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                             "the report then says how many were left out. 'every image' makes each image of the "
                             "batch its own <Picture N>, in order (numbering shifts for the slots after it).",
                     extra_dict={"c2c_section": "References"}),
+                # appended last (L9.468 H6 / L2): 1.0 leaves the conditioning key unset = byte-identical to before
+                io.Float.Input(
+                    "reference_strength", default=1.0, min=0.01, max=1.0, step=0.01,
+                    optional=True,
+                    tooltip="EXPERIMENTAL, not GPU-verified. 1.0 = unchanged (nothing is written). Below 1 mixes "
+                            "noise into the visual condition latents through core's "
+                            "minimax_visual_cond_noise_aug (aug = 0.999 x strength), so references steer less. "
+                            "GLOBAL: the first/last frame keyframes are weakened too, and those rows also get a "
+                            "lower timestep label. It can only weaken, never boost. A later H3 Split Upscale with "
+                            "temporal anchors overrides it on chunks after the first and warns.",
+                    extra_dict={"c2c_section": "References"}),
             ],
             outputs=[
                 io.Conditioning.Output(
@@ -236,7 +252,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 first_frame=None, last_frame=None, ref_image_size="match",
                 ref_images=None, ref_videos=None, ref_video_audios=None,
                 ref_audios=None, ref_video_fit=REF_VIDEO_FITS[0],
-                image_batches=IMAGE_BATCHES[0]) -> io.NodeOutput:
+                image_batches=IMAGE_BATCHES[0], reference_strength=1.0) -> io.NodeOutput:
         if _IMPORT_ERROR is not None:
             raise RuntimeError(
                 "H3 Image + Reference to Video needs ComfyUI's built-in MiniMax "
@@ -249,6 +265,9 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 f"the {CANVAS_MULTIPLE} this node was written against). Every "
                 "reference would be sized to the wrong grid, so this stops "
                 "rather than producing quietly misaligned conditioning.")
+
+        # validated before any encode: an out-of-range value fails fast with a named, fixable error
+        visual_aug = reference_strength_to_aug(reference_strength, core_visual_cond_aug())
 
         latent, frame_count = _empty_av_latent(width, height, length)
 
@@ -385,6 +404,15 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
             payload["minimax_keyframes"] = keyframes
         if ref_blocks:
             payload["minimax_refs"] = ref_blocks
+        if visual_aug is not None:
+            if not any(b.get("latent") is not None for b in ref_blocks):
+                raise ReferencePrepError(
+                    f"reference_strength {float(reference_strength):g} has no effect: no reference picture or video "
+                    "is wired (audio-only references carry no visual latent). Set reference_strength to 1.0 or wire "
+                    "a ref_image / ref_video.")
+            payload[VISUAL_COND_AUG_KEY] = visual_aug
+            payload[VISUAL_COND_AUG_WRITER_KEY] = (f"H3 Image + Reference to Video "
+                                                   f"(reference_strength={float(reference_strength):g})")
         if payload:
             cond = node_helpers.conditioning_set_values(cond, payload)
 
@@ -394,6 +422,9 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
             report += "\n\nGeometry (A16):\n  " + "\n  ".join(geo_notes)
         if batch_notes:
             report += "\n\nReference batches:\n  " + "\n  ".join(batch_notes)
+        if visual_aug is not None:
+            report += "\n\nReference strength (L9.468, experimental):\n  " + reference_strength_note(
+                reference_strength, visual_aug, len(keyframes))
         return io.NodeOutput(cond, latent, report)
 
 

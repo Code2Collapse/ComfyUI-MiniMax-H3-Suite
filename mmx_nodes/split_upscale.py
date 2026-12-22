@@ -64,6 +64,8 @@ from mmx_utils.split_upscale import (  # noqa: E402
     unpack_av_samples,
 )
 
+from mmx_utils.reference_prep import VISUAL_COND_AUG_WRITER_KEY, visual_aug_conflicts  # noqa: E402
+
 _LOG = logging.getLogger(__name__)
 
 CATEGORY = "MiniMax H3/Sampling"
@@ -135,12 +137,23 @@ def prepend_keyframes(cond, kfs):
     return out
 
 
-def anchor_conditioning(cond, prev_video, f0, strength):
+SPLIT_UPSCALE_WRITER = "H3 Split Upscale (temporal anchor_strength)"
+
+
+def anchor_conditioning(cond, prev_video, f0, strength, warnings=None):
+    """Pin a chunk to the previous result. Writes minimax_visual_cond_noise_aug = anchor_strength (it wins over an
+    upstream value, e.g. H3 Image + Reference to Video's reference_strength); a conflicting upstream value is
+    reported in `warnings` (a list, appended to) naming both nodes - never overridden silently (L9.468)."""
     t = tokens_for_frames(f0)
     if t >= prev_video.shape[2]:
         raise ValueError("previous result does not reach the current segment start")
     anchor_kf = {"resolved_frame_index": 0, "latent": prev_video[:, :, t:t + 1].contiguous()}
     aug = max(0.0, min(1.0, float(strength)))
+    conflicts = visual_aug_conflicts(cond, aug, f"{SPLIT_UPSCALE_WRITER}={aug:g}")
+    for w in conflicts:
+        _LOG.warning("%s", w)
+    if warnings is not None:
+        warnings.extend(w for w in conflicts if w not in warnings)
     out = []
     for tensor, d in cond:
         nd = dict(d)
@@ -154,6 +167,8 @@ def anchor_conditioning(cond, prev_video, f0, strength):
         else:
             nd["minimax_keyframes"] = [anchor_kf]
         nd["minimax_visual_cond_noise_aug"] = aug
+        if VISUAL_COND_AUG_WRITER_KEY in nd:  # provenance follows the value; no key added when none was recorded
+            nd[VISUAL_COND_AUG_WRITER_KEY] = f"{SPLIT_UPSCALE_WRITER}={aug:g}"
         out.append([tensor, nd])
     return out
 
@@ -633,6 +648,7 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
         noise_a = noise.generate_noise({"samples": torch.zeros_like(audio, dtype=torch.float32)})
 
         acc_v = acc_a = None
+        aug_warnings: list[str] = []  # L9.468: conflicting minimax_visual_cond_noise_aug writers
         polish_queue: dict = {}
         tile_idx = 0
         polish_count = 0
@@ -654,7 +670,7 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
                         cond_i, identity_keyframes(source, f0, f1, identity_n),
                     )
                 if anchor_strength > 0.0:
-                    cond_i = anchor_conditioning(cond_i, acc_v, f0, anchor_strength)
+                    cond_i = anchor_conditioning(cond_i, acc_v, f0, anchor_strength, aug_warnings)
             elif identity_n > 0:
                 cond_i = prepend_keyframes(
                     cond_i, identity_keyframes(source, f0, f1, identity_n),
@@ -859,6 +875,8 @@ class MiniMaxH3_SplitUpscale(io.ComfyNode):
         if fun_cps:
             report += (f"\nFun ControlNet: {len(fun_cps)} patch(es); each of the {n_tiles} tiles / chunks got its own "
                        "window of the control video")
+        if aug_warnings:
+            report += "\n" + "\n".join(aug_warnings)
         return io.NodeOutput(
             {"samples": NestedTensor((acc_v, acc_a))},
             report,
