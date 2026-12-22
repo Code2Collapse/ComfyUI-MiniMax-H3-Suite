@@ -71,11 +71,20 @@ def _node_id() -> str | None:
         return None
 
 
+def _ui(out: "io.NodeOutput") -> "io.NodeOutput":
+    """L9.468 (Neon UI): the report (slot 2) and brief_json (slot 5) also go to the node as ui, so the front end
+    draws them after every run; the outputs themselves are unchanged."""
+    a = out.args
+    out.ui = {"report": [a[2]], "brief_json": [a[5]]}
+    return out
+
+
 class MiniMaxH3_H3PromptWriter(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_H3PromptWriter",
+            has_intermediate_output=True,  # L9.468: core resends the ui (report / brief_json) on a cache hit
             display_name="H3 Prompt Writer",
             category="MiniMax H3/Prompt",
             description=(
@@ -296,8 +305,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 report.extend(_binding_lines(m, prompt, refs, audit_conditioning))
                 prompt = _format(prompt, output_format, m, duration_seconds, aspect_ratio, refs, negative_out, report)
                 report.append(f"time: {time.perf_counter() - t0:.2f} s")
-                return io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE,
-                                     BJ.dumps(brief_obj) if brief_obj is not None else "")
+                return _ui(io.NodeOutput(prompt, negative_out, "\n".join(report), "", J.NOT_RUN_SCORE,
+                                         BJ.dumps(brief_obj) if brief_obj is not None else ""))
 
             if provider in HTTP_PROVIDERS and offline():
                 raise WriterError(f"{OFFLINE_ENV} is set (no network): {provider} is not used. Pick template (no LLM) "
@@ -353,8 +362,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             out_prompt = _format(result["prompt"], output_format, m, duration_seconds, aspect_ratio, refs,
                                  negative_out, report)
             text = "\n".join(scrub(line, secret) for line in report)
-            return io.NodeOutput(out_prompt, negative_out, text, "", J.NOT_RUN_SCORE,
-                                 scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else "")
+            return _ui(io.NodeOutput(out_prompt, negative_out, text, "", J.NOT_RUN_SCORE,
+                                     scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else ""))
         except WriterError as e:
             raise RuntimeError("H3 Prompt Writer: " + scrub(e.message, secret)) from None
         finally:
@@ -387,8 +396,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             lines = [head] + lines + [f"adherence: {rep['status'] if sc is None else f'{sc:.3f}'}"
                                       + (f" - {rep['reason']}" if rep.get("reason") else ""),
                                       f"time: {time.perf_counter() - t0:.2f} s"]
-            return io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),
-                                 scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc), "")
+            return _ui(io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),
+                                     scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc), ""))
 
         if total < 1:
             return done(J.not_run("judge_frames is not connected or empty (zero frames)", clauses), prompt, [])
