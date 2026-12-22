@@ -83,6 +83,11 @@ function ensureStyles() {
 .mmx-qc__ta{width:100%;min-height:52px;resize:vertical;box-sizing:border-box;padding:5px;border-radius:5px;
   background:#08070f;border:1px solid #393159;color:#e6e3f5;font:10px/1.3 var(--cu-font-mono,monospace)}
 .mmx-qc__note{font-size:10px;color:var(--cu-ink-dim,#9a94b8);line-height:1.35;white-space:pre-wrap;word-break:break-word}
+.mmx-qc__golden{display:flex;flex-direction:column;gap:4px;padding:5px 7px;border-radius:6px;
+  background:rgba(155,92,255,.07);border:1px solid rgba(155,92,255,.26)}
+.mmx-qc__golden[hidden]{display:none}
+.mmx-qc__reg{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 5px;border-radius:4px;
+  background:rgba(255,42,85,.12);border:1px solid rgba(255,42,85,.35);font:500 9.5px/1.3 var(--cu-font-mono,monospace);color:#ffd2dc}
 `;
   document.head.appendChild(s);
 }
@@ -240,10 +245,60 @@ function buildDom(node) {
   grid.className = "mmx-qc__grid";
 
   const sparkWrap = document.createElement("div");
+
+  // L9.450 #17: Golden-frame regression section on MiniMaxH3_QualityAB
+  const goldenBox = document.createElement("div");
+  goldenBox.className = "mmx-qc__golden";
+  goldenBox.hidden = nodeType !== "MiniMaxH3_QualityAB";
+  const gBar = document.createElement("div");
+  gBar.className = "mmx-qc__bar";
+  const gPill = document.createElement("span");
+  gPill.className = "mmx-qc__pill";
+  gPill.textContent = "GOLDEN OFF";
+  const gSp = document.createElement("span");
+  gSp.className = "mmx-qc__spacer";
+  const gModes = [
+    ["off", "Off"],
+    ["compare to golden", "Compare"],
+    ["record golden", "Record"],
+  ];
+  const gBtns = [];
+  for (const [val, lbl] of gModes) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "mmx-qc__btn";
+    b.textContent = lbl;
+    b.dataset.val = val;
+    b.addEventListener("pointerdown", (e) => e.stopPropagation());
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const gm = widgetByName(node, "golden_mode");
+      if (gm) {
+        gm.value = val;
+        gm.callback?.(val);
+        const gp = widgetByName(node, "golden_path");
+        if (val !== "off" && gp && !String(gp.value || "").trim()) {
+          gp.value = "golden_qc.json";
+          gp.callback?.(gp.value);
+        }
+        node.setDirtyCanvas?.(true, true);
+        render();
+      }
+    });
+    gBtns.push(b);
+    gBar.appendChild(b);
+  }
+  gBar.prepend(gPill, gSp);
+  const gPathHint = document.createElement("div");
+  gPathHint.className = "mmx-qc__note";
+  const gRegs = document.createElement("div");
+  gRegs.style.cssText = "display:flex;flex-direction:column;gap:3px";
+  goldenBox.append(gBar, gPathHint, gRegs);
+
   const note = document.createElement("div");
   note.className = "mmx-qc__note";
 
-  root.append(bar, pasteBox, grid, sparkWrap, note);
+  root.append(bar, pasteBox, grid, sparkWrap, goldenBox, note);
 
   for (const el of [btnPin, btnClearPin, btnPaste, btnCopy, applyB, applyA, ta]) {
     el.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -260,6 +315,7 @@ function buildDom(node) {
     sparkWrap,
     note,
     current: null,
+    golden: null,
     apiOff: [],
     panelWidget: null,
   };
@@ -307,6 +363,41 @@ function buildDom(node) {
       }
       note.textContent = active.summary || "";
       return;
+    }
+
+    // Render Golden regression panel on MiniMaxH3_QualityAB (L9.450 #17)
+    if (nodeType === "MiniMaxH3_QualityAB") {
+      goldenBox.hidden = false;
+      const gMode = String(widgetByName(node, "golden_mode")?.value || "off");
+      const gPath = String(widgetByName(node, "golden_path")?.value || "").trim();
+      const gTol = Number(widgetByName(node, "golden_tolerance_pct")?.value ?? 5);
+      for (const b of gBtns) b.classList.toggle("mmx-qc__btn--active", b.dataset.val === gMode);
+      gRegs.innerHTML = "";
+      if (gMode === "off") {
+        gPill.textContent = "GOLDEN OFF";
+        gPill.className = "mmx-qc__pill";
+        gPathHint.textContent = "Pick Compare or Record to track regressions against an output/*.json baseline.";
+      } else if (st.golden) {
+        const ok = Boolean(st.golden.golden_pass);
+        const regs = Array.isArray(st.golden.regressions) ? st.golden.regressions : [];
+        gPill.textContent = ok ? "GOLDEN PASS" : `GOLDEN FAIL (${regs.length})`;
+        gPill.className = "mmx-qc__pill " + (ok ? "mmx-qc__pill--ok" : "mmx-qc__pill--fail");
+        gPathHint.textContent = st.golden.summary || `output/${gPath || "golden_qc.json"} · tol ${gTol}%`;
+        for (const r of regs.slice(0, 6)) {
+          const row = document.createElement("div");
+          row.className = "mmx-qc__reg";
+          const metric = r.metric || "metric";
+          const gVal = Number.isFinite(Number(r.golden)) ? Number(r.golden).toFixed(3) : String(r.golden ?? "—");
+          const bVal = Number.isFinite(Number(r.b)) ? Number(r.b).toFixed(3) : String(r.b ?? "—");
+          row.innerHTML = `<span>${metric}: ${gVal} → ${bVal}</span><span>${r.reason || `+${Number(r.worsening || 0).toFixed(2)} > ${r.limit}`}</span>`;
+          gRegs.appendChild(row);
+        }
+      } else {
+        gPill.textContent = gMode === "record golden" ? "RECORD READY" : "COMPARE READY";
+        gPill.className = "mmx-qc__pill mmx-qc__pill--pin";
+        const safePath = (gPath || "golden_qc.json").replace(/^\/+/, "").replace(/\.\./g, "");
+        gPathHint.textContent = `output/${safePath.endsWith(".json") ? safePath : safePath + ".json"} · tol ${gTol}%`;
+      }
     }
 
     // Quality A/B verdict table view
@@ -442,6 +533,11 @@ function buildDom(node) {
 
 function handleExecuted(node, output) {
   const st = buildDom(node);
+  const rawGolden = firstUiString(output, "mmx_quality_ab_golden");
+  if (rawGolden) {
+    const gParsed = parseJsonSafe(rawGolden);
+    if (gParsed) st.golden = gParsed;
+  }
   const rawJson = firstUiString(output, "mmx_color_qc")
     || firstUiString(output, "metrics_json")
     || firstUiString(output, "mmx_quality_ab")
