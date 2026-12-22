@@ -137,6 +137,7 @@ def column_flags(seq_len: int, spans: Sequence[tuple[int, int]]) -> torch.Tensor
 def biased_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, logw: torch.Tensor, id_cols: torch.Tensor,
                      logp: torch.Tensor | None = None, perf_cols: torch.Tensor | None = None,
                      asym_rows: torch.Tensor | None = None, tgt_cols: torch.Tensor | None = None,
+                     pose_logw: torch.Tensor | None = None, pose_cols: torch.Tensor | None = None,
                      attention=None, **attn_kwargs) -> torch.Tensor:
     """q,k,v [B, heads, S, d] -> [B, heads, S, d], with the per-row bias carried on padded channels.
     `attention(q, k, v, scale=..., **attn_kwargs)` must return the HEAD layout [B, heads, S, d+PAD] (ComfyUI's
@@ -154,6 +155,10 @@ def biased_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, logw:
     if asym_rows is not None and tgt_cols is not None:
         pq[..., 2] = (asym_rows * LOG_ZERO).to(q.device, q.dtype)
         pk[..., 2] = (tgt_cols * s).to(k.device, k.dtype)
+    if pose_logw is not None and pose_cols is not None:          # L9.450 #9: one channel per identity picture
+        n = int(pose_logw.shape[-1])
+        pq[..., 3:3 + n] = pose_logw.to(q.device, q.dtype)
+        pk[..., 3:3 + n] = (pose_cols * s).to(k.device, k.dtype)
     q2 = torch.cat([q, pq], dim=-1)
     k2 = torch.cat([k, pk], dim=-1)
     v2 = torch.cat([v, torch.zeros(B, H, S, PAD, dtype=v.dtype, device=v.device)], dim=-1)
@@ -183,3 +188,193 @@ def describe(groups: RefGroups, region_rows: int, expr_rows: int, occ_rows: int,
     lines.append(f"blocks {cfg['block_start']}-{cfg['block_end']}, steps {cfg['start_percent']:.0%}-"
                  f"{cfg['end_percent']:.0%}. Not A/B-tested on H3 weights.")
     return "\n".join(lines)
+
+
+# ── pose-weighted multi-reference identity (L9.450 idea #9, experimental, opt-in) ─────────────────────────────────
+# Tagged identity pictures (front / three-quarter / profile) are weighted per target frame by how close the plate's
+# head yaw (and pitch, when given) is to each picture's tag. Each picture gets its own padded head channel (3..7), so
+# the bias stays exact and rank-1 per picture: q'[3+p] = log m_p(frame of row), k'[3+p] = s * [key in picture p].
+
+POSE_MAX_PICTURES = PAD - 3
+POSE_TAGS = {"front": 0.0, "three_quarter": 45.0, "3/4": 45.0, "profile": 90.0}
+_ANGLE_FORMS = ("front, three_quarter (or 3/4), profile, any, or a yaw in degrees such as 45 / +45 / -45, "
+                "each optionally followed by :pitch (e.g. front:15 or 0:-20)")
+
+
+def parse_reference_angles(text: str, n_pictures: int) -> list[tuple[float | None, float | None, bool]] | None:
+    """'front, 3/4, profile' -> [(yaw, pitch, signed), ...], one per identity picture in order; '' -> None (off).
+    Named tags and unsigned numbers compare against |yaw|; a number with a leading + / - against the signed yaw.
+    'any' -> (None, None, False): that picture keeps weight 1 on every frame."""
+    if text is None or not str(text).strip():
+        return None
+    entries = [e.strip() for e in str(text).split(",")]
+    if len(entries) != int(n_pictures):
+        raise ValueError(f"reference_angles lists {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} but the "
+                         f"positive has {n_pictures} identity picture(s) (<Picture N>); give one per picture, in "
+                         f"order: {_ANGLE_FORMS}.")
+    if n_pictures > POSE_MAX_PICTURES:
+        raise ValueError(f"pose-weighted identity handles at most {POSE_MAX_PICTURES} identity pictures; the positive "
+                         f"has {n_pictures}. Clear reference_angles or use fewer pictures.")
+    out: list[tuple[float | None, float | None, bool]] = []
+    for e in entries:
+        low = e.lower()
+        if low == "any":
+            out.append((None, None, False))
+            continue
+        head, _, tail = low.partition(":")
+        head = head.strip()
+        try:
+            pitch = float(tail) if tail.strip() else None
+            if head in POSE_TAGS:
+                yaw, signed = POSE_TAGS[head], False
+            else:
+                yaw, signed = float(head), head[:1] in "+-"
+            if not (math.isfinite(yaw) and (pitch is None or math.isfinite(pitch))):
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"reference_angles entry {e!r} is not understood; use {_ANGLE_FORMS}.") from None
+        out.append((yaw, pitch, signed))
+    return out
+
+
+def yaw_from_pose_keypoint(pose_keypoint, person_index: int = 0, gate: float = 0.3):
+    """POSE_KEYPOINT -> (yaw, pitch) per frame in degrees. APPROXIMATE: yaw is the nose-position ratio between the
+    two jaw ends of the dlib-68 face (nose tip 30, jaw 0 and 16): asin(2r - 1), 0 = frontal, +-90 = profile. Not a
+    solvePnP head pose. Pitch is always NaN here - a 2D 68-point face carries no reliable pitch; give pitch through
+    head_pose_json. NaN yaw where a point is under the confidence gate or the face is missing."""
+    import numpy as np
+
+    from .pose_interop import pose_keypoint_to_wholebody
+    from .swap_regions import FACE
+
+    kps, _canvas = pose_keypoint_to_wholebody(pose_keypoint, person_index=int(person_index), canvas=None)
+    t = int(kps.shape[0])
+    yaw = np.full(t, np.nan)
+    j0, j16, nose = FACE[0], FACE[0] + 16, FACE[0] + 30
+    for i in range(t):
+        a, b, n = kps[i, j0], kps[i, j16], kps[i, nose]
+        if min(float(a[2]), float(b[2]), float(n[2])) <= gate:
+            continue
+        width = float(b[0]) - float(a[0])
+        if abs(width) <= 1e-6:
+            continue
+        r = (float(n[0]) - float(a[0])) / width
+        yaw[i] = math.degrees(math.asin(max(-1.0, min(1.0, 2.0 * r - 1.0))))
+    return yaw, np.full(t, np.nan)
+
+
+def parse_head_pose_json(text: str):
+    """Per-frame head pose JSON -> (yaw, pitch) arrays. Each frame: {"yaw": y, "pitch": p} (pitch optional / null),
+    [y, p], or a number y. null yaw = no face on that frame."""
+    import json
+
+    import numpy as np
+
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"head_pose_json is not valid JSON ({exc}).") from None
+    if not isinstance(data, list) or not data:
+        raise ValueError('head_pose_json must be a non-empty JSON list, one entry per frame: {"yaw": 30, "pitch": -5}, '
+                         "[30, -5] or 30.")
+
+    def num(v):
+        if v is None:
+            return float("nan")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError
+        return float(v)
+
+    yaw, pitch = np.full(len(data), np.nan), np.full(len(data), np.nan)
+    for i, f in enumerate(data):
+        try:
+            if isinstance(f, dict):
+                yaw[i], pitch[i] = num(f.get("yaw")), num(f.get("pitch"))
+            elif isinstance(f, (list, tuple)) and 1 <= len(f) <= 2:
+                yaw[i] = num(f[0])
+                pitch[i] = num(f[1]) if len(f) == 2 else float("nan")
+            else:
+                yaw[i] = num(f)
+        except ValueError:
+            raise ValueError(f"head_pose_json frame {i} ({f!r}) is not understood; use "
+                             '{"yaw": 30, "pitch": -5}, [30, -5] or 30.') from None
+    return yaw, pitch
+
+
+def _to_latent_frames(x, latent_t: int):
+    import numpy as np
+
+    x = np.asarray(x, dtype=np.float64)
+    t = int(x.shape[0])
+    if t == latent_t:
+        return x
+    if t >= 5 and (t - 5) % 17 == 0 and (t - 5) // 17 * 5 + 2 == latent_t:
+        from .h3_grid import h3_pixel_frame_groups
+
+        out = []
+        for a, b in h3_pixel_frame_groups(t):
+            seg = x[a:b]
+            seg = seg[np.isfinite(seg)]
+            out.append(float(seg.mean()) if seg.size else float("nan"))
+        return np.asarray(out)
+    idx = torch.linspace(0, t - 1, latent_t).round().long().numpy()
+    return x[idx]
+
+
+def pose_frame_multipliers(yaw, pitch, ref_angles, latent_t: int, sigma_deg: float) -> torch.Tensor:
+    """[latent_t, P] attention multipliers per identity picture. Pose-tagged pictures get a Gaussian kernel on the
+    angle distance, normalised so their mean multiplier is 1 (identity mass kept, only shifted between pictures);
+    'any' pictures stay 1; a frame without a pose keeps every multiplier at 1."""
+    import numpy as np
+
+    lt, P = int(latent_t), len(ref_angles)
+    y = _to_latent_frames(yaw, lt)
+    p = _to_latent_frames(pitch, lt) if pitch is not None else np.full(lt, np.nan)
+    tagged = [i for i, a in enumerate(ref_angles) if a[0] is not None]
+    out = torch.ones(lt, P, dtype=torch.float32)
+    sig2 = 2.0 * float(sigma_deg) ** 2
+    for f in range(lt):
+        if not tagged or not math.isfinite(float(y[f])):
+            continue
+        k = []
+        for i in tagged:
+            ya, pa, signed = ref_angles[i]
+            yy = float(y[f]) if signed else abs(float(y[f]))
+            d2 = (yy - ya) ** 2
+            if pa is not None and math.isfinite(float(p[f])):
+                d2 += (float(p[f]) - pa) ** 2
+            k.append(math.exp(-d2 / sig2))
+        tot = sum(k)
+        if tot < 1e-12:
+            continue
+        for i, kv in zip(tagged, k):
+            out[f, i] = max(0.0, min(MAX_WEIGHT, len(tagged) * kv / tot))
+    return out
+
+
+def pose_row_logweights(seq_len: int, target: tuple[int, int], mult: torch.Tensor,
+                        tokens_per_frame: int) -> torch.Tensor:
+    """[S, P] log multipliers: target row -> its latent frame's multipliers; every other row 0."""
+    lt, P = int(mult.shape[0]), int(mult.shape[1])
+    out = torch.zeros(seq_len, P)
+    a, b = target
+    tpf = max(1, int(tokens_per_frame))
+    frames = (torch.arange(b - a) // tpf).clamp_max(lt - 1)
+    logm = torch.tensor([[_log(float(v)) for v in row] for row in mult.tolist()]).reshape(lt, P)
+    out[a:b] = logm[frames]
+    return out
+
+
+def describe_pose(ref_angles, yaw, sigma_deg: float, source: str) -> str:
+    import numpy as np
+
+    y = np.asarray(yaw, dtype=np.float64)
+    ok = np.isfinite(y)
+    tags = ", ".join("any" if a[0] is None else (f"{'+' if a[2] and a[0] >= 0 else ''}{a[0]:g}"
+                                                 + (f":{a[1]:g}" if a[1] is not None else ""))
+                     for a in ref_angles)
+    rng = f"yaw {np.min(y[ok]):.0f}..{np.max(y[ok]):.0f} deg" if ok.any() else "no yaw found"
+    return (f"Pose-weighted identity (experimental): pictures tagged [{tags}] (deg), sharpness {sigma_deg:g} deg; "
+            f"head pose from {source}: {int(ok.sum())}/{y.size} frame(s) with a pose, {rng}. Frames without a pose "
+            "keep every picture at x1. Approximate yaw (nose-position ratio when from keypoints); not A/B-tested on "
+            "H3 weights.")

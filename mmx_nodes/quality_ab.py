@@ -11,7 +11,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.quality_ab import compare, to_markdown, verdict_json
+from mmx_utils.quality_ab import GOLDEN_MODES, compare, golden_compare, golden_record, load_golden, to_markdown, verdict_json
 
 
 class MiniMaxH3_QualityAB(io.ComfyNode):
@@ -37,6 +37,19 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
                                 tooltip='Optional JSON: {"neutral_pct": 1.0, "max_worse": {"clipped_fraction": '
                                         '0.002, ...}}. max_worse = largest allowed worsening per guard metric (merged '
                                         'over the defaults: clipping, banding, flicker, drift). Empty = defaults.'),
+                # L9.450 #17 - appended, optional; "off" = outputs and ui exactly as before
+                io.Combo.Input("golden_mode", options=list(GOLDEN_MODES), default="off", optional=True,
+                               tooltip="Golden-frame regression: 'compare to golden' checks B against a stored golden "
+                                       "metrics JSON (golden_pass / golden_report); 'record golden' stores B as the "
+                                       "golden (never overwrites). 'off' = no golden check. The A/B outputs never "
+                                       "change."),
+                io.String.Input("golden_path", default="", optional=True,
+                                tooltip="Golden .json path. Relative paths resolve under ComfyUI's output directory; "
+                                        "record golden writes only inside the output directory."),
+                io.Float.Input("golden_tolerance_pct", default=5.0, min=0.0, max=100.0, step=0.5, optional=True,
+                               tooltip="Largest allowed worsening of any metric versus the golden, in % of the golden "
+                                       "value (each metric's own small absolute floor applies). The guard gates from "
+                                       "thresholds apply as well."),
             ],
             outputs=[
                 io.String.Output("table_markdown", tooltip="Markdown table: metric, better-when, A, B, delta, "
@@ -45,15 +58,52 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
                                                          "richer, better / worse lists, summary."),
                 io.Boolean.Output("pass", tooltip="True when no guard metric got worse beyond its max_worse "
                                                   "threshold."),
+                io.Boolean.Output("golden_pass", tooltip="Golden regression result: True when B is within "
+                                                         "golden_tolerance_pct of the golden and inside the guards "
+                                                         "(True after a successful record). False when golden_mode is "
+                                                         "off - nothing was checked."),
+                io.String.Output("golden_report", tooltip="Golden regression details as JSON (regressions, summary, "
+                                                          "the full A/B against the golden), or the record / off "
+                                                          "message."),
             ],
         )
 
     @classmethod
-    def execute(cls, metrics_json_a, metrics_json_b, thresholds="") -> io.NodeOutput:
+    def execute(cls, metrics_json_a, metrics_json_b, thresholds="", golden_mode="off", golden_path="",
+                golden_tolerance_pct=5.0) -> io.NodeOutput:
         try:
             result = compare(metrics_json_a, metrics_json_b, thresholds or None)
         except ValueError as exc:  # json.JSONDecodeError is a ValueError
             raise ValueError(f"H3 Quality A/B: {exc}") from exc
         vj = verdict_json(result)
         # L9.633: Neon's verdict grid renders on run (outputs unchanged)
-        return io.NodeOutput(to_markdown(result), vj, bool(result["pass"]), ui={"mmx_quality_ab": [vj]})
+        golden_ok, golden_report = cls._golden(metrics_json_b, thresholds, golden_mode, golden_path,
+                                               golden_tolerance_pct)
+        ui = {"mmx_quality_ab": [vj]}
+        if golden_mode != "off":
+            ui["mmx_quality_ab_golden"] = [golden_report]
+        return io.NodeOutput(to_markdown(result), vj, bool(result["pass"]), golden_ok, golden_report, ui=ui)
+
+    @staticmethod
+    def _golden(metrics_json_b, thresholds, mode, path, tolerance_pct):
+        """L9.450 #17: (golden_pass, golden_report)."""
+        import json
+        import os
+
+        if mode in (None, "", "off"):
+            return False, "Golden check off - golden_pass is False because nothing was compared."
+        if mode not in GOLDEN_MODES:
+            raise ValueError(f"H3 Quality A/B: unknown golden_mode {mode!r}; use one of {', '.join(GOLDEN_MODES)}")
+        try:
+            import folder_paths
+
+            out_dir = folder_paths.get_output_directory()
+            p = str(path or "").strip()
+            if p and not os.path.isabs(p):
+                p = os.path.join(out_dir, p)
+            if mode == "record golden":
+                return True, golden_record(metrics_json_b, p, out_dir)
+            res = golden_compare(load_golden(p), metrics_json_b, thresholds or None, float(tolerance_pct))
+        except ValueError as exc:
+            raise ValueError(f"H3 Quality A/B: {exc}") from exc
+        return bool(res["golden_pass"]), json.dumps(res, sort_keys=True, indent=1)

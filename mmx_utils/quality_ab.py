@@ -191,3 +191,102 @@ def to_markdown(result: dict[str, Any], name_a: str = "A", name_b: str = "B") ->
 
 def verdict_json(result: dict[str, Any]) -> str:
     return json.dumps(result, sort_keys=True, indent=1)
+
+
+# ── golden-frame regression mode (L9.450 idea #17) ────────────────────────────────────────────────────────────────
+# A stored golden metrics JSON is the baseline; the candidate (B) fails when a guard metric breaks its max_worse gate
+# (as in compare), when any known metric got worse than tolerance_pct of the golden value, or when a metric the golden
+# measured is missing / NaN in B. The golden file is either a raw ColorQC metrics_json or the record wrapper
+# {"c2c_golden": 1, "metrics": {...}, "created_utc": ...}.
+
+GOLDEN_MODES = ("off", "compare to golden", "record golden")
+
+
+def _json_path(path: str) -> str:
+    import os
+
+    p = str(path or "").strip()
+    if not p:
+        raise ValueError("golden_path is empty")
+    if os.path.splitext(p)[1].lower() != ".json":
+        raise ValueError(f"golden_path must be a .json file, got {p!r}")
+    return p
+
+
+def load_golden(path: str) -> dict:
+    import os
+
+    p = _json_path(path)
+    if not os.path.isfile(p):
+        raise ValueError(f"golden file {p!r} does not exist; record one first with golden_mode 'record golden'")
+    with open(p, encoding="utf-8") as fh:
+        try:
+            data = json.load(fh)
+        except ValueError as exc:
+            raise ValueError(f"golden file {p!r} is not valid JSON ({exc})") from None
+    if isinstance(data, dict) and data.get("c2c_golden") is not None:
+        data = data.get("metrics")
+    if not isinstance(data, dict):
+        raise ValueError(f"golden file {p!r} holds no metrics object (a ColorQC metrics_json or a recorded golden)")
+    return data
+
+
+def golden_record(metrics_b: dict | str, path: str, allowed_root: str) -> str:
+    """Write B as the golden. Only inside allowed_root (ComfyUI's output directory); never overwrites."""
+    import datetime
+    import os
+
+    p = os.path.realpath(_json_path(path))
+    root = os.path.realpath(allowed_root)
+    if os.path.commonpath([p, root]) != root:
+        raise ValueError(f"record golden writes only inside the output directory {root!r}; {p!r} is outside it")
+    if os.path.exists(p):
+        raise ValueError(f"golden file {p!r} already exists; record golden never overwrites - pick a new name or "
+                         "use 'compare to golden'")
+    metrics = json.loads(metrics_b) if isinstance(metrics_b, str) else metrics_b
+    if not isinstance(metrics, dict) or not flatten_metrics(metrics):
+        raise ValueError("metrics_json_b has no numeric metrics to record (a MiniMaxH3_ColorQC metrics_json output)")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    blob = {"c2c_golden": 1, "metrics": metrics,
+            "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    with open(p, "x", encoding="utf-8") as fh:
+        json.dump(blob, fh, sort_keys=True, indent=1)
+    return f"Recorded golden {p} ({len(flatten_metrics(metrics))} numeric metrics)."
+
+
+def golden_compare(golden: dict | str, metrics_b: dict | str, thresholds: dict | str | None = None,
+                   tolerance_pct: float = 5.0) -> dict[str, Any]:
+    res = compare(golden, metrics_b, thresholds)
+    g, b = flatten_metrics(golden), flatten_metrics(metrics_b)
+    tol = max(0.0, float(tolerance_pct))
+    regressions: list[dict[str, Any]] = []
+    rows = {r["metric"]: r for r in res["rows"]}
+    for key in res["gate_failures"]:
+        r = rows.get(key)
+        regressions.append({"metric": key, "golden": g.get(key), "b": b.get(key),
+                            "worsening": None if r is None else (-r["delta"] if r["better_when"] == "higher"
+                                                                 else r["delta"]),
+                            "limit": res["max_worse"].get(key),
+                            "reason": "guard gate" if r is not None else "missing or not finite in B"})
+    seen = {x["metric"] for x in regressions}
+    for key, (direction, eps, _label) in METRICS.items():
+        if key not in g or key in seen:
+            continue
+        if key not in b:
+            regressions.append({"metric": key, "golden": g[key], "b": None, "worsening": None, "limit": None,
+                                "reason": "missing or not finite in B"})
+            continue
+        delta = b[key] - g[key]
+        worsening = -delta if direction == "higher" else delta
+        limit = max(eps, abs(g[key]) * tol / 100.0)
+        if worsening > limit + 1e-12:
+            regressions.append({"metric": key, "golden": g[key], "b": b[key], "worsening": worsening, "limit": limit,
+                                "reason": f"worse than {tol:g}% of golden"})
+    ok = bool(res["rows"]) and not regressions
+    if not res["rows"]:
+        summary = "GOLDEN FAIL: no comparable metrics between the golden file and B."
+    elif ok:
+        summary = f"GOLDEN PASS: {len(res['rows'])} metric(s) within {tol:g}% of the golden and inside the guards."
+    else:
+        summary = "GOLDEN FAIL: " + ", ".join(f"{x['metric']} ({x['reason']})" for x in regressions) + "."
+    return {"golden_pass": ok, "regressions": regressions, "tolerance_pct": tol, "ab": res, "summary": summary}

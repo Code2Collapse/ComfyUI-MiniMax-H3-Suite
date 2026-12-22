@@ -29,9 +29,15 @@ from mmx_utils.identity_fusion import (  # noqa: E402
     biased_attention,
     column_flags,
     describe,
+    describe_pose,
+    parse_head_pose_json,
+    parse_reference_angles,
+    pose_frame_multipliers,
+    pose_row_logweights,
     ref_groups,
     row_logweights,
     token_mask,
+    yaw_from_pose_keypoint,
 )
 from mmx_utils.negpip import in_sigma_window  # noqa: E402
 
@@ -40,8 +46,9 @@ PLAN_KEY = "mmx_identity_fusion"
 
 
 class _Plan:
-    def __init__(self, ref_kinds, region, expression, occluder, cfg, sigmas):
+    def __init__(self, ref_kinds, region, expression, occluder, cfg, sigmas, pose=None):
         self.ref_kinds = list(ref_kinds)
+        self.pose = pose                                        # L9.450 #9: (ref_angles, yaw, pitch, sigma) or None
         self.region, self.expression, self.occluder = region, expression, occluder
         self.cfg = cfg
         self.sigma_start, self.sigma_end, self.sigma_expr = sigmas
@@ -84,8 +91,26 @@ class _FusionAttention:
             "asym_rows": column_flags(S, groups.refs).to(device, dtype) if c.get("asymmetric") else None,
             "tgt_cols": column_flags(S, [groups.target]).to(device, dtype) if c.get("asymmetric") else None,
         }
+        bias["pose_logw"], bias["pose_cols"] = self._pose_bias(groups, layout, S, device, dtype)
         self._cache[key] = bias
         return bias
+
+    def _pose_bias(self, groups, layout, S, device, dtype):
+        pose = self.plan.pose
+        if pose is None:
+            return None, None
+        ref_angles, yaw, pitch, sigma = pose
+        if len(groups.identity) != len(ref_angles):
+            if not self._warned:
+                self._warned = True
+                _LOG.warning("H3 Identity Fusion: %d identity picture segment(s) but %d reference_angles; pose "
+                             "weighting skipped.", len(groups.identity), len(ref_angles))
+            return None, None
+        _text_len, lt, lh, lw, _audio = layout.signature
+        mult = pose_frame_multipliers(yaw, pitch, ref_angles, int(lt), float(sigma))
+        logw = pose_row_logweights(S, groups.target, mult, (int(lh) // 2) * (int(lw) // 2))
+        cols = torch.stack([column_flags(S, [span]) for span in groups.identity], dim=-1)
+        return logw.to(device, dtype), cols.to(device, dtype)
 
     def _active(self, v: torch.Tensor, opts: dict):
         layout = opts.get("minimax_h3_layout")
@@ -168,6 +193,7 @@ class _FusionAttention:
 
         out = biased_attention(q, k, v, logw=bias["logw"], id_cols=bias["id_cols"], logp=bias["logp"],
                                perf_cols=bias["perf_cols"], asym_rows=bias["asym_rows"], tgt_cols=bias["tgt_cols"],
+                               pose_logw=bias.get("pose_logw"), pose_cols=bias.get("pose_cols"),
                                attention=attention)
         self.stats["biased"] += 1
         if want_heads_layout:
@@ -281,6 +307,31 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                tooltip="Fraction of the schedule where reference guidance stops (1 = through the "
                                        "last step). Outside the window no extra pass runs.",
                                extra_dict={"c2c_section": "Reference guidance"}),
+                # L9.450 #9 - appended, optional; empty reference_angles = off (bit-identical to before)
+                io.String.Input("reference_angles", default="", optional=True,
+                                tooltip="Experimental, opt-in. Tag each identity picture (<Picture N>, in order), "
+                                        "comma-separated: front, three_quarter (or 3/4), profile, any, or a yaw in "
+                                        "degrees (45 = either side, +45 / -45 = that side), optionally :pitch "
+                                        "(front:15). Each target frame then weights the pictures by how close the "
+                                        "plate's head pose is to their tag. Empty = off. Needs head_pose or "
+                                        "head_pose_json. Not A/B-tested on H3 weights.",
+                                extra_dict={"c2c_section": "Pose-weighted identity (experimental)", "c2c_show_if": {"enabled": [True]}}),
+                io.Custom("POSE_KEYPOINT").Input("head_pose", optional=True,
+                                                 tooltip="Plate pose (whole-body POSE_KEYPOINT with face points, the "
+                                                         "one H3 Swap Control takes). Yaw is APPROXIMATE (nose "
+                                                         "position between the jaw ends); no pitch from keypoints. "
+                                                         "Used only with reference_angles.",
+                                                 extra_dict={"c2c_section": "Pose-weighted identity (experimental)", "c2c_show_if": {"enabled": [True]}}),
+                io.String.Input("head_pose_json", default="", optional=True,
+                                tooltip='Per-frame head pose in degrees, a JSON list: {"yaw": 30, "pitch": -5}, '
+                                        '[30, -5] or 30 per frame (null = no face). Wins over head_pose. Used only '
+                                        "with reference_angles.",
+                                extra_dict={"c2c_section": "Pose-weighted identity (experimental)", "c2c_show_if": {"enabled": [True]}}),
+                io.Float.Input("pose_sharpness_deg", default=30.0, min=5.0, max=90.0, step=1.0, optional=True,
+                               tooltip="Angle spread of each picture's weight (Gaussian sigma, degrees): small = "
+                                       "the nearest picture dominates, large = a soft blend. Used only with "
+                                       "reference_angles.",
+                               extra_dict={"c2c_section": "Pose-weighted identity (experimental)", "c2c_show_if": {"enabled": [True]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -296,11 +347,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 identity_inside=1.0, identity_outside=0.0, identity_on_expression=0.6, plate_on_expression=1.4,
                 identity_on_occluder=0.0, expression_from=0.4, start_percent=0.0, end_percent=1.0, block_start=0,
                 block_end=-1, asymmetric_flow=False, reference_guidance=0.0, guidance_start_percent=0.0,
-                guidance_end_percent=1.0) -> io.NodeOutput:
+                guidance_end_percent=1.0, reference_angles="", head_pose=None, head_pose_json="",
+                pose_sharpness_deg=30.0) -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
-                                    block_end, asymmetric_flow)
+                                    block_end, asymmetric_flow, reference_angles, head_pose, head_pose_json,
+                                    pose_sharpness_deg)
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
             from mmx_utils.ref_guidance import install
@@ -321,7 +374,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
     @classmethod
     def _fusion(cls, model, positive, replacement_mask, expression_mask, occluder_mask, enabled, identity_inside,
                 identity_outside, identity_on_expression, plate_on_expression, identity_on_occluder, expression_from,
-                start_percent, end_percent, block_start, block_end, asymmetric_flow):
+                start_percent, end_percent, block_start, block_end, asymmetric_flow, reference_angles="",
+                head_pose=None, head_pose_json="", pose_sharpness_deg=30.0):
         if not enabled:
             return model, "H3 Identity Fusion: disabled - the model passes through unchanged."
         kinds = _visual_ref_kinds(positive)
@@ -335,7 +389,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                "p_expression": plate_on_expression, "w_occluder": identity_on_occluder, "block_start": block_start,
                "block_end": block_end, "start_percent": start_percent, "end_percent": end_percent,
                "asymmetric": bool(asymmetric_flow), "performance_index": 0}
-        plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas)
+        pose, pose_line = cls._pose(kinds, reference_angles, head_pose, head_pose_json, pose_sharpness_deg)
+        plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas, pose=pose)
 
         model = model.clone()
         opts = model.model_options["transformer_options"].copy()
@@ -356,4 +411,23 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         if existing is not None:
             report += "\nAnother attention override (e.g. NegPiP) was installed first; it still runs inside this one."
         report += "\n(row counts are latent pixels of the masks; token rows are counted at run time)"
+        if pose_line:
+            report += "\n" + pose_line
         return model, report
+
+    @staticmethod
+    def _pose(kinds, reference_angles, head_pose, head_pose_json, sigma):
+        """L9.450 #9: (plan.pose, report line), or (None, "") when reference_angles is empty (feature off)."""
+        angles = parse_reference_angles(reference_angles or "", kinds.count("image"))
+        if angles is None:
+            return None, ""
+        if head_pose_json and str(head_pose_json).strip():
+            yaw, pitch = parse_head_pose_json(str(head_pose_json))
+            source = "head_pose_json"
+        elif head_pose is not None:
+            yaw, pitch = yaw_from_pose_keypoint(head_pose)
+            source = "head_pose keypoints"
+        else:
+            raise ValueError("reference_angles needs the plate's head pose: connect head_pose (POSE_KEYPOINT) or "
+                             "fill head_pose_json, or clear reference_angles.")
+        return (angles, yaw, pitch, float(sigma)), describe_pose(angles, yaw, float(sigma), source)
