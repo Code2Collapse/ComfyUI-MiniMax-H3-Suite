@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Summary 2026-12-17 to 2026-12-22 (from the git log; details in the README "Recent changes" notes)
+- **H3 Prompt Writer (L9.468):** optional `prompt_structure` (`brief -> JSON -> prompt`), `clip` input for a
+  `core CLIP (connected text encoder)` provider, `audit_conditioning`, new last output `BRIEF_JSON`. Tagged Reference
+  to Video warns about references the prompt never names and tags with no reference behind them.
+- **H3 Identity Fusion Controller / H3 Quality A/B (L9.450 batch 2):** opt-in pose-weighted multi-reference identity
+  (`reference_angles`, `head_pose`, `head_pose_json`, `pose_sharpness_deg`) and a golden regression mode
+  (`golden_mode`, `golden_path`, `golden_tolerance_pct`; outputs `golden_pass`, `golden_report`). Experimental.
+- **Panels (L9.413, L9.633):** Color QC / Quality A/B Pin A / Diff B panel, storyboard shot-card editor, DCC Bridge
+  HUD; Color QC, Quality A/B and DCC Bridge send their results with each run.
+- **Stop button (L9.525):** Stop checks in the heavy per-frame / chunk / tile loops (video encode/decode, EXR, OCIO,
+  colour match, upscaler and others); writers are released on Stop. Outputs are unchanged when Stop is not pressed.
+- **Fixes (L9.608):** cross-check fixes and compatibility defaults (`render_style` swap_lines for saved workflows,
+  legacy bicubic, `ref_short_edge` 0 = canvas).
+- **H3 Swap Control (L9.601):** new nodes default to `openpose_dots`; saved workflows keep `swap_lines`. Fewer
+  partial-frame lip-sync dropouts; the report gives the effective gate.
+- **H3 Remake (L9.588, L9.569 review):** `tail_pad`, `ref_short_edge` / Keyframe Until warnings, Bidirectional Join
+  `detail_match`; real-GPU fixes (VRAM stage order, any-aspect anchor cover-fit, `pin_anchor`,
+  `auto_match_anchor_frame`); native high-res ref_1 detail up to 1024 px on auto `ref_short_edge`.
+- **H3 Plate Restore (L9.574):** Subject Crop plate boxes are scaled onto a bigger / smaller original; `crop_box`
+  clamps negative origins; a warning when plate and original aspect differ.
+- **Layout and HDR (L9.597, L9.594):** sections for Open Regen and V2V Windows; HDR viewer node cache and `max_edge`
+  downscale; fixes for node height growth on workflow switch.
+- **Front end:** searchable combo picker with hover previews and a parameter info card on every H3 widget card;
+  L9.572 defect fixes (socket offset, subgraph links, widget names); `c2c_ui` synced byte-for-byte from
+  ComfyUI-CustomNodePacks.
+- **New nodes:** H3 RefVSR Pro (TaoMate), H3 Image Edit Pro (Masked Lock + Official Sigmas), H3 Image Prompt
+  Director & Enhancer Guard, H3 Image T2I Pro Studio (Grounding + Prompt Boost), H3 Keystone Context Guard
+  (Anti-Drift / Late-Lock), H3 Full-Body 2nd-Pass FaceRefine Prep and Stitch. H3 Image Edit Pro gains DiT prompt boost
+  and on-manifold structure-lock options; H3 MaskToLatentSpace / SetAVNoiseMask gain `protect_mask` options.
+
 ### Fixed (L9.569, 2026-12-16) - this changes results
 - **H3 Remake Conditioning (Viggle) squeezed 1:1 / portrait / ultrawide clips onto a 16:9 canvas.** A 2048x2048 or
   1536x1536 plate at short_edge 480 became 832x480 (cover-cropped) and a 1:1 ref_1 was stretched onto it. The canvas

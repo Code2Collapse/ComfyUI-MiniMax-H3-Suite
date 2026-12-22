@@ -1,5 +1,7 @@
 # ComfyUI-MiniMaxSuite — H3 geometric spine + sampling guards
 
+> **Recent changes (2026-12-22, L9.468 round 2).** Opt-in additions; outputs at default settings are unchanged (72 seeded CPU cases give byte-identical outputs vs the previous main). **H3 Prompt Writer**: new optional inputs (appended last) `prompt_structure` (`direct (as before)` / `brief -> JSON -> prompt`: the brief is first split into JSON with subjects, `<Picture N>` bindings, timed action beats, camera, light / colour, sound and NegPiP negatives, then the prompt is written from it), `clip` (for the new provider `core CLIP (connected text encoder)`: the H3 text encoder you already loaded writes the prompt, no extra download; without a CLIP it tells you what to connect) and `audit_conditioning` (warns when the prompt names pictures but no reference latent is attached because no VAE is connected). New output appended last: `BRIEF_JSON`. **Tagged Reference to Video**: the report now warns about references the prompt never names and `<Picture N>` tags with no reference behind them; nothing sent changes. Brief check (CPU, template + mocked model): every brief element found in the prompt with `brief -> JSON -> prompt` (1.0 vs 0.82 direct). No image-quality claim: not GPU A/B tested.
+
 > **Recent changes (2026-12-22, L9.450 batch 2).** Two opt-in, experimental additions; outputs at default settings are unchanged (seeded CPU runs give identical tensors and reports). **H3 Identity Fusion Controller**: new optional inputs (appended last) `reference_angles` (tag each identity picture, e.g. `front, 3/4, profile`), `head_pose` (POSE_KEYPOINT) or `head_pose_json` (per-frame yaw/pitch in degrees) and `pose_sharpness_deg` (default 30) weight each latent frame toward the identity picture whose angle matches the head pose, keeping the total identity weight about the same. **H3 Quality A/B**: new optional `golden_mode` (`off` / `record golden` / `compare to golden`), `golden_path` (a .json under the output folder; recording never overwrites) and `golden_tolerance_pct` (default 5), and two new outputs appended last, `golden_pass` and `golden_report`, for regression checks against a stored golden run. No image-quality claim: not GPU A/B tested.
 
 > **Recent changes (2026-12-22, L9.413 + L9.633).** New panels (front end by Neon): H3 Color QC, Color Round-Trip QC and Quality A/B get a Pin A / Diff B metric panel; Script Split, Multishot Sampler and the Directors get a shot-card storyboard editor; DCC Bridge gets a HUD with Blender/Houdini/Maya/Nuke presets and AOV chips. Color QC, Quality A/B and DCC Bridge now send their metrics, verdict and load report with each run, so these panels fill by themselves without pasting JSON. Node outputs are unchanged.
@@ -2023,6 +2025,16 @@ pack and fails on an import failure, no registered node or a traceback from the 
 - The shared C2C interface files are up to date with ComfyUI-CustomNodePacks (this pack keeps its own Nodes 2.0 row fix in `node_panel.js`): the smallest labels are 11 px instead of 10 px (chart ticks, help badge, chips).
 - The shared editor window can now belong to a node: Cancel puts the old values back, Save is one undo step, and a node deleted while the window is open is reported instead of written. No node of this pack uses that yet. Saved workflows are unchanged.
 - The bundled pose models (`mmx_vendor/wap_pose`) match ComfyUI-WanAnimatePreprocessV2 again: they can report which ONNX provider was used. The result is the same.
+
+## Renamed / merged nodes
+
+These old node ids were merged into another node. Saved workflows (and API prompts) that use the old id load as the
+new node with the same settings; nothing has to be rebuilt by hand. The table is `web/mmx_legacy_ids.json`.
+
+| Old node id (old name) | Now | How the old settings map |
+|---|---|---|
+| `MiniMaxH3_SubjectCropAdvanced` (H3 Subject Crop (Advanced)) | `MiniMaxH3_SubjectCrop` (H3 Subject Crop) | `mode` tracked / zoomed becomes `tracked (advanced)` / `zoomed (advanced)`; same settings, same result (D0.48 slice 2) |
+| `MiniMaxH3_BlockCacheT8` (H3 Block Cache (T8)) | `MiniMaxH3_FirstBlockCache` (H3 First-Block Cache) | `mode` = `t8`; same settings, same result; a report output is added after `model` (D0.48 slice 11) |
 
 ## Licence
 

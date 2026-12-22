@@ -181,7 +181,31 @@ class MiniMaxH3_TaggedReferenceToVideo(io.ComfyNode):
         res = getattr(out, "result", None) or getattr(out, "args", None) or out
         positive, latent = res[0], res[1]
         report += _missing_vae_notes(b, vae, audio_vae)
+        report += _binding_warnings(references, prompt, compiled, b, positive, vae)
         return io.NodeOutput(positive, latent, compiled, report, ui={"text": [report]})
+
+
+def _binding_warnings(references, prompt, compiled: str, b: dict, positive, vae) -> str:
+    """C2C L9.468 H1 - warnings only, nothing sent changes: a registered reference the prompt never names is NOT sent
+    to H3; a native <Picture N> typed into the prompt with no reference behind it points at nothing; with a VAE
+    connected, the conditioning itself is checked for reference latents (core attaches minimax_refs only then)."""
+    if b.get("compliance") == "disabled":
+        return ""
+    from mmx_utils.h3_writer import binding as BN
+    mentioned = set(TR.ALIAS_RE.findall(str(prompt or "")))
+    lines = []
+    for e in TR.entries_of(references):
+        if not mentioned.intersection(TR.entry_tags(e)):
+            lines.append(f"WARNING binding: @{e['tag']} ({e['kind']}) is registered but the prompt never names it - "
+                         f"it is NOT sent to H3. Write @{e['tag']} in the prompt, or remove it from the chain.")
+    pres = b.get("presentation", [])
+    # a soundtrack rides with its video (core labels it <Audio j> before <Video k>): it need not be named itself
+    paired = {f"binding: {p['label']} is connected" for p in pres if p["tag"] not in mentioned}
+    lines += ["WARNING " + w for w in BN.prompt_binding_warnings(compiled, [p["label"] for p in pres])
+              if not any(w.startswith(x) for x in paired)]
+    if vae is not None:
+        lines += ["WARNING " + w for w in BN.conditioning_vae_warnings(positive, compiled)]
+    return ("\n" + "\n".join(dict.fromkeys(lines))) if lines else ""
 
 
 def _missing_vae_notes(b: dict, vae, audio_vae) -> str:

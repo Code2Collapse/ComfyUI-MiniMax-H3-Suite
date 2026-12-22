@@ -488,3 +488,20 @@ owner's packs. That code needs no third-party credit. Shared CNP code is carried
 - **Licence:** MIT, Copyright (c) 2026 ausboss
 - **Used in this pack (L9.512):** the idea only, in `mmx_utils/seam_lock.py` (the colour lock of H3 Subject Uncrop). The
   fit, time handling, edge membrane and edge clean-up are original code.
+
+## ComfyUI-H3HDR-Test (HDR round-trip maths)
+
+- **Source:** ComfyUI-H3HDR-Test `hdr_math.py` (Code2Collapse, same author as this pack; a private test pack with no
+  licence file), ported on the owner's order (A29, 2026-11-16).
+- **Licence:** the owner's own code, published here under this pack's GPL-3.0.
+- **Ported into this pack:** `mmx_utils/hdr_math.py` (the part below its "ported" banner is unchanged).
+
+## ComfyUI-AusBoss and ComfyUI-Pixaroma (shared C2C UI kit, `web/c2c_ui/`)
+
+- **Source:** [ComfyUI-AusBoss](https://github.com/ausboss/ComfyUI-AusBoss) by ausboss (`js/shared/`) and
+  [ComfyUI-Pixaroma](https://github.com/pixaroma/ComfyUI-Pixaroma) by pixaroma (`js/shared/nodes2.mjs`).
+- **Licence:** MIT, Copyright (c) 2026 ausboss (`web/c2c_ui/LICENSE-AUSBOSS.txt`); MIT, pixaroma
+  (`web/c2c_ui/LICENSE-PIXAROMA.txt`). Both texts are shipped beside the files.
+- **Used in this pack:** AusBoss: `web/c2c_ui/widget_card_core.js`, `widget_card.js`, `scrub_input.js`, `help_card.js`,
+  `brush_core.js` (widget cards, scrub inputs, help badges, brush helpers). Pixaroma: `web/c2c_ui/nodes2.js` (Nodes 2.0
+  renderer detection / resize helpers). `web/c2c_ui/` is synced from ComfyUI-CustomNodePacks.
