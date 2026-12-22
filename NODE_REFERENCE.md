@@ -1266,7 +1266,7 @@ Crops a region around the masked subject from every frame, sized so the whole ba
 |---|---|---|---|
 | `original_images` | `IMAGE` |  | Video frames as a batch. |
 | `masks` | `MASK` |  | Subject masks, one per frame. Clean them first (Mask Cleanup) if the segmentation is noisy. |
-| `mode` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D99F7D0>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DB76C60>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DB76DE0>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DB76E10>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DB76E40>` |  | In order of increasing complexity. combined: one static crop with padding around the subject's whole travel. tracked: a constant-size crop that stays still until the subject would leave it, then moves as little as possible. zoomed: the crop also follows the subject's size, planned over the whole clip, every crop resampled to a fixed output resolution. |
+| `mode` | choice: `combined`, `tracked`, `zoomed`, `tracked (advanced)`, `zoomed (advanced)` |  | In order of increasing complexity. combined: one static crop with padding around the subject's whole travel. tracked: a constant-size crop that stays still until the subject would leave it, then moves as little as possible. zoomed: the crop also follows the subject's size, planned over the whole clip, every crop resampled to a fixed output resolution. |
 | `divisible_by` | `INT` | default `16` | Crop width and height are rounded up to a multiple of this. Match the model's resolution requirement. |
 | `upscale_megapixels` | `FLOAT` | default `0.0`, range -16.0…16.0, step 0.05 | Upscale the cropped images/masks to this many megapixels, on the divisible_by grid, using bicubic for images and nearest exact for masks. Set to 0.0 to disable. (Use a negative value to allow scaling down as well as up.) |
 
@@ -5336,7 +5336,7 @@ Report which audio time ranges the latent's noise mask keeps (0.0) and generates
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `latent` | `LATENT` |  | Joint AV latent or audio latent whose audio noise mask is read (not changed). |
-| `timing` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E7260>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E7320>` |  | auto: read the audio latent rate and layout from the connected audio VAE. manual: enter them directly. |
+| `timing` | choice: `auto`, `manual` |  | auto: read the audio latent rate and layout from the connected audio VAE. manual: enter them directly. |
 
 **Optional inputs**
 
@@ -5367,7 +5367,7 @@ Regenerate the selected audio time ranges and keep the rest. Ranges come from ti
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `latent` | `LATENT` |  | Joint AV latent or audio latent to mask. |
-| `timing` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E6F60>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E70E0>` |  | auto: read the audio latent rate and layout from the connected audio VAE. manual: enter them directly. |
+| `timing` | choice: `auto`, `manual` |  | auto: read the audio latent rate and layout from the connected audio VAE. manual: enter them directly. |
 | `start_time` | `FLOAT` | default `0.0`, range 0.0…10000.0, step 0.01 | Start of the regenerated audio range in seconds. Ignored when time_ranges or mask is used. |
 | `end_time` | `FLOAT` | default `1.0`, range 0.0…10000.0, step 0.01 | End of the regenerated audio range in seconds. Ignored when time_ranges or mask is used. |
 | `existing_mask` | choice: `keep`, `replace` | default `"keep"` | keep: merge the new ranges into the audio mask already on the latent, so copies of this node chain. replace: discard the existing audio mask first. The video side of a joint mask is kept either way. |
@@ -5404,7 +5404,7 @@ Expands a latent-resolution mask back to pixel resolution for visualization or t
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `mask` | `MASK` |  | Latent-resolution masks, one per latent frame. |
-| `compression` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E6A20>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E6C60>` |  | auto: read the compression geometry from the connected VAE, including the exact frame cycle and 2x2 token grid of chunked models like MiniMax H3. manual: enter it directly. |
+| `compression` | choice: `auto`, `manual` |  | auto: read the compression geometry from the connected VAE, including the exact frame cycle and 2x2 token grid of chunked models like MiniMax H3. manual: enter it directly. |
 | `frames` | `INT` | default `0`, range 0…16384 | Pixel frame count to paint. 0 uses the count the compression grid implies for the incoming latent frames. Set it explicitly to match a source video that is off the model's frame grid. |
 
 **Optional inputs**
@@ -5437,7 +5437,7 @@ Removes specks and brief flickering blobs from a video mask batch while keeping 
 |---|---|---|---|
 | `masks` | `MASK` |  | Mask batch to clean, one mask per frame. |
 | `threshold` | `FLOAT` | default `0.5`, range 0.0…1.0, step 0.01 | Mask values above this count as subject when finding blobs. |
-| `method` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E4CB0>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E4B60>` |  | shrink_grow: shrinks the mask so thin specks vanish, then restores the surviving blobs' exact shapes. components: drops blobs that are both small and short-lived. |
+| `method` | choice: `shrink_grow`, `components` |  | shrink_grow: shrinks the mask so thin specks vanish, then restores the surviving blobs' exact shapes. components: drops blobs that are both small and short-lived. |
 | `edge_grow` | `INT` | default `4` | Grow kept regions by this many pixels so the subject's soft edges are preserved. |
 
 **Outputs**
@@ -5464,7 +5464,7 @@ Reduces a pixel-space mask batch to latent resolution using the VAE's spatial an
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `masks` | `MASK` |  | Pixel-space masks, one per frame. |
-| `compression` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0D9E6840>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DB77170>` |  | auto: read the compression geometry from the connected VAE, including the exact frame cycle and 2x2 token grid of chunked models like MiniMax H3. manual: enter it directly. |
+| `compression` | choice: `auto`, `manual` |  | auto: read the compression geometry from the connected VAE, including the exact frame cycle and 2x2 token grid of chunked models like MiniMax H3. manual: enter it directly. |
 | `spatial_method` | choice: `max`, `min`, `mean`, `nearest`, `coverage` | default `"max"` | How a block of pixels reduces to one latent pixel. max marks the cell if ANY pixel is masked - one stray pixel or one antialiased edge therefore claims a whole 32x32 token, so the mask creeps outward a full token all the way round the subject. min only marks it if every pixel is. mean leaves a fraction, which H3 reads as a partial denoise strength rather than a decision. coverage is the one to reach for on a character or face swap: it measures how much of the token the mask actually covers and decides with coverage_threshold below, so thin edges are rejected and the plate survives. |
 | `temporal_method` | choice: `max`, `min`, `mean`, `first`, `last` | default `"max"` | How a group of frames reduces to one latent frame. max marks the frame if any grouped frame is masked. |
 | `grow_spatial` | `INT` | default `0`, range -256…256 | Grow (+) or shrink (-) the mask this many pixels before reduction. |
@@ -6675,7 +6675,7 @@ Regenerates a draft video at any size and aspect ratio in one node: Open-H3 Rege
 | `images` | `IMAGE` |  | The draft's frames. |
 | `fps` | `FLOAT` | default `24.0`, range 1.0…240.0, step 0.001 | The draft's frame rate (Get Video Components fps); resampled to 24. |
 | `prompt` | `STRING` | default `""`, multiline | What the draft shows. IC adds the official task text in front. |
-| `mode` | choice: `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DADDFD0>`, `<comfy_api.latest._io.DynamicCombo.Option object at 0x0000028D0DADDFA0>` |  | Regenerate: rdh9616's recipe. IC: the 2K IC recipe (the draft is <Video 1> of a Reference to Video pass). |
+| `mode` | choice: `Regenerate (rdh9616)`, `IC (2K IC)` |  | Regenerate: rdh9616's recipe. IC: the 2K IC recipe (the draft is <Video 1> of a Reference to Video pass). |
 | `size_by` | choice: `width / height`, `scale`, `megapixels` | default `"megapixels"` | megapixels: keep the chosen aspect at this pixel count (3.69 = 2560x1440). width / height: exact size. scale: the draft size times 'scale'... use megapixels for 'keep aspect'. |
 | `megapixels` | `FLOAT` | default `3.69`, range 0.3…33.0, step 0.01 | Target pixel count in millions (aspect from 'aspect'). 2K = 3.69, 1080p = 2.07, 4K = 8.29. |
 | `aspect` | choice: `source`, `1:1`, `5:4`, `4:5`, `4:3`, `3:4`, `3:2`, `2:3`, … (+7) | default `"source"` | source: the draft's own ratio. A preset, or custom (custom_ratio). |
