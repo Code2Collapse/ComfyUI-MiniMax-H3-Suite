@@ -183,4 +183,5 @@ class MiniMaxH3_DCCBridge(io.ComfyNode):
             return video.to(device), ret, report
 
         video, ret, report = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_DCCBridge")
-        return io.NodeOutput(video, ret, report)
+        # L9.633: Neon's DCC Bridge HUD shows the load report on run (outputs unchanged)
+        return io.NodeOutput(video, ret, report, ui={"mmx_dcc_report": [report]})

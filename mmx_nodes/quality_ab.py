@@ -54,4 +54,6 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
             result = compare(metrics_json_a, metrics_json_b, thresholds or None)
         except ValueError as exc:  # json.JSONDecodeError is a ValueError
             raise ValueError(f"H3 Quality A/B: {exc}") from exc
-        return io.NodeOutput(to_markdown(result), verdict_json(result), bool(result["pass"]))
+        vj = verdict_json(result)
+        # L9.633: Neon's verdict grid renders on run (outputs unchanged)
+        return io.NodeOutput(to_markdown(result), vj, bool(result["pass"]), ui={"mmx_quality_ab": [vj]})

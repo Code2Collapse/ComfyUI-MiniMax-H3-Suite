@@ -77,4 +77,5 @@ class MiniMaxH3_ColorQC(io.ComfyNode):
             return report, preview.to(images.dtype), json.dumps(asdict(metrics))
 
         report, preview, metrics_json = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_ColorQC")
-        return io.NodeOutput(report, preview, metrics_json)
+        # L9.633: Neon's Pin A / Diff B panel reads the metrics straight from the run (outputs unchanged)
+        return io.NodeOutput(report, preview, metrics_json, ui={"mmx_color_qc": [metrics_json]})
