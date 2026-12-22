@@ -6309,7 +6309,7 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `brief` | `STRING` | default `""`, multiline | What should happen, in plain words. Name references as <Picture 1>, <Video 1>, <Audio 1> to give each a role. |
 | `duration_seconds` | `FLOAT` | default `5.0`, range 1.0…20.0, step 0.5 | Target video length in seconds. |
 | `aspect_ratio` | choice: `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9` | default `"16:9"` | Aspect ratio stated to the model in the request (LLM providers; the template does not use it). Text only: nothing is resized. |
-| `provider` | choice: `template (no LLM)`, `huggingface transformers (local)`, `gguf llama.cpp (local)`, `ollama`, `openai-compatible server`, `openai api`, `anthropic api`, `gemini api` | default `"template (no LLM)"` | template (no LLM) is offline and deterministic. The others write the prompt with a model: local (transformers, GGUF) or over HTTP. |
+| `provider` | choice: `template (no LLM)`, `huggingface transformers (local)`, `gguf llama.cpp (local)`, `ollama`, `openai-compatible server`, `openai api`, `anthropic api`, `gemini api`, … (+1) | default `"template (no LLM)"` | template (no LLM) is offline and deterministic. The others write the prompt with a model: local (transformers, GGUF) or over HTTP. |
 | `model_preset` | choice: `custom (use model_id)`, `Qwen3-VL 2B Instruct (HF)`, `Qwen3-VL 4B Instruct (HF)`, `Qwen3-VL 8B Instruct (HF)`, `Gemma 4 E2B it (HF)`, `Gemma 4 E4B it (HF)`, `Qwopus 3.5 0.8B v3 (HF)`, `Qwopus 3.5 2B v3 (HF)`, … (+12) | default `"custom (use model_id)"` | A tested model list. model_id, when filled, wins. |
 | `model_id` | `STRING` | default `""` | Any model: a Hugging Face repo id (Qwen/Qwen3-VL-4B-Instruct, google/gemma-4-E4B-it, Jackrong/Qwopus3.5-4B-v3 ...), a local folder or .gguf file, org/repo::file.gguf, an Ollama tag or an API model name. |
 | `base_url` | `STRING` | default `""` | Blank = the provider's default address. |
@@ -6350,6 +6350,9 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `judge_prompt` | `STRING` | default `""`, multiline | Judge adherence: the prompt that made the clip (blank = brief). |
 | `judge_samples` | `INT` | default `8`, range 1…24 | Judge adherence: frames sampled evenly from judge_frames. |
 | `output_format` | choice: `text`, `json (H3 image)` | default `"text"` | text = the official text prompt (as before). json (H3 image) = the same prompt as validated JSON (C2C schema c2c.h3_prompt.v1: its own section names, mode, references, negative). No community JSON schema exists; a model reply that is already JSON is repaired (fences, trailing commas). |
+| `prompt_structure` | choice: `direct (as before)`, `brief -> JSON -> prompt` | default `"direct (as before)"` | direct = as before. brief -> JSON -> prompt = the brief is first split into JSON (subjects, <Picture N> bindings, action beats with timing, camera, lighting / colour, audio, negatives as NegPiP terms), then the prompt is written from that JSON (BRIEF_JSON output). A brief that is such a JSON is used as written. |
+| `clip` | `CLIP` |  | core CLIP provider: the H3 text encoder already loaded for conditioning (Gemma 4 / Qwen3-VL). It writes the prompt itself - no extra download. |
+| `audit_conditioning` | `CONDITIONING` |  | Optional check: the Reference to Video conditioning. The report warns when the prompt names pictures / videos but no reference latent is attached (no VAE connected). Nothing is changed. |
 
 **Outputs**
 
@@ -6360,6 +6363,7 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | 2 | `REPORT` | `STRING` | Text report: mode and provider, each reference and whether it was sent, guide source, format audit, repair, tokens and timing (API keys removed). |
 | 3 | `JUDGE_JSON` | `STRING` | Judge adherence: per-clause verdicts and reasons as JSON (blank when writing). |
 | 4 | `ADHERENCE` | `FLOAT` | Judge adherence: 0..1 over the scored clauses (camera clauses are not scored). -1 = NOT RUN (no frames, unparseable reply, or writing). |
+| 5 | `BRIEF_JSON` | `STRING` | prompt_structure = brief -> JSON -> prompt: the structured brief the prompt was written from (schema c2c.h3_brief.v1; negatives.negpip feeds the NegPiP node's terms). Blank otherwise. |
 
 
 ---
