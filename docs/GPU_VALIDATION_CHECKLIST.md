@@ -8,7 +8,7 @@ Nothing here has run on a GPU. Each pass range is a **proposed acceptance rule**
 None is a measured expectation. Adjust the thresholds once the first baseline exists.
 
 Node ids were checked on 2026-12-05 against the Suite's `node_id=` declarations (`mmx_nodes/`) and core ComfyUI
-0.46.3 (`D:/PROJECT/_c2c_testbed/ComfyUI-0463`: `nodes.py`, `comfy_extras/`).
+0.46.3 (an isolated ComfyUI 0.46.3 testbed: `nodes.py`, `comfy_extras/`).
 
 ## 1. Common setup
 
