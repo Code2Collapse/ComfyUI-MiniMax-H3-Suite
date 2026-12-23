@@ -247,15 +247,26 @@ function build(node) {
 
   st.zoomOff = installZoomRepaint(node, () => chart.redraw(), "_c2cW7Zoom");
   const panelWidget = mountPanel(node, "mmx_mask_gate", root, { minHeight: PANEL_MIN, margin: PANEL_MARGIN });
+  chart.el.style.flex = "0 0 auto";
   chart.el.querySelector(".c2c-ui-chart__plot-wrap").style.minHeight = "150px";
+  chart.el.querySelector(".c2c-ui-chart__plot-wrap").style.height = "150px";
 
   let need = PANEL_MIN;
+  let lastFitW = 0;
   panelWidget.computeSize = (w) => [w, need + 2 * PANEL_MARGIN];
   if (panelWidget.options) panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
   st.fit = () => {
     if (st.dead || !root.isConnected || root.offsetParent === null) return;
     if (root.offsetWidth < Math.min(160, (node.size?.[0] || 380) / 2)) return;
-    const h = Math.max(PANEL_MIN, Math.ceil(measureRootContent(root)) + 8);
+    // Measure natural stacked height of fixed-height children (zero flex-grow feedback loop!)
+    let sum = 0;
+    let vis = 0;
+    for (const ch of root.children) {
+      if (ch.hidden || ch.offsetParent === null) continue;
+      sum += ch.offsetHeight || 0;
+      vis += 1;
+    }
+    const h = Math.min(480, Math.max(PANEL_MIN, Math.ceil(sum + Math.max(0, vis - 1) * 4 + 6)));
     if (Math.abs(h - need) < 2) return;
     need = h;
     if (vueNodesActive()) { vueFitNodeHeight(node); return; }
@@ -264,7 +275,13 @@ function build(node) {
     node.setDirtyCanvas?.(true, true);
   };
   if (typeof ResizeObserver !== "undefined") {
-    st.resizeObs = new ResizeObserver(() => st.fit());
+    st.resizeObs = new ResizeObserver(() => {
+      const rw = Math.round(root.offsetWidth || 0);
+      if (rw >= 160 && Math.abs(rw - lastFitW) >= 4) {
+        lastFitW = rw;
+        st.fit();
+      }
+    });
     st.resizeObs.observe(root);
   }
 
