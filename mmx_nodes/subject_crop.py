@@ -184,6 +184,20 @@ def given_boxes(bboxes, first_frame: int, n: int, img_w: int, img_h: int):
     return out, size
 
 
+def _masks_for_given_boxes(masks, n: int, first_frame: int):
+    """With bboxes wired the crop is fixed; the masks are only cut with the images. A clip-long mask batch (e.g.
+    the video's masks next to a 1-frame reference) is windowed at bboxes_first_frame like the boxes; a 1-frame mask
+    is used for every frame. Any other count stays an error (Neon live 2026-12-23: 1 image vs 22 masks)."""
+    m = int(masks.shape[0])
+    if m == n:
+        return masks
+    if m == 1:
+        return masks.expand(n, *masks.shape[1:])
+    if m > n and 0 <= first_frame and first_frame + n <= m:
+        return masks[first_frame:first_frame + n]
+    return masks
+
+
 def _plan_and_crop(original_images, masks, sel, p, divisible_by,
                    mask_threshold, upscale_megapixels=0.0, plan_masks=None, room_masks=None, head_line="",
                    fixed=None):
@@ -505,6 +519,8 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                  "aspect_ratio": mode["aspect_ratio"]}
         else:
             p = _cell_params(mode)
+        if bboxes is not None:
+            masks = _masks_for_given_boxes(masks, int(original_images.shape[0]), int(bboxes_first_frame or 0))
         plan_masks, room, line = _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose,
                                                  threshold)
         fixed = None
