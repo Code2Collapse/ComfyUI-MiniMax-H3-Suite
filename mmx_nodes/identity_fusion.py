@@ -332,6 +332,34 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                        "the nearest picture dominates, large = a soft blend. Used only with "
                                        "reference_angles.",
                                extra_dict={"c2c_section": "Pose-weighted identity (experimental)", "c2c_show_if": {"enabled": [True]}}),
+                # Audio-free Video Lip Steering (OmniSync DS-CFG + FlowDirector delta steer + Closed-Lip Lock + Live QC)
+                io.String.Input("lip_motion_json", default="", optional=True,
+                                tooltip="Optional 100% video-driven lip_motion_json from H3 Swap Control (audio-free). "
+                                        "Drives dynamic OmniSync DS-CFG velocity modulation, closed-lip locking, and "
+                                        "live mid-sampling lip correlation QC.",
+                                extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                io.Float.Input("mouth_cfg_boost", default=0.0, min=0.0, max=3.0, step=0.05, optional=True,
+                               tooltip="OmniSync DS-CFG (NeurIPS 2025): extra CFG boost applied strictly inside "
+                                       "expression_mask (mouth latent tokens), modulated per frame by video lip "
+                                       "velocity. 0.0 = off (byte-identical). Useful range: 0.4 - 1.2.",
+                               extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                io.Latent.Input("driving_video_latent", optional=True,
+                                tooltip="Optional VAE-encoded cropped driving plate LATENT for lip_flow_steer. Couples "
+                                        "low-frequency temporal mouth opening deltas without copying human skin texture.",
+                                extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                io.Float.Input("lip_flow_steer", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="FlowDirector / TWiG low-frequency temporal mouth delta coupling on x0_hat "
+                                       "inside expression_mask (needs driving_video_latent). 0.0 = off. Useful: 0.25-0.6.",
+                               extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                io.Float.Input("closed_lip_lock", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Damps spurious open-mouth excursions in x0_hat on frames where lip_motion_json "
+                                       "reports sealed lips (stops Frame 0 roaring hallucinations). 0.0 = off. Useful: 0.4-0.8.",
+                               extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                io.Boolean.Input("live_lip_qc", default=False, optional=True,
+                                 tooltip="At ~35-55% of sampling, measures live Pearson correlation r between x0_hat "
+                                         "mouth activity and lip_motion_json (<1 ms), streams it to the node UI, and "
+                                         "auto-boosts lip steering for the remaining steps if r < 0.70.",
+                                 extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -340,6 +368,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                       tooltip="Text summary: identity/plate reference counts, masked latent-pixel "
                                               "counts, the weights, schedule and blocks used, and whether another "
                                               "attention override runs inside this one.")],
+            hidden=[io.Hidden.unique_id],
         )
 
     @classmethod
@@ -348,12 +377,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 identity_on_occluder=0.0, expression_from=0.4, start_percent=0.0, end_percent=1.0, block_start=0,
                 block_end=-1, asymmetric_flow=False, reference_guidance=0.0, guidance_start_percent=0.0,
                 guidance_end_percent=1.0, reference_angles="", head_pose=None, head_pose_json="",
-                pose_sharpness_deg=30.0) -> io.NodeOutput:
+                pose_sharpness_deg=30.0, lip_motion_json="", mouth_cfg_boost=0.0,
+                driving_video_latent=None, lip_flow_steer=0.0, closed_lip_lock=0.0,
+                live_lip_qc=False) -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
                                     block_end, asymmetric_flow, reference_angles, head_pose, head_pose_json,
                                     pose_sharpness_deg)
+        cloned = bool(enabled)
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
             from mmx_utils.ref_guidance import install
@@ -361,14 +393,58 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             ms = model.get_model_object("model_sampling")
             s0 = float(ms.percent_to_sigma(guidance_start_percent))
             s1 = float(ms.percent_to_sigma(guidance_end_percent))
-            if not enabled:
-                model = model.clone()                          # the fusion path already cloned when enabled
+            if not cloned:
+                model = model.clone()
+                cloned = True
             install(model, w_ref, s0, s1)
             refs = len(_visual_ref_kinds(positive))
             report += (f"\nReference guidance: w_ref={w_ref:g}, window {guidance_start_percent:g}-"
                        f"{guidance_end_percent:g} of the steps (+1 model pass per step inside it); "
                        f"{refs} reference(s) in the positive" + ("" if refs else " - NONE, so it does nothing") +
                        ". Experimental, not A/B-tested on H3 weights.")
+
+        want_lip_steer = (
+            float(mouth_cfg_boost or 0.0) > 1e-6
+            or (float(lip_flow_steer or 0.0) > 1e-6 and driving_video_latent is not None)
+            or (float(closed_lip_lock or 0.0) > 1e-6 and bool(str(lip_motion_json or "").strip()))
+            or bool(live_lip_qc)
+        )
+        if want_lip_steer:
+            steer_mask = expression_mask if expression_mask is not None else replacement_mask
+            if steer_mask is not None:
+                import comfy.utils
+                from mmx_utils.lip_steering import make_lip_steering_hook
+
+                if not cloned:
+                    model = model.clone()
+                    cloned = True
+                drv_samples = driving_video_latent.get("samples") if isinstance(driving_video_latent, dict) else None
+                shapes_hint = None
+                if drv_samples is not None:
+                    if getattr(drv_samples, "is_nested", False):
+                        shapes_hint = [tuple(t.shape) for t in drv_samples.unbind()]
+                    elif isinstance(drv_samples, torch.Tensor):
+                        shapes_hint = [tuple(drv_samples.shape)]
+                hook = make_lip_steering_hook(
+                    steer_mask,
+                    lip_motion_json=str(lip_motion_json or ""),
+                    mouth_cfg_boost=float(mouth_cfg_boost or 0.0),
+                    driving_samples=drv_samples,
+                    lip_flow_steer=float(lip_flow_steer or 0.0),
+                    closed_lip_lock=float(closed_lip_lock or 0.0),
+                    live_lip_qc=bool(live_lip_qc),
+                    pack_fn=comfy.utils.pack_latents,
+                    unpack_fn=comfy.utils.unpack_latents,
+                    shapes_hint=shapes_hint,
+                    node_id=str(getattr(cls.hidden, "unique_id", "") or ""),
+                    logger=_LOG,
+                )
+                model.set_model_sampler_post_cfg_function(hook)
+                report += (
+                    f"\nVideo Lip Steering (audio-free): DS-CFG boost={float(mouth_cfg_boost or 0):.2f}, "
+                    f"flow_steer={float(lip_flow_steer or 0):.2f}, closed_lock={float(closed_lip_lock or 0):.2f}, "
+                    f"live_qc={'on' if live_lip_qc else 'off'}."
+                )
         return io.NodeOutput(model, report)
 
     @classmethod

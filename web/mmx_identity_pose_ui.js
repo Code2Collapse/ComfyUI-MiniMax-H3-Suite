@@ -11,8 +11,10 @@
  */
 import {
   app,
+  api,
   chainOnRemoved,
   disposeState,
+  findNodeByExecId,
   parseJsonSafe,
   widgetByName,
 } from "./shared.js";
@@ -276,6 +278,17 @@ function buildDom(node) {
     }
   }
 
+  const lipBadge = document.createElement("div");
+  lipBadge.className = "mmx-idp__pic";
+  lipBadge.style.cssText = "display:none;justify-content:space-between;border-color:rgba(225,29,72,.45);background:#150f15;";
+  const lipTxt = document.createElement("span");
+  lipTxt.className = "mmx-idp__note";
+  lipTxt.style.color = "#fda4af";
+  lipBadge.appendChild(lipTxt);
+  root.appendChild(lipBadge);
+
+  st.lipBadge = lipBadge;
+  st.lipTxt = lipTxt;
   st.pull = pull;
   st.panelWidget = mountPanel(node, "mmx_identity_pose_ui", root, { minHeight: 175, fill: true });
   st.panelWidget.onPanelResize = () => drawStrip();
@@ -284,8 +297,22 @@ function buildDom(node) {
   return st;
 }
 
+const LIP_QC_EVENT = "minimax_h3_lip_qc";
+
 app.registerExtension({
   name: "MiniMaxH3.IdentityPoseUI",
+  async setup() {
+    api.addEventListener(LIP_QC_EVENT, ({ detail }) => {
+      const node = findNodeByExecId(detail?.node_id);
+      const st = node?.[ST_KEY];
+      if (!st || !st.lipBadge || !st.lipTxt) return;
+      const r = detail?.corr_r == null ? "n/a" : Number(detail.corr_r).toFixed(2);
+      const boostTag = detail?.boosted ? ` · AUTO-BOOSTED (DS-CFG ${detail.mouth_cfg_boost})` : " · ON TRACK";
+      st.lipTxt.textContent = `LIVE LIP QC @ ${detail?.step_pct ?? 0}% · corr r=${r}${boostTag}`;
+      st.lipTxt.style.color = detail?.boosted ? "#fbbf24" : "#6ec99b";
+      st.lipBadge.style.display = "flex";
+    });
+  },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE) return;
     const origCreated = nodeType.prototype.onNodeCreated;
