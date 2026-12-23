@@ -30,29 +30,39 @@ def _c2c_interrupt_check():
 
 
 def compensate(source, known, future):
-    """Warp the reconstruction residual with the new motion; leave frame seven onward untouched."""
+    """Warp the 32-bit float reconstruction residual with the new motion; leave frame seven onward untouched."""
     length = min(6, len(future) - 1)
     if length <= 0:
         return future
     height, width = known.shape[:2]
     size = (max(1, width // 2), max(1, height // 2))
-    source = (source.detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    known = (known.detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    head = (future[:length].detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    residual = source.astype(np.float32) - known.astype(np.float32)
-    known_gray = cv2.resize(cv2.cvtColor(known, cv2.COLOR_RGB2GRAY), size)
+    # Keep all color/residual math in 32-bit float (zero 8-bit quantization; preserves HDR headroom).
+    source_f = source.detach().float().cpu().numpy()
+    known_f = known.detach().float().cpu().numpy()
+    head_f = future[:length].detach().float().cpu().numpy().copy()
+    residual = source_f - known_f
+    # Farneback optical flow requires single-channel 8-bit luma only for motion estimation (never written to output).
+    known_luma = np.clip(
+        (0.2126 * known_f[..., 0] + 0.7152 * known_f[..., 1] + 0.0722 * known_f[..., 2]) * 255.0,
+        0.0, 255.0,
+    ).astype(np.uint8)
+    known_gray = cv2.resize(known_luma, size)
     grid_x, grid_y = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
-    for index, image in enumerate(head):
+    for index, image_f in enumerate(head_f):
         _c2c_interrupt_check()  # L9.525 Stop button
-        gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), size)
+        img_luma = np.clip(
+            (0.2126 * image_f[..., 0] + 0.7152 * image_f[..., 1] + 0.0722 * image_f[..., 2]) * 255.0,
+            0.0, 255.0,
+        ).astype(np.uint8)
+        gray = cv2.resize(img_luma, size)
         flow = cv2.calcOpticalFlowFarneback(gray, known_gray, None, .5, 3, 21, 3, 5, 1.2, 0)
         flow = cv2.resize(flow, (width, height))
         flow *= np.array([width / size[0], height / size[1]], dtype=np.float32)
         correction = cv2.remap(residual, grid_x + flow[:, :, 0], grid_y + flow[:, :, 1], cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_REFLECT_101)
         strength = .5 + .5 * math.cos(math.pi * index / length)
-        head[index] = np.clip(np.rint(image.astype(float) + strength * correction), 0, 255).astype(np.uint8)
-    future[:length].copy_(torch.from_numpy(head).to(device=future.device, dtype=future.dtype).div_(255))
+        head_f[index] = np.maximum(image_f + strength * correction, 0.0)
+    future[:length].copy_(torch.from_numpy(head_f).to(device=future.device, dtype=future.dtype))
     return future
 
 
