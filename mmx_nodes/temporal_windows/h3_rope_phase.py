@@ -22,7 +22,7 @@ import torch
 import comfy.patcher_extension
 
 WRAPPER_KEY = "c2c_h3_ref_rope_phase"
-MODES = ("off", "ref_videos", "all_refs")
+MODES = ("off", "ref_videos", "all_refs", "ropecraft_flow")
 
 
 def _axis(frame_grid_fn, h, w):
@@ -74,10 +74,64 @@ def phase_offset_px(ref_h, ref_w, tgt_h, tgt_w, rewritten=True):
     return worst
 
 
+def estimate_latent_patch_flow(
+    ref_latent: torch.Tensor,
+    max_shift: float = 1.5,
+) -> torch.Tensor | None:
+    """RoPECraft (arXiv 2025) fast latent-space optical-flow estimator per 2x2 patch.
+
+    Args:
+        ref_latent: [B, C, T, H, W] encoded reference video (<Video 1>).
+        max_shift:  maximum RoPE displacement in 2x2 patch units (clamped to keep RoPE well-conditioned).
+
+    Returns:
+        [T, H//2, W//2, 2] float64 displacement (dy, dx) in patch coordinates relative to frame 0,
+        or None if fewer than 2 temporal frames exist.
+    """
+    if not isinstance(ref_latent, torch.Tensor) or ref_latent.ndim != 5:
+        return None
+    _, c, t, h, w = ref_latent.shape
+    if t < 2 or h < 2 or w < 2:
+        return None
+    # Pool to 2x2 patch tokens matching H3 DiT patchify: [T, C, gh, gw]
+    gh, gw = h // 2, w // 2
+    x = ref_latent[0, :, :, :gh * 2, :gw * 2].detach().float()
+    x = x.reshape(c, t, gh, 2, gw, 2).mean(dim=(3, 5)).permute(1, 0, 2, 3)  # [T, C, gh, gw]
+    # L2-normalise channel vectors so brightness changes don't masquerade as motion
+    x = x / x.norm(dim=1, keepdim=True).clamp_min(1e-5)
+
+    # Local 3x3 correlation search (dy, dx in {-1, 0, +1}) between frame t and frame t-1,
+    # then integrate softly with temporal damping so small lip/jaw motions stay anchored to frame 0.
+    offsets = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1))
+    flow_step = torch.zeros((t, gh, gw, 2), dtype=torch.float32, device=x.device)
+    for fi in range(1, t):
+        prev = x[fi - 1]  # [C, gh, gw]
+        curr = x[fi]
+        padded = torch.nn.functional.pad(curr.unsqueeze(0), (1, 1, 1, 1), mode="replicate")[0]
+        sims = []
+        for dy, dx in offsets:
+            shifted = padded[:, 1 + dy:1 + dy + gh, 1 + dx:1 + dx + gw]
+            sims.append((prev * shifted).sum(dim=0))  # [gh, gw]
+        # Temperature-sharpened soft argmax -> sub-patch smooth displacement!
+        logits = torch.stack(sims, dim=0) * 10.0  # [9, gh, gw]
+        probs = torch.softmax(logits, dim=0)
+        dy_grid = torch.tensor([o[0] for o in offsets], dtype=torch.float32, device=x.device).view(9, 1, 1)
+        dx_grid = torch.tensor([o[1] for o in offsets], dtype=torch.float32, device=x.device).view(9, 1, 1)
+        flow_step[fi, :, :, 0] = (probs * dy_grid).sum(dim=0)
+        flow_step[fi, :, :, 1] = (probs * dx_grid).sum(dim=0)
+
+    # Cumulative flow relative to frame 0 with gentle leak (0.92) to avoid long-clip drift
+    cum = torch.zeros_like(flow_step)
+    for fi in range(1, t):
+        cum[fi] = (cum[fi - 1] * 0.92 + flow_step[fi]).clamp(-float(max_shift), float(max_shift))
+    return cum.to(dtype=torch.float64, device="cpu")
+
+
 def rewrite_layout(layout, refs, tgt_h, tgt_w, mode="ref_videos"):
     """A copy of a core PackedLayout whose reference rows (segments 'ref_img', in refs order) carry target-phase
-    (h, w) positions. Returns (layout, n_blocks_rewritten); the input layout itself is never modified."""
-    if mode not in ("ref_videos", "all_refs") or not refs:
+    (h, w) positions — and in ``ropecraft_flow`` mode, optical-flow-warped 3D RoPE coordinates so H3 attention
+    tracks moving lips & facial motion directly from <Video 1>. Returns (layout, n_blocks_rewritten)."""
+    if mode not in ("ref_videos", "all_refs", "ropecraft_flow") or not refs:
         return layout, 0
     kinds = ("video", "video_audio", "image") if mode == "all_refs" else ("video", "video_audio")
     spatial = [b for b in refs if b.get("kind") in ("image", "video", "video_audio")]
@@ -86,19 +140,46 @@ def rewrite_layout(layout, refs, tgt_h, tgt_w, mode="ref_videos"):
         return layout, 0  # unknown packing: leave it exactly as core built it
     pos = None
     n = 0
+    first_video_flow = None
     for blk, (a, b, _) in zip(spatial, segs):
         if blk["kind"] not in kinds:
             continue
-        frame = phase_frame(int(blk["latent_h"]), int(blk["latent_w"]), tgt_h, tgt_w)
-        if frame is None or b <= a:
-            continue
-        rows = b - a
-        if rows % frame.shape[0]:
-            return layout, 0
-        if pos is None:
-            pos = layout.position_ids.clone()
-        pos[a:b, 1:] = frame.repeat(rows // frame.shape[0], 1)
-        n += 1
+        ref_h, ref_w = int(blk["latent_h"]), int(blk["latent_w"])
+        frame = phase_frame(ref_h, ref_w, tgt_h, tgt_w)
+        if frame is not None and b > a:
+            rows = b - a
+            if rows % frame.shape[0]:
+                return layout, 0
+            if pos is None:
+                pos = layout.position_ids.clone()
+            pos[a:b, 1:] = frame.repeat(rows // frame.shape[0], 1).to(pos.device, pos.dtype)
+            n += 1
+        if mode == "ropecraft_flow" and first_video_flow is None and blk.get("latent") is not None:
+            first_video_flow = estimate_latent_patch_flow(blk["latent"])
+
+    if mode == "ropecraft_flow" and first_video_flow is not None:
+        # Apply optical-flow RoPE warp directly onto generated target video rows (layout.img_pos[layout.img_update])
+        from comfy.ldm.minimax.model import _frame_grid
+        t_rows, t_cols, _ = _axis(_frame_grid, tgt_h, tgt_w)
+        step_h = float(t_rows[1] - t_rows[0]) if t_rows.shape[0] > 1 else 1.0
+        step_w = float(t_cols[1] - t_cols[0]) if t_cols.shape[0] > 1 else 1.0
+        tgt_idx = layout.img_pos[layout.img_update.to(torch.bool)]
+        gh, gw = int(t_rows.shape[0]), int(t_cols.shape[0])
+        ppf = gh * gw
+        n_rows = int(tgt_idx.shape[0])
+        if ppf > 0 and n_rows > 0 and n_rows % ppf == 0:
+            lt = n_rows // ppf
+            fl = first_video_flow.permute(3, 0, 1, 2).unsqueeze(0).float()  # [1, 2, T_ref, gh_r, gw_r]
+            if tuple(fl.shape[2:]) != (lt, gh, gw):
+                fl = torch.nn.functional.interpolate(fl, size=(lt, gh, gw), mode="trilinear", align_corners=False)
+            fl = fl[0].permute(1, 2, 3, 0).reshape(n_rows, 2).to(torch.float64)
+            if pos is None:
+                pos = layout.position_ids.clone()
+            idx_dev = tgt_idx.to(pos.device)
+            delta = torch.stack([fl[:, 0] * step_h, fl[:, 1] * step_w], dim=-1).to(pos.device, pos.dtype)
+            pos[idx_dev, 1:] = pos[idx_dev, 1:] + delta
+            n += 1
+
     if pos is None:
         return layout, 0
     out = copy.copy(layout)
