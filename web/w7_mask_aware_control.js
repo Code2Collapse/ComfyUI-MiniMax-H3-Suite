@@ -37,11 +37,14 @@ import {
   mountPanel,
   statusLine,
   installZoomRepaint,
+  measureRootContent,
 } from "./c2c_ui/index.js";
+import { vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
 
 const NODE_ID = "MiniMaxH3_MaskAwareControlNet";
 const STATE = "_mmxMaskGate";
-const PANEL_MIN = 320;   // +40 for the "Last run" line (C2C L9.39)
+const PANEL_MIN = 310;
+const PANEL_MARGIN = 6;
 const NODE_MIN_W = 380;
 
 /** The gate the node actually applies, for one row's mask value in 0..1. */
@@ -193,6 +196,7 @@ function rebuild(st, node) {
   st.modeLine.setText(mode, hasLipMask && Math.abs(lipBoost - 1) > 0.001 ? "ok" : "default");
 
   st.chart.setState("ready");
+  st.fit?.();
 }
 
 function build(node) {
@@ -201,7 +205,6 @@ function build(node) {
   root.style.flexDirection = "column";
   root.style.gap = "4px";
   root.style.width = "100%";
-  root.style.height = "100%";
 
   const chart = lineChart({
     minHeight: 150,
@@ -236,12 +239,33 @@ function build(node) {
     modeLine,
     measuredLine,
     zoomOff: null,
+    resizeObs: null,
+    fit: null,
   };
   node[STATE] = st;
 
   st.zoomOff = installZoomRepaint(node, () => chart.redraw(), "_c2cW7Zoom");
-  mountPanel(node, "mmx_mask_gate", root, { minHeight: PANEL_MIN });
+  const panelWidget = mountPanel(node, "mmx_mask_gate", root, { minHeight: PANEL_MIN, margin: PANEL_MARGIN });
   chart.el.querySelector(".c2c-ui-chart__plot-wrap").style.minHeight = "150px";
+
+  let need = PANEL_MIN;
+  panelWidget.computeSize = (w) => [w, need + 2 * PANEL_MARGIN];
+  if (panelWidget.options) panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
+  st.fit = () => {
+    if (st.dead || !root.isConnected || root.offsetParent === null) return;
+    if (root.offsetWidth < Math.min(160, (node.size?.[0] || 380) / 2)) return;
+    const h = Math.max(PANEL_MIN, Math.ceil(measureRootContent(root)) + 8);
+    if (Math.abs(h - need) < 2) return;
+    need = h;
+    if (vueNodesActive()) { vueFitNodeHeight(node); return; }
+    const min = node.computeSize?.();
+    if (min && node.size[1] < min[1]) node.setSize([node.size[0], min[1]]);
+    node.setDirtyCanvas?.(true, true);
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    st.resizeObs = new ResizeObserver(() => st.fit());
+    st.resizeObs.observe(root);
+  }
 
   const repaint = () => {
     if (st.dead) return;
@@ -260,6 +284,7 @@ function build(node) {
   chainOnRemoved(node, () => {
     st.dead = true;
     try { st.zoomOff?.(); } catch (_e) { /* ignore */ }
+    try { st.resizeObs?.disconnect(); } catch (_e) { /* ignore */ }
     try { chart.destroy(); } catch (_e) { /* ignore */ }
     disposeState(node, STATE);
   });
@@ -278,7 +303,7 @@ app.registerExtension({
       const node = findNodeByExecId(detail?.node_id);        // "12:5" inside a subgraph
       const st = node?.[STATE];
       if (!st || st.dead || !detail?.report) return;
-      try { st.measuredLine.setText(`Last run: ${detail.report}`, "ok"); } catch (_e) { /* ignore */ }
+      try { st.measuredLine.setText(`Last run: ${detail.report}`, "ok"); st.fit?.(); } catch (_e) { /* ignore */ }
     });
   },
 

@@ -55,16 +55,16 @@ function ensureStyles() {
   font:500 11px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink,#e6e3f5);overflow:auto}
 .mmx-qc__bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .mmx-qc__pill{padding:2px 7px;border-radius:4px;font:700 10px/1.2 var(--cu-font-mono,monospace);
-  letter-spacing:.04em;text-transform:uppercase;border:1px solid rgba(168,85,247,.45);
-  background:rgba(168,85,247,.14);color:#d8b4fe}
+  letter-spacing:.04em;text-transform:uppercase;border:1px solid rgba(251, 113, 133,.45);
+  background:rgba(251, 113, 133,.14);color:#fda4af}
 .mmx-qc__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
 .mmx-qc__pill--fail{border-color:rgba(255,42,85,.65);background:rgba(255,42,85,.16);color:#ff9ab0}
-.mmx-qc__pill--pin{border-color:rgba(155,92,255,.7);background:rgba(155,92,255,.22);color:#ede9fe}
+.mmx-qc__pill--pin{border-color:rgba(225, 29, 72,.7);background:rgba(225, 29, 72,.22);color:#ede9fe}
 .mmx-qc__spacer{flex:1}
 .mmx-qc__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 10px/1.3 var(--cu-font-ui,sans-serif);
   border:1px solid color-mix(in srgb,var(--cu-edge,#3b335c) 90%,transparent);
   background:color-mix(in srgb,var(--cu-raised,#161326) 90%,transparent);color:var(--cu-ink,#e6e3f5)}
-.mmx-qc__btn:hover{border-color:#9b5cff;background:rgba(155,92,255,.2)}
+.mmx-qc__btn:hover{border-color:#9b5cff;background:rgba(225, 29, 72,.2)}
 .mmx-qc__btn--active{border-color:#ff2a55;background:rgba(255,42,85,.22);color:#fff}
 .mmx-qc__grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:5px}
 .mmx-qc__card{display:flex;flex-direction:column;gap:2px;padding:5px 7px;border-radius:5px;
@@ -84,7 +84,7 @@ function ensureStyles() {
   background:#08070f;border:1px solid #393159;color:#e6e3f5;font:10px/1.3 var(--cu-font-mono,monospace)}
 .mmx-qc__note{font-size:10px;color:var(--cu-ink-dim,#9a94b8);line-height:1.35;white-space:pre-wrap;word-break:break-word}
 .mmx-qc__golden{display:flex;flex-direction:column;gap:4px;padding:5px 7px;border-radius:6px;
-  background:rgba(155,92,255,.07);border:1px solid rgba(155,92,255,.26)}
+  background:rgba(225, 29, 72,.07);border:1px solid rgba(225, 29, 72,.26)}
 .mmx-qc__golden[hidden]{display:none}
 .mmx-qc__reg{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 5px;border-radius:4px;
   background:rgba(255,42,85,.12);border:1px solid rgba(255,42,85,.35);font:500 9.5px/1.3 var(--cu-font-mono,monospace);color:#ffd2dc}

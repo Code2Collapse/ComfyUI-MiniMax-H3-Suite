@@ -170,7 +170,7 @@ function buildDom(node) {
     const refYaws = st.tags.map(tagToYaw);
 
     // Center 0° horizon line
-    ctx.strokeStyle = "rgba(155,92,255,0.22)";
+    ctx.strokeStyle = "rgba(225, 29, 72,0.22)";
     ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
 
     if (!yaws.length) {

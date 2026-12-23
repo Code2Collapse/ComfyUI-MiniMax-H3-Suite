@@ -36,20 +36,20 @@ function ensureStyles() {
   font:500 11px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink,#e6e3f5);overflow:hidden}
 .mmx-sc__head{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:none}
 .mmx-sc__badge{padding:2px 6px;border-radius:4px;font:700 10px/1.2 var(--cu-font-mono,monospace);
-  border:1px solid rgba(155,92,255,.5);background:rgba(155,92,255,.15);color:#d8b4fe}
+  border:1px solid rgba(225, 29, 72,.5);background:rgba(225, 29, 72,.15);color:#fda4af}
 .mmx-sc__meta{font:500 10px/1.2 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#9a94b8)}
 .mmx-sc__sp{flex:1}
 .mmx-sc__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 10px/1.3 var(--cu-font-ui,sans-serif);
   border:1px solid color-mix(in srgb,var(--cu-edge,#3b335c) 90%,transparent);
   background:color-mix(in srgb,var(--cu-raised,#161326) 90%,transparent);color:var(--cu-ink,#e6e3f5)}
-.mmx-sc__btn:hover{border-color:#9b5cff;background:rgba(155,92,255,.22)}
+.mmx-sc__btn:hover{border-color:#9b5cff;background:rgba(225, 29, 72,.22)}
 .mmx-sc__btn--add{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ffd4de}
 .mmx-sc__btn--add:hover{background:#ff2a55;color:#fff}
 .mmx-sc__list{display:flex;flex-direction:column;gap:5px;flex:1;min-height:0;overflow-y:auto;padding-right:2px}
 .mmx-sc__card{display:flex;flex-direction:column;gap:4px;padding:6px 7px;border-radius:6px;
   background:color-mix(in srgb,var(--cu-ground,#08070f) 90%,transparent);
   border:1px solid color-mix(in srgb,var(--cu-edge,#2b2447) 85%,transparent)}
-.mmx-sc__card:focus-within{border-color:#9b5cff;box-shadow:0 0 0 1px rgba(155,92,255,.28)}
+.mmx-sc__card:focus-within{border-color:#9b5cff;box-shadow:0 0 0 1px rgba(225, 29, 72,.28)}
 .mmx-sc__row{display:flex;align-items:center;gap:4px}
 .mmx-sc__idx{font:700 10px/1 var(--cu-font-mono,monospace);padding:2px 5px;border-radius:3px;
   background:rgba(255,42,85,.18);color:#ff9ab0;border:1px solid rgba(255,42,85,.45)}
@@ -58,7 +58,7 @@ function ensureStyles() {
   color:#e6e3f5;font:600 10px var(--cu-font-mono,monospace);text-align:right}
 .mmx-sc__icon{padding:1px 5px;border-radius:3px;cursor:pointer;font:700 10px/1.2 monospace;
   border:1px solid rgba(120,110,165,.35);background:transparent;color:#b8b2d6}
-.mmx-sc__icon:hover{border-color:#9b5cff;color:#fff;background:rgba(155,92,255,.2)}
+.mmx-sc__icon:hover{border-color:#9b5cff;color:#fff;background:rgba(225, 29, 72,.2)}
 .mmx-sc__icon--del:hover{border-color:#ff2a55;background:rgba(255,42,85,.25);color:#ffd5de}
 .mmx-sc__ta{width:100%;min-height:42px;max-height:110px;resize:vertical;box-sizing:border-box;
   padding:4px 6px;border-radius:4px;background:#07060d;border:1px solid #26203d;color:#edeaff;

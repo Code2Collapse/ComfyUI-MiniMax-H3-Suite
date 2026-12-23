@@ -37,7 +37,7 @@ function ensureStyles() {
   font:600 11px/1.3 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#b4acc9);font-variant-numeric:tabular-nums}
 .mmx-hdr-stat{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;
   background:var(--cu-ground,#030206);border:1px solid color-mix(in srgb,var(--cu-edge,#211936) 75%,transparent)}
-.mmx-hdr-stat.is-hdr-headroom{border-color:rgba(168,85,247,.65);color:#ddd6fe;background:rgba(168,85,247,.14)}
+.mmx-hdr-stat.is-hdr-headroom{border-color:rgba(251, 113, 133,.65);color:#ddd6fe;background:rgba(251, 113, 133,.14)}
 .mmx-hdr-stat.is-clip-warn{border-color:rgba(217,169,98,.7);color:#edd8b4;background:rgba(217,169,98,.12)}
 .mmx-hdr-stat.is-clip-high{border-color:rgba(255,42,75,.85);color:#ffb3c1;background:rgba(255,42,75,.18)}
 .mmx-hdr-path{width:100%;padding:5px 8px;border-radius:5px;border:1px solid var(--cu-edge,#211936);
@@ -47,15 +47,15 @@ function ensureStyles() {
 .mmx-hdr-ev-btn{padding:4px 0;border-radius:5px;border:1px solid var(--cu-edge,#211936);
   background:var(--cu-ground,#030206);color:var(--cu-ink-soft,#b4acc9);
   font:600 10.5px/1.2 var(--cu-font-mono,monospace);cursor:pointer;transition:border-color .12s,background .12s,color .12s}
-.mmx-hdr-ev-btn:hover{border-color:var(--cu-accent,#a855f7);color:var(--cu-ink,#ece9f6)}
+.mmx-hdr-ev-btn:hover{border-color:var(--cu-accent,#f43f5e);color:var(--cu-ink,#ece9f6)}
 .mmx-hdr-ev-btn.is-stress{border-color:rgba(255,42,75,.5);color:#ff99a8}
-.mmx-hdr-ev-btn.is-active{border-color:var(--cu-accent,#a855f7);background:rgba(168,85,247,.22);color:#f3e8ff}
+.mmx-hdr-ev-btn.is-active{border-color:var(--cu-accent,#f43f5e);background:rgba(251, 113, 133,.22);color:#f3e8ff}
 .mmx-hdr-scope-wrap{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:7px;
   border:1px solid var(--cu-edge,#211936);background:var(--cu-ground,#030206)}
 .mmx-hdr-scope-head{display:flex;align-items:center;justify-content:space-between;gap:6px;
   font:600 10px/1.2 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#8e86a8);text-transform:uppercase;letter-spacing:.05em}
 .mmx-hdr-scope-toggle{padding:2px 6px;border-radius:4px;border:1px solid var(--cu-edge,#211936);
-  background:var(--cu-sunken,#05040a);color:var(--cu-accent,#a855f7);font:600 10px var(--cu-font-mono,monospace);cursor:pointer}
+  background:var(--cu-sunken,#05040a);color:var(--cu-accent,#f43f5e);font:600 10px var(--cu-font-mono,monospace);cursor:pointer}
 .mmx-hdr-scope-canvas{width:100%;height:74px;display:block;border-radius:4px;background:#030206}
 `;
     document.head.appendChild(s);
@@ -183,7 +183,7 @@ export function openHdrTonemapViewer(node = null) {
                 const lv = scopeMode === "log16" ? Math.log1p(luma[i]) : luma[i];
                 const bh = Math.max(0, (lv / peak) * (H - 6));
                 const isClipBin = i >= bins - 2 && (lastHdrStats.clip ?? 0) > 0.5;
-                sctx.fillStyle = isClipBin ? "rgba(255,42,75,0.88)" : "rgba(168,85,247,0.72)";
+                sctx.fillStyle = isClipBin ? "rgba(255,42,75,0.88)" : "rgba(251, 113, 133,0.72)";
                 sctx.fillRect(i * bw, H - bh, Math.max(1, bw - 0.8), bh);
             }
             // Top rim line
