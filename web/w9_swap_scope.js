@@ -222,7 +222,7 @@ function syncLegend(st, active) {
   }
 }
 
-function paint(st, node) {
+function paint(st, node, allowFit = false) {
   const scope = String(widgetByName(node, "swap_scope")?.value ?? "face");
   const driveJaw = widgetByName(node, "drive_jaw")?.value !== false;
   const driveMouth = widgetByName(node, "drive_mouth")?.value !== false;
@@ -361,7 +361,7 @@ function paint(st, node) {
     ? " drive_mouth is off: the lips are still masked, so they can change, but nothing is drawing them — lock an audio track or they have nothing to follow."
     : "";
   st.caption.setText(`${jl}. ${SCOPE_NOTE[scope] || ""}${jawNote}${mouthNote}`, "default");
-  st.fit?.();
+  if (allowFit) st.fit?.();
 }
 
 function build(node) {
@@ -444,32 +444,31 @@ function build(node) {
   };
   node[STATE] = st;
 
-  st.paint = () => { paint(st, node); if (st.lipData) drawLipStrip(st); };
+  st.drawOnly = () => { paint(st, node, false); if (st.lipData) drawLipStrip(st); };
+  st.paint = () => { paint(st, node, true); if (st.lipData) drawLipStrip(st); };
 
   const panelWidget = mountPanel(node, "mmx_swap_scope", root, { minHeight: PANEL_MIN, margin: PANEL_MARGIN });
-  // L9.321 (matrix D1): the caption under the face is one to six lines (scope + drive notes) and the legend wraps on a
-  // narrow node, so a fixed 220 px panel let the caption run 25 px past the node and over the "More" chips. The panel
-  // reserves its measured content instead (measured after each paint, never per frame) and the node grows to it.
   let need = PANEL_MIN;
   panelWidget.computeSize = (w) => [w, need + 2 * PANEL_MARGIN];
   panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
   st.fit = () => {
+    if (app?.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;
     if (!root.isConnected || root.offsetParent === null) return;      // hidden, collapsed or below the LOD zoom
-    // right after undo / paste the panel has no real width yet: the text wraps per letter and measured 5,500 px
-    if (root.offsetWidth < Math.min(160, node.size[0] / 2)) return;                   // the ResizeObserver paints again
+    if (root.offsetWidth < Math.min(160, node.size[0] / 2)) return;
     const h = Math.max(PANEL_MIN, Math.ceil(measureRootContent(root)));
-    if (Math.abs(h - need) < 2) return;
+    if (Math.abs(h - need) < 4) return;
     need = h;
     if (vueNodesActive()) { vueFitNodeHeight(node); return; }
     const min = node.computeSize?.();
     if (min && node.size[1] < min[1]) node.setSize([node.size[0], min[1]]);   // grow only: a taller user size stays
     node.setDirtyCanvas?.(true, true);
   };
-  panelWidget.onPanelResize = () => st.paint();
-  st.zoomOff = installZoomRepaint(node, () => st.paint(), "_c2cW9Zoom");
+  // Pan/zoom & ResizeObserver ONLY redraw canvas backing pixels — NEVER call st.fit() / setSize()!
+  panelWidget.onPanelResize = () => st.drawOnly();
+  st.zoomOff = installZoomRepaint(node, () => st.drawOnly(), "_c2cW9Zoom");
 
   if (typeof ResizeObserver !== "undefined") {
-    st.resizeObs = new ResizeObserver(() => st.paint());
+    st.resizeObs = new ResizeObserver(() => st.drawOnly());
     st.resizeObs.observe(canvasWrap);
   }
 
