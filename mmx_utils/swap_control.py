@@ -426,21 +426,25 @@ def _overlay_dense_cavity_and_lips(
     mar = inner_h / mw
     is_open = mar >= float(closed_mar_threshold)
 
-    lip_ring_w = max(2, int(round(mw * 0.045)), fw)
-    # 1) Bold vermilion outer-lip pillow fill (gives 32x VAE+patchify a real multi-pixel lip signal)
-    _poly_fill(canvas, outer[:, :2], (0.92, 0.22, 0.36))
-    _poly_stroke(canvas, outer[:, :2], (1.0, 0.38, 0.52), lip_ring_w, closed=True)
+    lip_ring_w = max(1, min(3, fw))
+    dot_r = max(2, lip_ring_w)
+    # 1) Clean OpenPose-compatible outer-lip contour + landmark dots (NO solid polygon fill, which Fun-ControlNet-Union
+    #    can misread as an opaque flat mask blob when combined with inpaint/high strength!)
+    _poly_stroke(canvas, outer[:, :2], (0.95, 0.35, 0.50), lip_ring_w, closed=True)
+    for pt in outer[:, :2]:
+        _dot(canvas, int(round(pt[0])), int(round(pt[1])), (1.0, 1.0, 1.0), dot_r)
 
     if is_open:
-        # 2a) OPEN MOUTH: high-contrast dark inner cavity + crisp inner lip / teeth rim
-        _poly_fill(canvas, inner[:, :2], (0.02, 0.01, 0.03))
-        _poly_stroke(canvas, inner[:, :2], (0.98, 0.94, 0.98), max(1, lip_ring_w // 2), closed=True)
+        # 2a) OPEN MOUTH: crisp bright inner-lip contour + landmark dots framing the open cavity (leaves center black)
+        _poly_stroke(canvas, inner[:, :2], (0.98, 0.94, 0.98), max(1, lip_ring_w), closed=True)
+        for pt in inner[:, :2]:
+            _dot(canvas, int(round(pt[0])), int(round(pt[1])), (1.0, 0.92, 0.96), max(1, dot_r - 1))
     else:
-        # 2b) CLOSED MOUTH: zero dark cavity — crisp bright sealed horizontal lip seam!
+        # 2b) CLOSED MOUTH: crisp bright sealed horizontal lip seam (no inner loop)
         mid_top = inner[0:5, :2]
         mid_bot = np.vstack([inner[0:1, :2], inner[7:3:-1, :2]])
         seam = 0.5 * (mid_top + mid_bot)
-        _poly_stroke(canvas, seam, (1.0, 0.90, 0.94), max(2, lip_ring_w // 2 + 1), closed=False)
+        _poly_stroke(canvas, seam, (1.0, 0.92, 0.96), max(2, lip_ring_w), closed=False)
 
 
 def render_swap_control(
