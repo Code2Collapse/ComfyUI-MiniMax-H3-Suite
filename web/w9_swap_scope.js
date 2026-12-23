@@ -155,7 +155,60 @@ function showResult(st, node, s) {
   st.fixBtn.style.display = s.found && s.missed ? "" : "none";
   st.fixGate = s.fix_gate;
   st.result.style.display = "flex";
+  if (st.lipWrap && Array.isArray(s.lip_aperture) && s.lip_aperture.length) {
+    st.lipData = { aperture: s.lip_aperture, closed: s.lip_closed || [], closedN: s.closed_frames || 0, peak: s.peak_aperture || 0, frames: s.frames || s.lip_aperture.length };
+    st.lipWrap.style.display = "flex";
+    drawLipStrip(st);
+  }
   st.fit?.();
+}
+
+function drawLipStrip(st) {
+  const d = st.lipData;
+  if (!d || !st.lipCanvas) return;
+  const cssW = Math.max(160, st.lipCanvas.clientWidth || st.canvasWrap.clientWidth || 340);
+  const cssH = 38;
+  const sc = canvasBackingScale(cssW, cssH);
+  if (st.lipCanvas.width !== Math.round(cssW * sc) || st.lipCanvas.height !== Math.round(cssH * sc)) {
+    st.lipCanvas.width = Math.round(cssW * sc);
+    st.lipCanvas.height = Math.round(cssH * sc);
+  }
+  const ctx = st.lipCanvas.getContext("2d");
+  ctx.setTransform(sc, 0, 0, sc, 0, 0);
+  ctx.fillStyle = "#09070b";
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const ap = d.aperture;
+  const cl = d.closed;
+  const n = ap.length;
+  // Subtle closed-lip bands at bottom
+  for (let i = 0; i < n; i++) {
+    if (cl[i]) {
+      const x0 = (i / Math.max(1, n)) * cssW;
+      const bw = Math.max(1.5, cssW / Math.max(1, n));
+      ctx.fillStyle = "rgba(110,201,155,0.22)";
+      ctx.fillRect(x0, cssH - 6, bw, 6);
+    }
+  }
+  // Crimson lip-aperture waveform
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const x = n === 1 ? cssW * 0.5 : (i / (n - 1)) * cssW;
+    const y = cssH - 7 - Math.max(0, Math.min(1, Number(ap[i]) || 0)) * (cssH - 12);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = "#e11d48";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.lineTo(cssW, cssH - 7);
+  ctx.lineTo(0, cssH - 7);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(225,29,72,0.18)";
+  ctx.fill();
+
+  if (st.lipLbl) {
+    st.lipLbl.textContent = `VIDEO LIP APERTURE · peak ${(d.peak * 100).toFixed(0)}% · ${d.closedN}/${d.frames} closed (green)`;
+  }
 }
 
 function syncLegend(st, active) {
@@ -373,15 +426,25 @@ function build(node) {
   } });
   fixBtn.style.flex = "0 0 auto";
   result.append(resultText.el, fixBtn);
-  root.append(result, header, legend, canvasWrap, caption.el);
+  const lipWrap = document.createElement("div");
+  lipWrap.style.cssText = "display:none;flex-direction:column;gap:3px;padding:4px 6px;border-radius:6px;background:#110e14;border:1px solid rgba(225,29,72,.26);";
+  const lipLbl = document.createElement("div");
+  lipLbl.style.cssText = "font:600 9.5px/1 var(--cu-font-mono,monospace);color:#fda4af;letter-spacing:.04em;";
+  lipLbl.textContent = "VIDEO LIP APERTURE (AUDIO-FREE)";
+  const lipCanvas = document.createElement("canvas");
+  lipCanvas.style.cssText = "display:block;width:100%;height:38px;border-radius:4px;";
+  lipWrap.append(lipLbl, lipCanvas);
+
+  root.append(result, header, legend, canvasWrap, lipWrap, caption.el);
 
   const st = {
     root, canvasWrap, canvas, pill, caption, legendChips, result, resultText, fixBtn, fixGate: 0.05,
+    lipWrap, lipLbl, lipCanvas, lipData: null,
     zoomOff: null, resizeObs: null,
   };
   node[STATE] = st;
 
-  st.paint = () => paint(st, node);
+  st.paint = () => { paint(st, node); if (st.lipData) drawLipStrip(st); };
 
   const panelWidget = mountPanel(node, "mmx_swap_scope", root, { minHeight: PANEL_MIN, margin: PANEL_MARGIN });
   // L9.321 (matrix D1): the caption under the face is one to six lines (scope + drive notes) and the legend wraps on a

@@ -18,6 +18,7 @@ no jaw edge table in the codebase to switch on.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -37,7 +38,12 @@ from mmx_utils.pose_interop import (  # noqa: E402
     pose_keypoint_to_wholebody,
 )
 from mmx_utils.face_expression import MICRO_TEXTURE_SCALES  # noqa: E402
-from mmx_utils.swap_control import RENDER_STYLES, render_swap_control, scope_edges  # noqa: E402
+from mmx_utils.swap_control import (  # noqa: E402
+    RENDER_STYLES,
+    extract_lip_motion,
+    render_swap_control,
+    scope_edges,
+)
 from mmx_utils.swap_mask import build_swap_mask, describe_mask  # noqa: E402
 from mmx_utils.swap_regions import FACE, JAW_DROP_MARGIN, MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
 
@@ -237,6 +243,12 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                     optional=True,
                     tooltip="Detail scale for speaking micro-textures: speaking folds (VFX DI default), fine pores + creases, or broad expression.",
                     extra_dict={"c2c_section": "Drawing", "c2c_show_if": {"render_style": ["dense_620_plus_micro_texture", "speaking_micro_texture"]}}),
+                io.Image.Input(
+                    "depth_normal_video", optional=True,
+                    tooltip="Optional 3D face normal or depth video (e.g. from GNM / 3DMM / NormalCrafter / DepthAnything) "
+                            "for vids_normal_cavity render style. Masked cleanly to the face region and fused with the "
+                            "high-contrast inner-mouth cavity so Fun ControlNet-Union receives dense 3D lip/jaw geometry "
+                            "without audio or human skin leakage."),
             ],
             outputs=[
                 io.Image.Output(display_name="control_video",
@@ -261,6 +273,16 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                                  tooltip="Plain-text summary: what the scope drives and masks, the keypoint "
                                          "source, edges drawn out of possible, warnings (no pupils, no face "
                                          "landmarks past the gate), mask coverage and pad."),
+                io.Mask.Output(display_name="mouth_mask",
+                               tooltip="Tight per-frame pixel mask over the mouth + inner lip cavity + chin-drop zone. "
+                                       "Wire directly to H3 Mask-Aware ControlNet (lip_boost_mask), H3 Identity Fusion "
+                                       "(expression_mask via Mask To Latent Space), or H3 Differential Denoise "
+                                       "(motion_lock_mask) for audio-free pin-to-pin lip lock."),
+                io.String.Output(display_name="lip_motion_json",
+                                 tooltip="100% video-driven (audio-free) per-frame JSON lip telemetry: aperture (0..1), "
+                                         "velocity (0..1), jaw_drop (0..1), and closed[t] flags. Wire directly into "
+                                         "H3 Mask-Aware ControlNet and H3 Identity Fusion for dynamic lip-velocity "
+                                         "ControlNet boost, OmniSync DS-CFG, and closed-lip lock."),
             ],
         )
 
@@ -269,7 +291,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 line_width, face_line_width, drive_jaw=True, drive_mouth=True,
                 mask_pad=-1.0, mask_feather=0, person_index=0, jaw_drop_margin=JAW_DROP_MARGIN,
                 render_style="swap_lines", source_video=None, micro_texture_strength=0.75,
-                micro_texture_scale="speaking folds"):
+                micro_texture_scale="speaking folds", depth_normal_video=None):
         if swap_scope not in SWAP_SCOPES:
             raise ValueError(
                 f"Unknown swap scope {swap_scope!r}. Choose one of: "
@@ -324,6 +346,11 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             sv = source_video if source_video.ndim == 4 else source_video.unsqueeze(0)
             src_np = sv[..., :3].detach().float().cpu().numpy()
 
+        dn_np = None
+        if depth_normal_video is not None:
+            dv = depth_normal_video if depth_normal_video.ndim == 4 else depth_normal_video.unsqueeze(0)
+            dn_np = dv[..., :3].detach().float().cpu().numpy()
+
         frames = render_swap_control(
             kps, swap_scope, (width, height),
             confidence_gate=eff_gate,
@@ -337,8 +364,20 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
             region_masks=masks,
             micro_texture_strength=float(micro_texture_strength),
             micro_texture_scale=str(micro_texture_scale or "speaking folds"),
+            depth_normal_video=dn_np,
             interrupt_cb=interrupt_cb,
         )
+
+        mouth_masks = build_swap_mask(
+            kps, "lips", (width, height),
+            confidence_gate=eff_gate,
+            pad=0.35,
+            feather=max(int(mask_feather), 4),
+            jaw_drop=0.0,
+            interrupt_cb=interrupt_cb,
+        )
+        lip_motion = extract_lip_motion(kps, confidence_gate=eff_gate)
+        lip_motion_str = json.dumps(lip_motion, separators=(",", ":"))
 
         possible = len(edges) * max(1, frames.shape[0])
         drawn = int(_drawn(kps, edges, eff_gate).sum())
@@ -394,14 +433,26 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         if swap_scope == "lower_face":
             lines.append(
                 f"Jaw room: the mask reaches {jaw_drop_margin:.2f} of the eye-to-chin distance below the chin.")
+        # Downsample lip aperture strip to <= 120 points for lightweight UI timeline plotting
+        ap_all = lip_motion["aperture"]
+        cl_all = lip_motion["closed"]
+        step_ui = max(1, len(ap_all) // 120) if ap_all else 1
+        lines.append(
+            f"Video lip motion (audio-free): {lip_motion['valid_frames']}/{n} valid frames, "
+            f"{lip_motion['closed_frames']} closed-lip, peak aperture {lip_motion['peak_aperture']:.2f}.")
         status = {"scope": swap_scope, "frames": n, "found": int(found.sum()), "drawn": int(face_drawn.sum()),
                   "missed": missed, "gate": round(float(confidence_gate), 3), "fix_gate": FIX_GATE,
-                  "outside": round(outside, 3), "eff_gate": round(float(eff_gate), 3)}
+                  "outside": round(outside, 3), "eff_gate": round(float(eff_gate), 3),
+                  "render_style": str(render_style or "swap_lines"),
+                  "lip_aperture": ap_all[::step_ui], "lip_closed": cl_all[::step_ui],
+                  "closed_frames": lip_motion["closed_frames"], "peak_aperture": lip_motion["peak_aperture"]}
 
         return io.NodeOutput(
             torch.from_numpy(np.ascontiguousarray(frames)),
             torch.from_numpy(np.ascontiguousarray(masks)),
             "\n".join(lines),
+            torch.from_numpy(np.ascontiguousarray(mouth_masks)),
+            lip_motion_str,
             ui={"c2c_swap_status": [status]})
 
 
