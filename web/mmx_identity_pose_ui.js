@@ -20,32 +20,34 @@ import { mountPanel } from "./c2c_ui/index.js";
 
 const NODE = "MiniMaxH3_IdentityFusion";
 const ST_KEY = "_mmxIdPoseUI";
-const STYLE_ID = "mmx-id-pose-ui-v1";
+const STYLE_ID = "mmx-id-pose-ui-v2";
 const ANGLE_TAGS = ["front", "3/4", "+45", "-45", "profile", "any"];
-const PIC_COLORS = ["#9b5cff", "#ff2a55", "#38bdf8", "#3dd68c", "#f59e0b", "#ec4899"];
+const PIC_COLORS = ["#e11d48", "#ff4d6a", "#38bdf8", "#3dd68c", "#f59e0b", "#fb7185"];
 
 function ensureStyles() {
-  if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+  if (typeof document === "undefined") return;
+  document.getElementById("mmx-id-pose-ui-v1")?.remove();
+  if (document.getElementById(STYLE_ID)) return;
   const s = document.createElement("style");
   s.id = STYLE_ID;
   s.textContent = `
 .mmx-idp{display:flex;flex-direction:column;gap:5px;width:100%;height:100%;padding:6px 8px;box-sizing:border-box;
-  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#0b0a14) 94%,#000);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#2d2648) 80%,transparent);
-  font:500 10.5px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:#e6e3f5;overflow:auto}
+  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#0d0b10) 94%,#000);
+  border:1px solid color-mix(in srgb,var(--cu-edge,#2f252d) 85%,transparent);
+  font:500 10.5px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:#f5f0f2;overflow:auto}
 .mmx-idp__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-.mmx-idp__lbl{font:700 9.5px/1 var(--cu-font-mono,monospace);text-transform:uppercase;letter-spacing:.05em;color:#9b93bd}
+.mmx-idp__lbl{font:700 9.5px/1 var(--cu-font-mono,monospace);text-transform:uppercase;letter-spacing:.05em;color:#a89ea9}
 .mmx-idp__sp{flex:1}
 .mmx-idp__btn{padding:2px 6px;border-radius:4px;cursor:pointer;font:600 9.5px/1.25 var(--cu-font-mono,monospace);
-  border:1px solid #352c57;background:#131024;color:#c7bfe6}
-.mmx-idp__btn:hover{border-color:#9b5cff;color:#fff;background:rgba(155,92,255,.22)}
-.mmx-idp__btn.is-active{border-color:#ff2a55;background:rgba(255,42,85,.24);color:#fff}
+  border:1px solid #3a2a33;background:#1b151d;color:#d6ccd3}
+.mmx-idp__btn:hover{border-color:#e11d48;color:#fff;background:rgba(225,29,72,.24)}
+.mmx-idp__btn.is-active{border-color:#ff2a4b;background:#e11d48;color:#fff}
 .mmx-idp__pic{display:flex;align-items:center;gap:4px;padding:3px 5px;border-radius:5px;
-  background:#07060d;border:1px solid #26203d;flex-wrap:wrap}
+  background:#0c090e;border:1px solid #2c222a;flex-wrap:wrap}
 .mmx-idp__dot{width:8px;height:8px;border-radius:50%;flex:none}
-.mmx-idp__pname{font:700 10px var(--cu-font-mono,monospace);color:#d8d1f5;min-width:44px}
-.mmx-idp__strip{width:100%;height:42px;display:block;border-radius:5px;background:#06050b;border:1px solid #251f3c}
-.mmx-idp__note{font:500 9.5px/1.25 var(--cu-font-mono,monospace);color:#9289b5}
+.mmx-idp__pname{font:700 10px var(--cu-font-mono,monospace);color:#f0e8ec;min-width:44px}
+.mmx-idp__strip{width:100%;height:42px;display:block;border-radius:5px;background:#09070b;border:1px solid #2b2129}
+.mmx-idp__note{font:500 9.5px/1.25 var(--cu-font-mono,monospace);color:#9f95a3}
 `;
   document.head.appendChild(s);
 }
