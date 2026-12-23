@@ -65,6 +65,8 @@ __all__ = [
     "soften_rows",
     "control_gate",
     "describe_gate",
+    "parse_lip_motion_curve",
+    "apply_lip_boost",
 ]
 
 
@@ -278,6 +280,86 @@ def apply_region(gate: torch.Tensor, img_update: torch.Tensor, region_rows: torc
             "generated rows - the region and the latent describe different videos.")
     out = gate.clone()
     out[update] = out[update] * region_rows.to(out.device, out.dtype).clamp(0.0, 1.0)
+    return out
+
+
+def parse_lip_motion_curve(lip_motion_json: str | None, latent_t: int) -> torch.Tensor | None:
+    """Parse video-only `lip_motion_json` -> [latent_t] per-latent-frame modulation in [0.65, 1.0].
+
+    Uses max-pooling over each latent token's pixel-frame span so rapid speech plosives and brief
+    lip openings stay at full strength instead of getting blurred out by H3's 3.4x temporal VAE.
+    Returns None when empty or unparseable (no-op).
+    """
+    if not lip_motion_json or not str(lip_motion_json).strip() or int(latent_t) <= 0:
+        return None
+    import json
+    try:
+        data = json.loads(str(lip_motion_json))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict):
+        return None
+    ap = data.get("aperture") or []
+    vel = data.get("velocity") or []
+    n = max(len(ap), len(vel))
+    if n <= 0:
+        return None
+    drive = []
+    for i in range(n):
+        a = float(ap[i]) if i < len(ap) else 0.0
+        v = float(vel[i]) if i < len(vel) else 0.0
+        # High whenever mouth is actively opening/closing OR open; floor 0.65 keeps closed-lip seal firm
+        drive.append(max(0.0, min(1.0, max(a, v))))
+    t_arr = torch.tensor(drive, dtype=torch.float32)
+    lt = int(latent_t)
+    if lt == 1:
+        pooled = t_arr.max().unsqueeze(0)
+    else:
+        pooled = torch.zeros(lt, dtype=torch.float32)
+        for k in range(lt):
+            i0 = int(round(k * n / lt))
+            i1 = max(i0 + 1, int(round((k + 1) * n / lt)))
+            pooled[k] = t_arr[min(i0, n - 1):min(i1, n)].max()
+    return 0.65 + 0.35 * pooled
+
+
+def apply_lip_boost(
+    gate: torch.Tensor,
+    img_update: torch.Tensor,
+    lip_rows: torch.Tensor | None,
+    *,
+    lip_boost_strength: float = 1.0,
+    frame_weights: torch.Tensor | None = None,
+    latent_t: int = 1,
+) -> torch.Tensor:
+    """Multiply ControlNet residual gate strictly inside `lip_rows` (multi-zone strength).
+
+    Example: base strength=0.35 on skull/cheeks + lip_boost_strength=3.0 -> 1.05 on lips, 0.35 elsewhere.
+    When lip_rows is None or lip_boost_strength == 1.0 (default), returns `gate` unchanged (byte-identical).
+    """
+    boost = float(lip_boost_strength)
+    if lip_rows is None or (abs(boost - 1.0) < 1e-6 and frame_weights is None):
+        return gate
+    update = img_update.to(torch.bool)
+    n_gen = int(update.sum())
+    if n_gen != int(lip_rows.shape[0]):
+        raise ValueError(
+            f"lip_boost_mask gave {lip_rows.shape[0]} latent rows but the layout has {n_gen} "
+            "generated rows - check that lip_boost_mask matches the target video length and canvas.")
+    lip = lip_rows.to(gate.device, gate.dtype).clamp(0.0, 1.0)
+    if frame_weights is not None and int(latent_t) > 0 and n_gen % int(latent_t) == 0:
+        ppf = n_gen // int(latent_t)
+        fw = frame_weights.to(gate.device, gate.dtype)
+        if fw.shape[0] != int(latent_t):
+            fw = torch.nn.functional.interpolate(
+                fw[None, None], size=int(latent_t), mode="linear", align_corners=False
+            )[0, 0]
+        eff_boost = (boost * fw).repeat_interleave(ppf)
+    else:
+        eff_boost = boost
+    mult = 1.0 + (eff_boost - 1.0) * lip
+    out = gate.clone()
+    out[update] = out[update] * mult
     return out
 
 

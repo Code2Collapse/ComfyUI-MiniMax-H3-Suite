@@ -147,20 +147,28 @@ function rebuild(st, node) {
   const preserved = read(node, "preserved_strength", 0);
   const softness = read(node, "boundary_softness", 1);
   const strength = read(node, "strength", 1);
+  const lipBoost = read(node, "lip_boost_strength", 1);
+  const hasLipMask = node.inputs?.some((i) => i.name === "lip_boost_mask" && i.link != null);
   const N = 64;
   const xs = [];
   const gate = [];
+  const lips = [];
   for (let i = 0; i < N; i++) {
     const m = i / (N - 1);
     xs.push(m);
-    gate.push(gateAt(m, preserved, softness) * Math.min(1, strength));
+    const baseVal = gateAt(m, preserved, softness) * strength;
+    gate.push(baseVal);
+    lips.push(baseVal * (hasLipMask ? lipBoost : 1));
   }
-  st.chart.setData(xs, { gate });
+  st.chart.setData(xs, hasLipMask && Math.abs(lipBoost - 1) > 0.001 ? { gate, lips } : { gate });
 
   const thresholds = [
-    { axis: "y", value: preserved, label: `preserved ${preserved.toFixed(2)}` },
-    { axis: "y", value: 1, label: "full control" },
+    { axis: "y", value: preserved * strength, label: `preserved ${(preserved * strength).toFixed(2)}` },
+    { axis: "y", value: strength, label: `base ${strength.toFixed(2)}` },
   ];
+  if (hasLipMask && Math.abs(lipBoost - 1) > 0.001) {
+    thresholds.push({ axis: "y", value: strength * lipBoost, label: `lips ${(strength * lipBoost).toFixed(2)}` });
+  }
   if (softness > 0) {
     const w = Math.min(0.9, softness / 8);
     thresholds.push(
@@ -176,10 +184,13 @@ function rebuild(st, node) {
 
   const ch = channels(node);
   updateChannelChips(st, ch);
-  const mode = ch.inpaint
+  let mode = ch.inpaint
     ? "inpaint — all 49 channels carry data"
     : "structural only — inpaint channels empty";
-  st.modeLine.setText(mode, "default");
+  if (hasLipMask && Math.abs(lipBoost - 1) > 0.001) {
+    mode += ` · lip boost ×${lipBoost.toFixed(2)} (${(strength * lipBoost).toFixed(2)} on mouth vs ${strength.toFixed(2)} base)`;
+  }
+  st.modeLine.setText(mode, hasLipMask && Math.abs(lipBoost - 1) > 0.001 ? "ok" : "default");
 
   st.chart.setState("ready");
 }
@@ -199,7 +210,8 @@ function build(node) {
     xFormat: (v) => v.toFixed(2),
     yFormat: (v) => v.toFixed(2),
     series: [
-      { id: "gate", label: "gate", color: "--cu-series-1", axis: "y" },
+      { id: "gate", label: "base gate", color: "--cu-series-1", axis: "y" },
+      { id: "lips", label: "lip boost", color: "--cu-series-6", axis: "y" },
     ],
   });
 

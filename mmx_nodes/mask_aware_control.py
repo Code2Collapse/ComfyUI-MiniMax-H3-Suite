@@ -44,11 +44,13 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.mask_aware_control import (  # noqa: E402
     SCHEDULES,
+    apply_lip_boost,
     apply_region,
     boxes_from_bboxes,
     control_gate,
     crop_by_boxes,
     describe_gate,
+    parse_lip_motion_curve,
     row_values_from_mask,
     schedule_scale,
 )
@@ -93,14 +95,21 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
     def __init__(self, *args, preserved_strength: float = 0.0,
                  boundary_softness: float = 0.0, affect_text_rows: bool = False,
                  inpaint: bool = False, control_region=None, schedule: str = "constant",
-                 crop_boxes=None, node_id: str = "", shift_video: float | None = None, **kwargs):
+                 crop_boxes=None, node_id: str = "", shift_video: float | None = None,
+                 lip_boost_mask=None, lip_boost_strength: float = 1.0,
+                 lip_motion_json: str = "", **kwargs):
         super().__init__(*args, **kwargs)
         self.node_id = str(node_id or "")
         self.control_region = control_region
+        self.lip_boost_mask = lip_boost_mask
+        self.lip_boost_strength = float(lip_boost_strength)
+        self.lip_motion_json = str(lip_motion_json or "")
         self.schedule = schedule
         self.crop_boxes = crop_boxes
         self.shift_video = shift_video
         self._region_rows = None
+        self._lip_rows = None
+        self._lip_frame_weights = None
         self._sched = 1.0
         self.inpaint = bool(inpaint)
         self.hint_report = "not built yet"
@@ -189,7 +198,11 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
                 latent_shape=target_shape, device=device, dtype=dtype)
             self.hint_report = describe_hint(
                 control_latent is not None, inpainting, frame_count, latent_frames)
-            self._region_rows = self._build_region_rows(frame_count, width, height, latent_frames, lat_h, lat_w)
+            self._region_rows = self._build_mask_rows(
+                self.control_region, frame_count, width, height, latent_frames, lat_h, lat_w, "control_region")
+            self._lip_rows = self._build_mask_rows(
+                self.lip_boost_mask, frame_count, width, height, latent_frames, lat_h, lat_w, "lip_boost_mask")
+            self._lip_frame_weights = parse_lip_motion_curve(self.lip_motion_json, int(latent_frames))
             logger.info("[MiniMaxSuite] %s", self.hint_report)
         finally:
             comfy.model_management.load_models_gpu(loaded)
@@ -197,13 +210,13 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
         self.control_latent = hint
         self.control_latent_shape = target_shape
 
-    def _build_region_rows(self, frame_count, width, height, latent_frames, lat_h, lat_w):
-        """control_region (pixel, 1 = this control may steer) -> one value per generated latent row, reduced on
-        H3's own frame grouping (H3 Mask To Latent Space) and pooled per 2x2 patch like the denoise mask."""
-        if self.control_region is None:
+    def _build_mask_rows(self, mask_tensor, frame_count, width, height, latent_frames, lat_h, lat_w, label="control_region"):
+        """pixel mask (1 = active) -> one value per generated latent row, reduced on H3's own frame grouping
+        (H3 Mask To Latent Space) and pooled per 2x2 patch like the denoise mask."""
+        if mask_tensor is None:
             return None
         from mmx_nodes.mask_to_latent import MiniMaxH3_MaskToLatentSpace
-        region = self.control_region.to(torch.float32)
+        region = mask_tensor.to(torch.float32)
         if region.ndim == 2:
             region = region[None]
         idx = torch.arange(frame_count, device=region.device).clamp(max=region.shape[0] - 1)
@@ -217,7 +230,7 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
                                                   grow_spatial=0, grow_temporal=0, vae=self.vae)
         lat = (out.args[0] if hasattr(out, "args") else out[0]).to(torch.float32)
         if tuple(lat.shape) != (int(latent_frames), int(lat_h), int(lat_w)):
-            raise ValueError(f"control_region reduced to {tuple(lat.shape)} but the latent is "
+            raise ValueError(f"{label} reduced to {tuple(lat.shape)} but the latent is "
                              f"{(int(latent_frames), int(lat_h), int(lat_w))}: give one region per frame of the "
                              "video being generated (or the plate with crop_bboxes).")
         return row_values_from_mask(lat, int(latent_frames), int(lat_h), int(lat_w))
@@ -259,9 +272,22 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
             boundary_softness=self.boundary_softness,
         )
         gate = apply_region(gate, layout.img_update, self._region_rows)
+        gate = apply_lip_boost(
+            gate, layout.img_update, self._lip_rows,
+            lip_boost_strength=self.lip_boost_strength,
+            frame_weights=self._lip_frame_weights,
+            latent_t=int(latent_t),
+        )
         self._gate = gate.to(device)
         self._gate_key = key
-        self.last_report = describe_gate(gate, layout.img_update)
+        rep = describe_gate(gate, layout.img_update)
+        if self._lip_rows is not None and abs(self.lip_boost_strength - 1.0) > 1e-6:
+            lip_n = int((self._lip_rows > 0.1).sum().item())
+            rep += f" Lip boost x{self.lip_boost_strength:.2f} active on {lip_n} mouth token(s)"
+            if self._lip_frame_weights is not None:
+                rep += " (video lip-velocity modulated)"
+            rep += "."
+        self.last_report = rep
         _send_gate_report(self.node_id, self.last_report, getattr(self, "hint_report", ""))
         return self._gate
 
@@ -406,6 +432,22 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
                             "region is cropped with the same boxes and stretched like the source, so it lands "
                             "exactly on the cropped target. Without them, ComfyUI's centre cover-crop is used - a "
                             "plate-sized control on a cropped target is then misaligned."),
+                io.Mask.Input(
+                    "lip_boost_mask", optional=True,
+                    tooltip="Optional pixel-space mouth mask (wire SwapControl's mouth_mask) for multi-zone ControlNet "
+                            "weighting: keeps skull/cheeks at low base strength while boosting structural lip/chin "
+                            "control strictly inside the mouth region."),
+                io.Float.Input(
+                    "lip_boost_strength", default=1.0, min=0.0, max=4.0, step=0.05, optional=True,
+                    extra_dict={"c2c_section": "Lip Boost"},
+                    tooltip="Multiplier on ControlNet residual strictly inside lip_boost_mask. Default 1.0 = off "
+                            "(byte-identical). Example: base strength 0.35 + lip_boost_strength 3.0 = 1.05 on lips, "
+                            "0.35 on cheeks/skull."),
+                io.String.Input(
+                    "lip_motion_json", default="", optional=True,
+                    extra_dict={"c2c_section": "Lip Boost"},
+                    tooltip="Optional video-only lip_motion_json from H3 Swap Control (audio-free). Dynamically scales "
+                            "lip_boost_strength per frame so speaking/moving lip frames get peak control."),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="A clone of the H3 model with the ControlNet patch registered; its "
@@ -424,7 +466,8 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
                 boundary_softness, affect_text_rows=False, inpaint=False,
                 control_video=None, mask=None, source_video=None,
                 sigma_start=1.0, sigma_end=0.0, control_region=None,
-                schedule="constant", crop_bboxes=None):
+                schedule="constant", crop_bboxes=None,
+                lip_boost_mask=None, lip_boost_strength=1.0, lip_motion_json=""):
         # Wiring first, environment second. A user who connected nothing gets
         # told that on any machine; the environment message is only useful to
         # someone whose wiring is already right.
@@ -480,6 +523,9 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
             crop_boxes=boxes_from_bboxes(crop_bboxes),
             node_id=str(getattr(cls.hidden, "unique_id", "") or ""),
             shift_video=shift_video,
+            lip_boost_mask=lip_boost_mask,
+            lip_boost_strength=lip_boost_strength,
+            lip_motion_json=lip_motion_json,
         )
         patch.register(patched)
 
@@ -521,6 +567,11 @@ class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
                      if crop_bboxes is not None else
                      "No crop_bboxes: a control video with another aspect than the target is centre cover-cropped "
                      "(ComfyUI's rule) - for a cropped target, wire Subject Crop's bboxes.")
+        if lip_boost_mask is not None and abs(float(lip_boost_strength) - 1.0) > 1e-6:
+            eff_lip = float(strength) * float(lip_boost_strength)
+            lines.append(
+                f"Multi-zone lip boost: base {strength:.2f} x {lip_boost_strength:.2f} = {eff_lip:.2f} strictly on "
+                "lip_boost_mask rows" + (" (modulated by video lip_motion_json)." if str(lip_motion_json or "").strip() else "."))
         lines.append(
             "Per-row detail is logged at sample time; the counts depend on the "
             "mask you actually sample with.")
