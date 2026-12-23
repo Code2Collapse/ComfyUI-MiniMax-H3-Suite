@@ -30,6 +30,8 @@ import {
   chainOnRemoved,
   disposeState,
   findNodeByExecId,
+  vueFitNodeHeight,
+  vueNodesActive,
   widgetByName,
 } from "./shared.js";
 import {
@@ -39,7 +41,6 @@ import {
   installZoomRepaint,
   measureRootContent,
 } from "./c2c_ui/index.js";
-import { vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
 
 const NODE_ID = "MiniMaxH3_MaskAwareControlNet";
 const STATE = "_mmxMaskGate";
