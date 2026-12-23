@@ -14,7 +14,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.differential_denoise import schedule_threshold, soft_step_mask
+from mmx_utils.differential_denoise import dual_clock_step_mask, schedule_threshold, soft_step_mask
 
 
 class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
@@ -30,9 +30,26 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
             default=1.0, min=0.0, max=1.0, step=0.01, optional=True,
             tooltip="Blend the scheduled mask back toward the raw one. 1 = full schedule, 0 = ignore the schedule entirely. Dial down when the schedule is fighting the composite.",
         )
+        motion_mask = io.Mask.Input(
+            "motion_lock_mask", optional=True,
+            extra_dict={"c2c_section": "Time-to-Move Dual-Clock"},
+            tooltip="Optional tight mouth/motion mask (pixel or latent space, e.g. SwapControl's mouth_mask). "
+                    "Runs a Time-to-Move (TTM) delayed denoise clock strictly inside this region so a driving "
+                    "plate or flow-warped proxy locks exact open/closed lip timing while the surrounding skin "
+                    "and prosthetic seam denoise freely.",
+        )
+        motion_bias = io.Float.Input(
+            "motion_lock_bias",
+            default=0.0, min=0.0, max=0.75, step=0.02, optional=True,
+            extra_dict={"c2c_section": "Time-to-Move Dual-Clock"},
+            tooltip="Fraction of early high-noise steps where motion_lock_mask stays anchored to the input/proxy "
+                    "latent before opening smoothly for relighting & texture synthesis. 0.0 = off (byte-identical). "
+                    "Useful range for pin-to-pin lipsync: 0.25 - 0.45.",
+        )
         return [io.Model.Input("model", tooltip="MODEL to patch. Cloned; its denoise-mask function is replaced so "
                                                 "every step thresholds the latent noise_mask with a soft ramp. Needs a "
-                                                "noise_mask on the latent to have any effect."), ramp, blend]
+                                                "noise_mask on the latent to have any effect."), ramp, blend,
+                motion_mask, motion_bias]
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -61,8 +78,9 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
 
 
     @classmethod
-    def execute(cls, model, softness, strength=1.0) -> io.NodeOutput:
+    def execute(cls, model, softness, strength=1.0, motion_lock_mask=None, motion_lock_bias=0.0) -> io.NodeOutput:
         patched = model.clone()
+        bias = float(motion_lock_bias or 0.0)
 
         def _denoise_mask(sigma, denoise_mask, extra_options):
             inner = extra_options["model"].inner_model
@@ -73,7 +91,13 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
                 sampling.timestep,
                 sigma_floor=getattr(sampling, "sigma_min", None),
             )
-            return soft_step_mask(denoise_mask, threshold, softness, strength)
+            if motion_lock_mask is None or bias <= 1e-6:
+                return soft_step_mask(denoise_mask, threshold, softness, strength)
+            return dual_clock_step_mask(
+                denoise_mask, threshold, softness, strength,
+                motion_lock_mask=motion_lock_mask,
+                motion_lock_bias=bias,
+            )
 
         patched.set_model_denoise_mask_function(_denoise_mask)
 
@@ -85,4 +109,9 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
             note = (f"softness={softness:g} - per-step edge spans "
                     f"{softness:g}/|mask gradient| pixels, so it follows your mask's feather.")
         report = f"Differential denoise installed. {note} strength={strength:g}."
+        if motion_lock_mask is not None and bias > 1e-6:
+            report += (
+                f" Time-to-Move Dual-Clock active: motion_lock_mask held through first "
+                f"{bias:.0%} of steps before opening smoothly for shading/relighting."
+            )
         return io.NodeOutput(patched, report)
