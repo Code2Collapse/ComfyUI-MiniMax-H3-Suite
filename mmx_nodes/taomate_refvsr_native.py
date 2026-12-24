@@ -138,13 +138,27 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
         else:
             out_dict["samples"] = up
 
-        # Resize noise_mask if present so masked workflows stay 1:1 aligned
-        if "noise_mask" in out_dict and isinstance(out_dict["noise_mask"], torch.Tensor):
-            nm = out_dict["noise_mask"].float()
-            if nm.ndim == 5 and tuple(nm.shape[-2:]) != (out_lh, out_lw):
-                out_dict["noise_mask"] = torch.nn.functional.interpolate(
-                    nm, size=(int(nm.shape[2]), out_lh, out_lw), mode="trilinear", align_corners=False
-                ).to(dtype=out_dict["noise_mask"].dtype)
+        # Resize noise_mask (both plain 5D Tensor and H3 joint-AV NestedTensor) so masked workflows stay 1:1 aligned
+        def _resize_v_mask(m_t: torch.Tensor) -> torch.Tensor:
+            if m_t.ndim == 5 and tuple(m_t.shape[-2:]) != (out_lh, out_lw):
+                mb, mc, mt, mh, mw = m_t.shape
+                resized = torch.nn.functional.interpolate(
+                    m_t.float().reshape(mb * mc * mt, 1, mh, mw),
+                    size=(out_lh, out_lw), mode="bilinear", align_corners=False,
+                ).reshape(mb, mc, mt, out_lh, out_lw)
+                return resized.to(dtype=m_t.dtype, device=m_t.device)
+            return m_t
+
+        if "noise_mask" in out_dict and out_dict["noise_mask"] is not None:
+            nm_obj = out_dict["noise_mask"]
+            if getattr(nm_obj, "is_nested", False) and hasattr(nm_obj, "unbind"):
+                from comfy.nested_tensor import NestedTensor
+                nm_parts = list(nm_obj.unbind())
+                if nm_parts:
+                    nm_parts[0] = _resize_v_mask(nm_parts[0])
+                out_dict["noise_mask"] = NestedTensor(tuple(nm_parts))
+            elif isinstance(nm_obj, torch.Tensor):
+                out_dict["noise_mask"] = _resize_v_mask(nm_obj)
 
         out_pw, out_ph = out_lw * 16, out_lh * 16
         report = (
