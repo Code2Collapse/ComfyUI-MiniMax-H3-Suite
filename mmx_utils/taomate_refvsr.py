@@ -19,16 +19,22 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-# MiniMax-H3 stock Video VAE latent statistics (24 channels, matching ComfyUI's MiniMaxH3VideoVAE).
+# Exact MiniMax-H3 Video VAE channel statistics (matching video_vae/config.json & TaoMate-RefVSR LatentUpscaler).
 H3_LATENTS_MEAN = (
-    -0.0686, 0.0082, 0.0011, -0.0258, -0.0114, -0.0209, 0.0241, 0.0079,
-    0.0052, -0.0113, -0.0111, 0.0100, -0.0013, 0.0067, -0.0229, -0.0249,
-    -0.0137, 0.0185, 0.0156, 0.0156, 0.0049, 0.0018, 0.0189, -0.0029,
+    0.858090341091156, -0.9606591463088989, 1.0661640167236328, -0.5090325474739075,
+    -0.2727581858634949, -1.3675414323806763, -0.2553254961967468, -0.26907554268836975,
+    -0.5376840829849243, -0.0464097298681736, 0.6657370328903198, 0.19690127670764923,
+    -0.5460608005523682, -0.4035342037677765, -0.23683024942874908, 0.25928452610969543,
+    -0.30133944749832153, 0.211341992020607, -1.1206848621368408, 0.3581933379173279,
+    -0.04225143790245056, 0.2604829967021942, 0.22864092886447906, 0.7056031823158264,
 )
 H3_LATENTS_STD = (
-    0.5831, 0.6596, 0.5944, 0.6258, 0.5625, 0.5877, 0.5819, 0.5600,
-    0.5626, 0.5844, 0.6147, 0.5818, 0.6164, 0.6223, 0.5761, 0.5906,
-    0.5754, 0.5978, 0.5535, 0.6260, 0.5681, 0.5919, 0.5956, 0.5699,
+    1.2223774194717407, 1.2767263650894165, 1.6831774711608886, 1.7549455165863037,
+    1.5636216402053833, 2.194143533706665, 0.9653137922286988, 1.0569885969161988,
+    0.841948926448822, 0.7729952931404114, 1.8955937623977661, 0.946841835975647,
+    0.7996809482574463, 0.44988900423049925, 0.7197399735450745, 0.6936293244361878,
+    2.961095094680786, 2.7694199085235595, 3.0496184825897215, 2.1088054180145265,
+    3.276226282119751, 3.1627357006073, 2.2816812992095948, 2.6127843856811525,
 )
 
 DEFAULT_REFVSR_DIRS = (
@@ -142,6 +148,11 @@ class TaoMateSpatialResizer(nn.Module):
     def forward(self, x: torch.Tensor, size: tuple[int, int, int]) -> torch.Tensor:
         if tuple(x.shape[2:]) == tuple(size):
             return x
+        # Exact TaoMate-RefVSR LatentUpscaler affine wrapper (h3vsr/upscaler.py):
+        # upsampler.safetensors was trained on (lr_native - latents_mean) / latents_std -> * latents_std + latents_mean.
+        mean = x.new_tensor(H3_LATENTS_MEAN, dtype=torch.float32).view(1, -1, 1, 1, 1)
+        std = x.new_tensor(H3_LATENTS_STD, dtype=torch.float32).view(1, -1, 1, 1, 1)
+        x = (x.float() - mean) / std
         scale = math.sqrt((size[-2] * size[-1]) / float(x.shape[-2] * x.shape[-1]))
         embedding = self.embed(x.new_tensor([[scale - 1.0]])).expand(x.shape[0], -1)
         x = self.conv_in(x)
@@ -150,7 +161,8 @@ class TaoMateSpatialResizer(nn.Module):
         x = self.spatial_residual(F.interpolate(x, size=size, mode="trilinear", align_corners=False))
         for block in self.out_blocks:
             x = block(x, embedding) if isinstance(block, _ResidualBlock) else block(x)
-        return self.conv_out(F.silu(self.norm_out(x)))
+        out = self.conv_out(F.silu(self.norm_out(x)))
+        return out.float() * std + mean
 
 
 def load_taomate_upscaler(path: str | Path, device: torch.device | str = "cpu") -> TaoMateSpatialResizer:
