@@ -1666,3 +1666,7 @@ Outputs are unchanged: measured bit-identical against the previous code.
 ## Fix 2026-12-24: four review fixes (L9.650)
 
 - Continuation join keeps SDR frames in 0..1 again; MaskAwareControlNet lip boost 1.0 is truly off; IdentityFusion lip steering resets its state each run; DifferentialDenoise dual clock accepts a 4-D mask with a different batch. Defaults unchanged.
+
+## Fix 2026-12-24: digit-named movies load as video (L9.651)
+
+- The shared video core now loads a movie whose name ends in digits (for example `SC_78_xxx_crp_3164.mov`) as a video instead of an image sequence that OpenImageIO cannot read. Image sequences still group. Defaults unchanged.
