@@ -163,23 +163,87 @@ def warp_face_float32(
     return out
 
 
+def _estimate_rigid_face_transform(src_pts68: np.ndarray, dst_pts68: np.ndarray) -> np.ndarray:
+    """2x3 similarity transform fitted on rigid upper-face anchors (nose bridge 27..35 + eyes 36..47)."""
+    rigid_idx = list(range(27, 48))
+    s = src_pts68[rigid_idx].astype(np.float32)
+    d = dst_pts68[rigid_idx].astype(np.float32)
+    mat, _ = cv2.estimateAffinePartial2D(s, d, method=cv2.LMEDS)
+    if mat is None or not np.isfinite(mat).all():
+        # Identity fallback with mean translation
+        t = (d - s).mean(axis=0)
+        mat = np.array([[1.0, 0.0, float(t[0])], [0.0, 1.0, float(t[1])]], dtype=np.float32)
+    return mat.astype(np.float32)
+
+
+def _apply_affine_pts(pts: np.ndarray, mat: np.ndarray) -> np.ndarray:
+    ones = np.ones((pts.shape[0], 1), dtype=np.float32)
+    return (np.hstack([pts.astype(np.float32), ones]) @ mat.T).astype(np.float32)
+
+
+def _anatomy_preserving_target_pts(
+    ref_pts68: np.ndarray,
+    plate_anchor_pts68: np.ndarray,
+    plate_t_pts68: np.ndarray,
+) -> np.ndarray:
+    """Transfer exact plate lip/jaw performance onto ref anatomy WITHOUT shrinking creature muzzle proportions.
+
+    1. Rigidly aligns ``ref_pts68`` to frame ``t`` using upper-face anchors (eyes + nose 27..47), preserving
+       100% of the sculpted reference muzzle width, philtrum height, and outer lip volume.
+    2. For the jaw & chin (0..16), transfers the plate's exact rigid-residual jaw drop / rotation delta.
+    3. For the inner lip contour (60..67), pins directly to ``plate_t_pts68[60..67]`` so the oral cavity,
+       O-shapes, teeth slits, and closed-lip seals match the driving plate with 0.0 px spatial offset!
+    4. For the outer lip contour (48..59), preserves the reference's sculpted lip thickness vector
+       (``ref_outer - ref_inner_anchor``) transported rigidly onto the driving plate's exact inner lip
+       positions — so thick creature lips follow every 1 px of lip opening, rounding, and closing without
+       squishing the sculpted muzzle down to human size.
+    """
+    m_head = _estimate_rigid_face_transform(plate_anchor_pts68, plate_t_pts68)
+    # Transform ref_pts68 rigidly from frame 0 -> frame t
+    ref_rigid_t = _apply_affine_pts(ref_pts68, m_head)
+    plate_rigid_t = _apply_affine_pts(plate_anchor_pts68, m_head)
+    # Non-rigid performance delta on the plate (jaw drop, cheek flex, brows)
+    plate_delta_t = plate_t_pts68 - plate_rigid_t
+
+    dst = ref_rigid_t.copy()
+    # Jaw, brows, cheeks follow exact non-rigid plate motion delta (preserving sculpted ref shape!)
+    dst[0:27] = ref_rigid_t[0:27] + plate_delta_t[0:27]
+
+    # Exact 1:1 pin on inner lip contour (60..67) -> 0-pixel offset for O-mouths, teeth slits, closed seals!
+    dst[60:68] = plate_t_pts68[60:68]
+
+    # Outer lips (48..59): preserve sculpted reference lip thickness offset relative to each paired inner-lip vertex!
+    # Pairing dlib outer 48..59 -> nearest inner 60..67:
+    # 48->60, 49->61, 50->61, 51->62, 52->63, 53->63, 54->64, 55->65, 56->65, 57->66, 58->67, 59->67
+    outer_to_inner = (60, 61, 61, 62, 63, 63, 64, 65, 65, 66, 67, 67)
+    for oi, ii in enumerate(outer_to_inner):
+        outer_idx = 48 + oi
+        # Reference lip thickness vector (already rotated/scaled to frame t via ref_rigid_t!)
+        ref_thick = ref_rigid_t[outer_idx] - ref_rigid_t[ii]
+        # Plate lip thickness delta (captures O-mouth pursing & horizontal stretch!)
+        plate_thick_ref = plate_rigid_t[outer_idx] - plate_rigid_t[ii]
+        plate_thick_t = plate_t_pts68[outer_idx] - plate_t_pts68[ii]
+        dst[outer_idx] = plate_t_pts68[ii] + ref_thick + 0.5 * (plate_thick_t - plate_thick_ref)
+
+    return dst
+
+
 def build_inner_mouth_mask(
     pts68: np.ndarray,
     w: int,
     h: int,
     *,
     expand_px: float = 2.0,
-    feather_px: float = 4.0,
-    min_open_px: float = 1.5,
+    feather_px: float = 2.0,
+    min_open_px: float = 0.6,
 ) -> tuple[np.ndarray, float]:
     """Return (float32 [H, W] inner-mouth cavity mask in [0, 1], vertical_opening_px).
 
     Returns all zeros when vertical inner-lip opening <= min_open_px (closed mouth) so closed
-    lips seal cleanly without leaking source lip pixels.
+    lips seal cleanly without leaking source lip pixels; preserves even subtle small O-mouth
+    openings cleanly with crisp 2 px float feathering.
     """
     inner = _clamp_pts(pts68[_INNER_LIP_IDX], w, h)
-    # Vertical opening across the 3 central inner-lip pairs: (61,67), (62,66), (63,65)
-    # In 0-indexed inner (0..7): (1,7), (2,6), (3,5)
     v_open = float(
         (
             np.linalg.norm(inner[1] - inner[7])
@@ -205,8 +269,8 @@ def build_inner_mouth_mask(
         sigma = max(0.3, fth * 0.5)
         mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=sigma, sigmaY=sigma)
 
-    # Smooth onset ramp between min_open_px and min_open_px + 3.0 px to prevent binary pop
-    onset = min(1.0, max(0.0, (v_open - float(min_open_px)) / 3.0))
+    # Crisp onset ramp (0.6 -> 2.1 px) so even small O-mouth cavities reach full alpha=1.0!
+    onset = min(1.0, max(0.0, (v_open - float(min_open_px)) / 1.5))
     return np.clip(mask * onset, 0.0, 1.0).astype(np.float32), v_open
 
 
@@ -228,48 +292,41 @@ def build_ref_motion_proxy(
     ref_frame_index: int = 0,
     confidence_gate: float = 0.05,
     keep_inner_mouth: bool = True,
-    inner_mouth_expand_px: float = 2.0,
-    inner_mouth_feather_px: float = 4.0,
+    inner_mouth_expand_px: float = 2.5,
+    inner_mouth_feather_px: float = 2.0,
     mask_feather_px: float = 8.0,
     match_plate_exposure: float = 0.35,
     interrupt_cb=None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Build 32-bit float landmark-warped reference motion proxy + inner-mouth cavity masks.
-
-    Args:
-        plate_video: float32 [T, H, W, 3]
-        ref_image: float32 [H, W, 3] (same H, W as plate_video)
-        masks: float32 [T, H, W] replacement mask (1 = replace with warped ref, 0 = keep plate)
-        plate_kps: float32 [T, 135, 3] pixel coordinates on (W, H)
-        ref_kps: optional float32 [135, 3] on (W, H); if None, uses plate_kps[ref_frame_index]
-    Returns:
-        (proxy_video [T, H, W, 3] float32, inner_mouth_masks [T, H, W] float32, stats dict)
-    """
+    """Build 32-bit float anatomy-preserving landmark-warped reference motion proxy + inner-mouth cavity masks."""
     t_len, h, w, c = plate_video.shape
     ref_f = ref_image.astype(np.float32, copy=False)
     if ref_f.shape[:2] != (h, w):
         ref_f = cv2.resize(ref_f, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
 
     ref_idx = max(0, min(t_len - 1, int(ref_frame_index)))
-    ref_k = plate_kps[ref_idx] if ref_kps is None else ref_kps
-    ref_pts68, ref_valid = _extract_face68(ref_k, gate=confidence_gate)
-    if int(ref_valid.sum()) < 34:
-        # Fallback: first valid frame in plate_kps
+    plate_anchor_pts68, anchor_valid = _extract_face68(plate_kps[ref_idx], gate=confidence_gate)
+    if int(anchor_valid.sum()) < 34:
         for ti in range(t_len):
             cand_pts, cand_v = _extract_face68(plate_kps[ti], gate=confidence_gate)
             if int(cand_v.sum()) >= 34:
-                ref_pts68, ref_valid = cand_pts, cand_v
+                plate_anchor_pts68, anchor_valid = cand_pts, cand_v
                 ref_idx = ti
                 break
-        if int(ref_valid.sum()) < 34:
+        if int(anchor_valid.sum()) < 34:
             raise ValueError(
-                "H3 Ref Motion Proxy: fewer than 34 valid facial landmarks found on the reference/plate frame. "
+                "H3 Ref Motion Proxy: fewer than 34 valid facial landmarks found on the plate frame. "
                 "Verify Face Landmarks detected the face cleanly."
             )
 
-    simplices = _build_triangulation(ref_pts68, w, h)
+    if ref_kps is not None:
+        ref_pts68, ref_valid = _extract_face68(ref_kps, gate=confidence_gate)
+        if int(ref_valid.sum()) < 34:
+            ref_pts68 = plate_anchor_pts68.copy()
+    else:
+        ref_pts68 = plate_anchor_pts68.copy()
 
-    # Anchor exposure reference on the ring around ref_idx mask (for smooth per-frame lighting tracking)
+    simplices = _build_triangulation(ref_pts68, w, h)
     ref_plate_luma = float(np.mean(plate_video[ref_idx])) + 1e-6
 
     proxy_out = np.empty_like(plate_video, dtype=np.float32)
@@ -277,14 +334,13 @@ def build_ref_motion_proxy(
     valid_frames = 0
     open_frames = 0
     openings: list[float] = []
-    last_pts68 = ref_pts68.copy()
+    last_pts68 = plate_anchor_pts68.copy()
 
     for t in range(t_len):
         if interrupt_cb is not None:
             interrupt_cb()
         pts_t, valid_t = _extract_face68(plate_kps[t], gate=confidence_gate)
         if int(valid_t.sum()) >= 34:
-            # Fill any single dropped point from last valid frame
             if not bool(valid_t.all()):
                 pts_t = np.where(valid_t[:, None], pts_t, last_pts68)
             last_pts68 = pts_t
@@ -292,9 +348,10 @@ def build_ref_motion_proxy(
         else:
             pts_t = last_pts68
 
-        warped = warp_face_float32(ref_f, ref_pts68, pts_t, simplices)
+        # Anatomy-preserving target points: full sculpted ref muzzle + exact 0-px plate inner lip contour!
+        dst_pts68 = _anatomy_preserving_target_pts(ref_pts68, plate_anchor_pts68, pts_t)
+        warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices)
 
-        # Gentle exposure tracking so proxy stays consistent with scene lighting shifts
         exp_amt = float(min(max(match_plate_exposure, 0.0), 1.0))
         if exp_amt > 1e-4:
             cur_luma = float(np.mean(plate_video[t])) + 1e-6
@@ -302,7 +359,7 @@ def build_ref_motion_proxy(
             gain = 1.0 + exp_amt * (gain - 1.0)
             warped = np.clip(warped * gain, 0.0, 1.0) if float(ref_f.max()) <= 1.05 else warped * gain
 
-        # Preserve real driving-plate inner oral cavity & teeth on open-mouth frames!
+        # Preserve real driving-plate inner oral cavity & teeth on ALL open frames (including small O-mouths!)
         in_m, v_open = build_inner_mouth_mask(
             pts_t, w, h,
             expand_px=inner_mouth_expand_px,
@@ -310,13 +367,12 @@ def build_ref_motion_proxy(
         )
         inner_masks[t] = in_m
         openings.append(v_open)
-        if v_open > 1.5:
+        if v_open > 0.6:
             open_frames += 1
 
         if keep_inner_mouth and float(in_m.max()) > 1e-4:
             warped = warped * (1.0 - in_m[..., None]) + plate_video[t] * in_m[..., None]
 
-        # Composite into plate_video inside soft replacement mask
         m_t = _soften_mask_float32(masks[t], mask_feather_px)
         proxy_out[t] = plate_video[t] * (1.0 - m_t[..., None]) + warped * m_t[..., None]
 

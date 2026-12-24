@@ -59,9 +59,9 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
                                  tooltip="Preserve the driving plate's real oral cavity & teeth strictly inside the "
                                          "inner-lip polygon (60..67) whenever the mouth opens, sealing shut cleanly "
                                          "when the mouth closes."),
-                io.Float.Input("inner_mouth_expand_px", default=2.0, min=-12.0, max=16.0, step=0.5, optional=True,
+                io.Float.Input("inner_mouth_expand_px", default=2.5, min=-12.0, max=16.0, step=0.5, optional=True,
                                tooltip="Expand (+) or shrink (-) the inner oral cavity cutout in pixels."),
-                io.Float.Input("inner_mouth_feather_px", default=4.0, min=0.0, max=24.0, step=0.5, optional=True,
+                io.Float.Input("inner_mouth_feather_px", default=2.0, min=0.0, max=24.0, step=0.5, optional=True,
                                tooltip="32-bit float feather between warped reference lips and inner oral cavity."),
                 io.Float.Input("mask_feather_px", default=8.0, min=0.0, max=64.0, step=1.0, optional=True,
                                tooltip="32-bit float outer seam feather blending the warped reference into the plate."),
@@ -89,8 +89,8 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
         ref_pose=None,
         ref_frame_index: int = 0,
         keep_inner_mouth: bool = True,
-        inner_mouth_expand_px: float = 2.0,
-        inner_mouth_feather_px: float = 4.0,
+        inner_mouth_expand_px: float = 2.5,
+        inner_mouth_feather_px: float = 2.0,
         mask_feather_px: float = 8.0,
         match_plate_exposure: float = 0.35,
         person_index: int = 0,
