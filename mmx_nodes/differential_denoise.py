@@ -104,11 +104,15 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
                 )
             else:
                 t_lin = threshold
+            latent_shapes = getattr(inner, "latent_shapes", None)
+            if latent_shapes is None:
+                latent_shapes = getattr(extra_options["model"], "latent_shapes", None)
             return dual_clock_step_mask(
                 denoise_mask, threshold, softness, strength,
                 motion_lock_mask=motion_lock_mask,
                 motion_lock_bias=bias,
                 t_linear=t_lin,
+                latent_shapes=latent_shapes,
             )
 
         patched.set_model_denoise_mask_function(_denoise_mask)

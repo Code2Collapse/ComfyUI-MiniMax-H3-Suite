@@ -171,29 +171,49 @@ def dual_clock_step_mask(
     motion_lock_mask: torch.Tensor | None = None,
     motion_lock_bias: float = 0.0,
     t_linear: float | None = None,
+    latent_shapes: list[torch.Size] | tuple[torch.Size, ...] | None = None,
 ) -> torch.Tensor:
     """Time-to-Move (TTM, arXiv 2025) Dual-Clock regional per-step denoise mask.
 
     When ``motion_lock_mask`` is None or ``motion_lock_bias <= 0``, returns
     ``soft_step_mask`` unchanged (byte-identical).
 
-    When active (``motion_lock_bias`` in (0, 0.85]):
-      - Pixels outside ``motion_lock_mask`` follow the standard clock ``threshold``.
-      - Pixels inside ``motion_lock_mask`` run on a **delayed TTM clock** evaluated in
-        true unshifted linear step progress ``t_linear`` (1.0 -> 0.0, inverting H3's
-        ``shift=12`` via ``sigma_to_t`` when provided; falls back to ``threshold``).
-        During the earliest ``motion_lock_bias`` fraction of denoising steps, their
-        effective denoise mask is held down so the driving/proxy latent pins exact
-        0-frame-offset lip opening & jaw drop; once ``t_linear`` crosses
-        ``1.0 - motion_lock_bias``, they ramp smoothly open so H3 freely synthesizes
-        creature/actor texture, teeth, subsurface scattering, and relighting over the
-        locked mouth geometry.
+    When ``mask`` is a packed joint AV tensor (e.g. MiniMax H3 ``[B, 1, N_video + N_audio]``
+    from ``comfy.utils.pack_latents``) and ``latent_shapes`` is provided, unpacks the
+    video and audio masks, applies the Dual-Clock TTM lock STRICTLY to the 5D video
+    mask (broadcast cleanly across all 24 VAE channels on exact H3 ``(1,4,4,4,4)``
+    temporal frame groups), applies standard ``soft_step_mask`` to the audio mask,
+    and repacks back to ``[B, 1, N_video + N_audio]``.
     """
-    base = soft_step_mask(mask, threshold, softness, strength)
     bias = float(min(max(motion_lock_bias, 0.0), 0.85))
     if motion_lock_mask is None or bias <= 1e-6:
-        return base
+        return soft_step_mask(mask, threshold, softness, strength)
 
+    # Packed multi-modal AV latent (ComfyUI pack_latents -> [B, 1, sum(numel)]):
+    # MUST unpack before spatial/temporal masking so VAE channels are never scrambled!
+    if latent_shapes is not None and len(latent_shapes) > 1 and mask.ndim == 3 and mask.shape[1] == 1:
+        total_expected = sum(int(torch.Size(s).numel()) // max(1, int(s[0])) for s in latent_shapes)
+        if int(mask.shape[2]) == total_expected:
+            import comfy.utils as _cu  # noqa: WPS433
+            parts = _cu.unpack_latents(mask, latent_shapes)
+            out_parts = []
+            for idx, part in enumerate(parts):
+                if idx == 0 and part.ndim == 5:
+                    out_parts.append(
+                        dual_clock_step_mask(
+                            part, threshold, softness, strength,
+                            motion_lock_mask=motion_lock_mask,
+                            motion_lock_bias=bias,
+                            t_linear=t_linear,
+                            latent_shapes=None,
+                        )
+                    )
+                else:
+                    out_parts.append(soft_step_mask(part, threshold, softness, strength))
+            repacked, _ = _cu.pack_latents(out_parts)
+            return repacked.to(dtype=mask.dtype, device=mask.device)
+
+    base = soft_step_mask(mask, threshold, softness, strength)
     ml = _align_motion_lock_mask(motion_lock_mask, base)
 
     # Smooth TTM gate over the early layout phase: 0 while t_now > (1 - bias), ramps to 1 as t_now falls
