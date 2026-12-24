@@ -41,6 +41,19 @@ def load_raft(size: RaftSize = "small", device: torch.device | str = "cpu") -> t
     return model
 
 
+def release_raft() -> int:
+    """L9.648: drop every RAFT copy that lives on an accelerator; CPU copies stay cached.
+
+    A cuda-keyed entry kept the weights plus the activations' allocator pool resident after DriftQC
+    finished (+1.4 GB measured by the Neon audit). Re-loading on the next run is cheap (RAFT-small is
+    ~1 M parameters, torchvision's own on-disk cache), and the same weights give the same flow.
+    Returns how many entries were dropped."""
+    gone = [k for k in _RAFT_CACHE if not k.endswith(":cpu")]
+    for k in gone:
+        _RAFT_CACHE.pop(k, None)
+    return len(gone)
+
+
 # torchvision's RAFT downsamples by 8 and its correlation pyramid needs feature maps of at
 # least 16x16, so ANY input below 128x128 dies inside the model with:
 #   ValueError: Feature maps are too small to be down-sampled by the correlation pyramid.

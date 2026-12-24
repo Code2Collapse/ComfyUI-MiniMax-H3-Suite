@@ -27,6 +27,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.device import run_with_cpu_fallback
+from mmx_utils.optical_flow import release_raft
 from mmx_utils.drift_qc import (
     drift_per_frame_json,
     measure_exterior_drift,
@@ -131,7 +132,15 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
             )
             return result
 
-        result = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_DriftQC")
+        try:
+            result = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_DriftQC")
+        finally:
+            # L9.648: do not keep RAFT (and its allocator pool) resident on the GPU after the node ends.
+            if release_raft() and mm is not None:
+                try:
+                    mm.soft_empty_cache()
+                except Exception:
+                    pass
         report = result.report
         if not result.passed:
             report = "FAILED — " + report
