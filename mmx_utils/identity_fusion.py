@@ -135,8 +135,10 @@ def row_logweights(seq_len: int, target: tuple[int, int], region: torch.Tensor |
             frame_idx = (torch.arange(n) // tpf).clamp_max(max(0, lt - 1))
             cl_row = cf[frame_idx] & inside_e
             if bool(cl_row.any().item()):
-                w_cl = _log(max(0.05, float(w_expression) * 0.40))
-                p_cl = _log(min(MAX_WEIGHT, max(float(p_expression) * 1.35, 1.5)))
+                # Gently ease identity on sealed closed-lip frames (x0.75, keeping simian/prosthetic muzzle intact!)
+                # while boosting driving plate slightly (x1.20) so closed lips stay firmly sealed without reverting to human.
+                w_cl = _log(max(0.25, float(w_expression) * 0.75))
+                p_cl = _log(min(MAX_WEIGHT, max(float(p_expression) * 1.20, 1.35)))
                 w = torch.where(cl_row, torch.tensor(w_cl), w)
                 lp[a:b] = torch.where(cl_row, torch.tensor(p_cl), lp[a:b])
     if O is not None:

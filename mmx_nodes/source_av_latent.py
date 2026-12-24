@@ -89,7 +89,7 @@ def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
     # still trigger soft-edge gradient pooling instead of falling below a whole-frame threshold!
     if active_px > 0.0 and (soft_px / active_px) > 0.05:
         out_cov = MiniMaxH3_MaskToLatentSpace.execute(masks=m, compression={"compression": "auto"},
-                                                      spatial_method="coverage", temporal_method="max",
+                                                      spatial_method="mean", temporal_method="max",
                                                       grow_spatial=0, grow_temporal=0, vae=video_vae)
         cov = (out_cov.args[0] if hasattr(out_cov, "args") else out_cov[0]).float()
         core = (m >= 0.95).float()

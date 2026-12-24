@@ -203,7 +203,7 @@ def apply_flow_delta_steering(
     scale = (gen_rms / drv_rms).clamp(0.35, 1.8)
     target_dyn = drv_dyn * scale
 
-    alpha = min(0.55, max(0.0, steer * 0.40))
+    alpha = min(0.18, max(0.0, steer * 0.15))
     corrected = gen + alpha * m * (target_dyn - gen_dyn)
     return corrected.to(dtype=video_den.dtype)
 
@@ -383,10 +383,11 @@ def make_lip_steering_hook(
                 state["last_r"] = r_val
                 boosted = False
                 if r_val is not None and r_val < 0.70:
-                    state["auto_boost"] = min(1.5, state["auto_boost"] + 0.45)
-                    if driving_samples is not None:
-                        state["auto_steer"] = min(0.8, state["auto_steer"] + 0.25)
-                    boosted = True
+                    # Only auto-boost CFG delta when CFG > 1 (uncond_denoised available); never silently jack up
+                    # lip_flow_steer with human driving latents, which erases creature/prosthetic anatomy past f22!
+                    if args.get("uncond_denoised") is not None:
+                        state["auto_boost"] = min(1.5, state["auto_boost"] + 0.45)
+                        boosted = True
                 log.info(
                     "[MiniMaxSuite] Live Lip QC @ %d%%: corr_r=%s, auto_boost=%s",
                     int(round(progress * 100)),
