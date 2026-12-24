@@ -156,13 +156,6 @@ _NODE_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.multishot", "MiniMaxH3_ScriptSplit"),
     (".mmx_nodes.multishot", "MiniMaxH3_MultishotSampler"),
     (".mmx_nodes.multishot", "MiniMaxH3_MultishotMemorySampler"),
-    # Micro-Detail, Frequency-Decoupled Guidance, Shift-Aware DetailDaemon, Native TaoMate-RefVSR & CrispVAE
-    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_FDG"),
-    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_DetailDaemon"),
-    (".mmx_nodes.micro_detail_lock", "MiniMaxH3_MicroDetailLock"),
-    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateLatentUpscaler"),
-    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateAdapter"),
-    (".mmx_nodes.crisp_vae", "MiniMaxH3_LoadCrispVAE"),
 )
 
 # Ports added from 2026-10-22 on (owner: port every relevant H3 node, docs/research/minimax_port_plan.md in the work
@@ -225,6 +218,13 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.subject_track", "MiniMaxH3_TemporalSubjectTracker"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_AnchorStudio"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_AnchorApproval"),
+    # Micro-Detail, Frequency-Decoupled Guidance, Shift-Aware DetailDaemon, Native TaoMate-RefVSR & CrispVAE
+    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_FDG"),
+    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_DetailDaemon"),
+    (".mmx_nodes.micro_detail_lock", "MiniMaxH3_MicroDetailLock"),
+    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateLatentUpscaler"),
+    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateAdapter"),
+    (".mmx_nodes.crisp_vae", "MiniMaxH3_LoadCrispVAE"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_PropConsistencyChecker"),
     # H3-REGEN-STD-001 (spec docs/research/H3_REGEN_STD_spec.md): Open-H3 Regenerate, standard pipeline
     # (ported from rdh9616/ComfyUI-Open-H3-Regenerate, Apache-2.0)
