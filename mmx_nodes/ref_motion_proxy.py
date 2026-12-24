@@ -69,6 +69,14 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
                                tooltip="Gentle per-frame luminance tracking from the driving plate."),
                 io.Int.Input("person_index", default=0, min=0, max=16, step=1, optional=True,
                              tooltip="Face/person index inside POSE_KEYPOINT."),
+                io.Float.Input("flow_refine_strength", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Dense drift-free DIS optical-flow residual refinement (0.0 = landmarks only; "
+                                       "0.75-0.95 transfers subtle O-mouth pursing, asymmetric snarls, and cheek folds "
+                                       "missed by 68 coarse landmarks)."),
+                io.Boolean.Input("photometric_cavity_lock", default=False, optional=True,
+                                 tooltip="Combine inner-lip landmarks (60..67) with photometric teeth & dark oral-cavity "
+                                         "detection strictly inside the outer lip boundary (48..59). Fixes bearded actors "
+                                         "where landmark trackers collapse subtle open-mouth slits."),
             ],
             outputs=[
                 io.Image.Output(display_name="proxy_video",
@@ -94,6 +102,8 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
         mask_feather_px: float = 8.0,
         match_plate_exposure: float = 0.35,
         person_index: int = 0,
+        flow_refine_strength: float = 0.0,
+        photometric_cavity_lock: bool = False,
     ) -> io.NodeOutput:
         plate_np = plate_video[..., :3].detach().float().cpu().numpy()
         t_len, h, w = int(plate_np.shape[0]), int(plate_np.shape[1]), int(plate_np.shape[2])
@@ -146,6 +156,8 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
             inner_mouth_feather_px=float(inner_mouth_feather_px),
             mask_feather_px=float(mask_feather_px),
             match_plate_exposure=float(match_plate_exposure),
+            flow_refine_strength=float(flow_refine_strength),
+            photometric_cavity_lock=bool(photometric_cavity_lock),
             interrupt_cb=interrupt_cb,
         )
 

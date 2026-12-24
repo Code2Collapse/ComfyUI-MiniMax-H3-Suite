@@ -52,8 +52,12 @@ LOG = logging.getLogger("MiniMaxSuite.hdr_a29")
 CATEGORY = "MiniMax H3/HDR"
 GAMUT_NAMES = list(HM.GAMUTS)
 NO_ENCODE = "none (already log)"
-DEFAULT_TEMPLATE = ("{scene}. Lighting: {lighting}. Camera: {camera}. High dynamic range footage, scene-linear light, "
-                    "detail kept in bright highlights and deep shadows.")
+DEFAULT_TEMPLATE = (
+    "Convert <Video 1> into a log-encoded HDR version of the same video. Keep well-exposed areas exactly as they are "
+    "and rebuild blown highlights and crushed shadows with true scene radiance, natural saturated colors and soft "
+    "highlight roll-off.\n\n"
+    "Scene description: {scene}. Brightest sources: {lighting}. Darkest areas: {camera}."
+)
 PREVIEW_MAX_FRAMES = 16
 
 
@@ -493,10 +497,18 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
 
 # ------------------------------------------------------------------------------------------------------- 6 prompt
 def build_prompt(scene: str, lighting: str, camera: str, template: str = DEFAULT_TEMPLATE) -> str:
-    fields = {"scene": str(scene or "").strip(), "lighting": str(lighting or "").strip(),
-              "camera": str(camera or "").strip()}
+    s_val = str(scene or "").strip()
+    l_val = str(lighting or "").strip()
+    c_val = str(camera or "").strip()
+    fields = {
+        "scene": s_val,
+        "lighting": l_val,
+        "brightest": l_val,
+        "camera": c_val,
+        "darkest": c_val,
+    }
     text = str(template or DEFAULT_TEMPLATE)
-    # a sentence whose only content is an empty field ("Lighting: {lighting}.") is dropped
+    # a sentence whose only content is an empty field ("Brightest sources: {lighting}.") is dropped
     for k, v in fields.items():
         if not v:
             text = re.sub(r"[^.\n{}]*\{" + k + r"\}[ \t]*[.;,]?", "", text)

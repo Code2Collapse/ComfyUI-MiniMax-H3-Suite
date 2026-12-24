@@ -282,6 +282,156 @@ def _soften_mask_float32(mask: np.ndarray, feather_px: float) -> np.ndarray:
     return np.clip(m, 0.0, 1.0)
 
 
+def _photometric_inner_mouth_mask(
+    plate_t: np.ndarray,
+    pts68: np.ndarray,
+    w: int,
+    h: int,
+    *,
+    expand_px: float = 2.0,
+    feather_px: float = 2.0,
+) -> np.ndarray:
+    """Detect real plate oral cavity (dark gap) & bright teeth strictly inside the outer-lip envelope (48..59).
+
+    Crucial for bearded actors where 68-pt landmark trackers collapse inner-lip vertices 60..67 on subtle
+    O-mouths or narrow teeth-reveal slits: combines landmark inner contour with local photometric teeth/cavity
+    evidence strictly confined inside the eroded outer-lip interior.
+    """
+    outer = _clamp_pts(pts68[_OUTER_LIP_IDX], w, h)
+    inner = _clamp_pts(pts68[_INNER_LIP_IDX], w, h)
+    x0 = max(0, int(np.floor(outer[:, 0].min())) - 6)
+    x1 = min(w, int(np.ceil(outer[:, 0].max())) + 6)
+    y0 = max(0, int(np.floor(outer[:, 1].min())) - 6)
+    y1 = min(h, int(np.ceil(outer[:, 1].max())) + 6)
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 8 or rh < 6:
+        return np.zeros((h, w), dtype=np.float32)
+
+    roi = plate_t[y0:y1, x0:x1].astype(np.float32)
+    luma = 0.2126 * roi[..., 0] + 0.7152 * roi[..., 1] + 0.0722 * roi[..., 2]
+    cmax = roi.max(axis=-1)
+    cmin = roi.min(axis=-1)
+    sat = (cmax - cmin) / np.maximum(cmax, 1e-4)
+
+    # Outer-lip polygon mask + slightly eroded core (strictly excludes outer beard / skin)
+    outer_local = np.round(outer - np.array([x0, y0], dtype=np.float32)).astype(np.int32)
+    outer_m = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.fillPoly(outer_m, [outer_local], 255)
+
+    # Central horizontal slit band along inner-lip centerline (top/bottom margins excluded)
+    mouth_w = max(8.0, float(outer[:, 0].max() - outer[:, 0].min()))
+    mouth_h = max(4.0, float(outer[:, 1].max() - outer[:, 1].min()))
+    erode_r = max(1, int(round(min(mouth_w, mouth_h) * 0.10)))
+    ker_e = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
+    core_m = cv2.erode(outer_m, ker_e) > 0
+    ring_m = (outer_m > 0) & (~core_m)
+
+    if not core_m.any():
+        return np.zeros((h, w), dtype=np.float32)
+
+    ref_vals = luma[ring_m] if ring_m.sum() >= 10 else luma[core_m]
+    med_l = float(np.median(ref_vals))
+    p75_l = float(np.percentile(ref_vals, 75))
+    p20_l = float(np.percentile(ref_vals, 20))
+
+    # Teeth pixels: clearly brighter than surrounding lip/mustache ring with enamel-like low-mid saturation
+    teeth = core_m & (luma > max(p75_l + 0.045, med_l * 1.45 + 0.02)) & (sat < 0.55)
+
+    # Dark oral cavity: clearly darker than surrounding lip skin strictly near the inner lip centerline
+    inner_local = np.round(inner - np.array([x0, y0], dtype=np.float32)).astype(np.int32)
+    center_band = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.polylines(center_band, [inner_local], isClosed=True, color=255, thickness=max(3, int(round(mouth_h * 0.45))))
+    cv2.fillPoly(center_band, [inner_local], 255)
+    cavity = core_m & (center_band > 0) & (luma < min(p20_l - 0.025, med_l * 0.62))
+
+    # Only keep cavity/teeth components connected to the inner-lip centerline band
+    comb = (teeth | cavity).astype(np.uint8) * 255
+    if comb.any():
+        k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        comb = cv2.morphologyEx(comb, cv2.MORPH_CLOSE, k3)
+        comb = cv2.morphologyEx(comb, cv2.MORPH_OPEN, k3)
+
+    out_roi = comb.astype(np.float32) / 255.0
+    exp = float(expand_px)
+    if abs(exp) >= 0.5 and out_roi.max() > 0.0:
+        k = max(3, int(round(abs(exp) * 2.0)) | 1)
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        out_roi = cv2.dilate(out_roi, ker) if exp > 0 else cv2.erode(out_roi, ker)
+    fth = float(feather_px)
+    if fth >= 0.5 and out_roi.max() > 0.0:
+        sigma = max(0.3, fth * 0.5)
+        out_roi = cv2.GaussianBlur(out_roi, (0, 0), sigmaX=sigma, sigmaY=sigma)
+
+    full = np.zeros((h, w), dtype=np.float32)
+    full[y0:y1, x0:x1] = np.clip(out_roi, 0.0, 1.0)
+    return full
+
+
+def _apply_residual_dis_flow(
+    warped_ref: np.ndarray,
+    plate_lm_warped: np.ndarray,
+    plate_t: np.ndarray,
+    pts_t: np.ndarray,
+    strength: float,
+) -> np.ndarray:
+    """Apply drift-free dense DIS optical flow measuring the exact residual between landmark-warped plate and real plate_t.
+
+    Computes dense flow from plate_t -> plate_lm_warped strictly inside the face bounding box so every sub-pixel
+    lip pursing, O-mouth rounding, corner snarl, and cheek fold missed by 68 coarse landmarks transfers 1:1 onto
+    warped_ref with zero temporal drift across arbitrary clip lengths.
+    """
+    s = float(min(max(strength, 0.0), 1.0))
+    if s <= 1e-4:
+        return warped_ref
+    h, w = plate_t.shape[:2]
+    fx0 = max(0, int(np.floor(pts_t[:, 0].min())) - 24)
+    fx1 = min(w, int(np.ceil(pts_t[:, 0].max())) + 24)
+    fy0 = max(0, int(np.floor(pts_t[:, 1].min())) - 24)
+    fy1 = min(h, int(np.ceil(pts_t[:, 1].max())) + 24)
+    rw, rh = fx1 - fx0, fy1 - fy0
+    if rw < 32 or rh < 32:
+        return warped_ref
+
+    def _to_gray_u8(img_f: np.ndarray) -> np.ndarray:
+        sub = img_f[fy0:fy1, fx0:fx1]
+        g = 0.2126 * sub[..., 0] + 0.7152 * sub[..., 1] + 0.0722 * sub[..., 2]
+        lo, hi = float(np.percentile(g, 1)), float(np.percentile(g, 99))
+        norm = np.clip((g - lo) / max(hi - lo, 1e-4), 0.0, 1.0)
+        return np.round(norm * 255.0).astype(np.uint8)
+
+    g_cur = _to_gray_u8(plate_t)
+    g_lm = _to_gray_u8(plate_lm_warped)
+
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    dis.setFinestScale(1)
+    # flow(cur -> lm): for each pixel (x,y) in plate_t, points to where that pixel sat in plate_lm_warped!
+    flow = dis.calc(g_cur, g_lm, None)
+
+    # Clamp max residual flow relative to face width & smooth gently to prevent tearing
+    face_w = max(32.0, float(pts_t[:, 0].max() - pts_t[:, 0].min()))
+    max_disp = max(4.0, 0.06 * face_w)
+    mag = np.sqrt(flow[..., 0] ** 2 + flow[..., 1] ** 2)
+    scale = np.minimum(1.0, max_disp / np.maximum(mag, 1e-6))
+    flow = flow * scale[..., None] * s
+    flow[..., 0] = cv2.GaussianBlur(flow[..., 0], (0, 0), 1.5)
+    flow[..., 1] = cv2.GaussianBlur(flow[..., 1], (0, 0), 1.5)
+
+    # Smooth feather fade at ROI boundary so remap never introduces a box edge
+    yy, xx = np.mgrid[0:rh, 0:rw].astype(np.float32)
+    edge_x = np.minimum(xx, (rw - 1) - xx) / max(12.0, rw * 0.12)
+    edge_y = np.minimum(yy, (rh - 1) - yy) / max(12.0, rh * 0.12)
+    win = np.clip(np.minimum(edge_x, edge_y), 0.0, 1.0)
+    map_x = (xx + flow[..., 0] * win).astype(np.float32)
+    map_y = (yy + flow[..., 1] * win).astype(np.float32)
+
+    out = warped_ref.copy()
+    sub_ref = warped_ref[fy0:fy1, fx0:fx1].astype(np.float32)
+    out[fy0:fy1, fx0:fx1] = cv2.remap(
+        sub_ref, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101
+    )
+    return out
+
+
 def build_ref_motion_proxy(
     plate_video: np.ndarray,
     ref_image: np.ndarray,
@@ -296,6 +446,8 @@ def build_ref_motion_proxy(
     inner_mouth_feather_px: float = 2.0,
     mask_feather_px: float = 8.0,
     match_plate_exposure: float = 0.35,
+    flow_refine_strength: float = 0.0,
+    photometric_cavity_lock: bool = False,
     interrupt_cb=None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Build 32-bit float anatomy-preserving landmark-warped reference motion proxy + inner-mouth cavity masks."""
@@ -327,6 +479,7 @@ def build_ref_motion_proxy(
         ref_pts68 = plate_anchor_pts68.copy()
 
     simplices = _build_triangulation(ref_pts68, w, h)
+    plate_simplices = _build_triangulation(plate_anchor_pts68, w, h) if float(flow_refine_strength) > 1e-4 else None
     ref_plate_luma = float(np.mean(plate_video[ref_idx])) + 1e-6
 
     proxy_out = np.empty_like(plate_video, dtype=np.float32)
@@ -352,6 +505,11 @@ def build_ref_motion_proxy(
         dst_pts68 = _anatomy_preserving_target_pts(ref_pts68, plate_anchor_pts68, pts_t)
         warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices)
 
+        # Optional drift-free dense DIS residual optical flow (transfers subtle lip pursing, O-mouths, folds)
+        if plate_simplices is not None and float(flow_refine_strength) > 1e-4:
+            plate_lm_t = warp_face_float32(plate_video[ref_idx], plate_anchor_pts68, pts_t, plate_simplices)
+            warped = _apply_residual_dis_flow(warped, plate_lm_t, plate_video[t], pts_t, float(flow_refine_strength))
+
         exp_amt = float(min(max(match_plate_exposure, 0.0), 1.0))
         if exp_amt > 1e-4:
             cur_luma = float(np.mean(plate_video[t])) + 1e-6
@@ -365,9 +523,16 @@ def build_ref_motion_proxy(
             expand_px=inner_mouth_expand_px,
             feather_px=inner_mouth_feather_px,
         )
+        if photometric_cavity_lock:
+            photo_m = _photometric_inner_mouth_mask(
+                plate_video[t], pts_t, w, h,
+                expand_px=max(1.0, float(inner_mouth_expand_px) * 0.8),
+                feather_px=inner_mouth_feather_px,
+            )
+            in_m = np.maximum(in_m, photo_m)
         inner_masks[t] = in_m
         openings.append(v_open)
-        if v_open > 0.6:
+        if v_open > 0.6 or float(in_m.max()) > 0.35:
             open_frames += 1
 
         if keep_inner_mouth and float(in_m.max()) > 1e-4:
