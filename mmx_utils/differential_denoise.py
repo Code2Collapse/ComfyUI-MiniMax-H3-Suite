@@ -100,48 +100,44 @@ def soft_step_mask(
     return (strength * scheduled + (1.0 - strength) * mask).to(mask.dtype)
 
 
-def dual_clock_step_mask(
-    mask: torch.Tensor,
-    threshold: float,
-    softness: float,
-    strength: float = 1.0,
-    *,
-    motion_lock_mask: torch.Tensor | None = None,
-    motion_lock_bias: float = 0.0,
-) -> torch.Tensor:
-    """Time-to-Move (TTM, arXiv 2025) Dual-Clock regional per-step denoise mask.
+def _align_motion_lock_mask(ml: torch.Tensor, base: torch.Tensor) -> torch.Tensor:
+    """Align a pixel-space or latent-space motion_lock_mask to `base` with exact H3 (1,4,4,4,4) temporal grouping.
 
-    When ``motion_lock_mask`` is None or ``motion_lock_bias <= 0``, returns
-    ``soft_step_mask`` unchanged (byte-identical).
-
-    When active (``motion_lock_bias`` in (0, 0.75]):
-      - Pixels outside ``motion_lock_mask`` follow the standard clock ``threshold``.
-      - Pixels inside ``motion_lock_mask`` run on a **delayed TTM clock**: during the
-        earliest ``motion_lock_bias`` fraction of denoising (high noise, where coarse
-        open/closed mouth structure is decided), their effective denoise mask is held
-        down so the driving/proxy latent locks exact lip timing & jaw drop; once
-        ``threshold`` crosses ``1.0 - motion_lock_bias``, they ramp smoothly open so H3
-        freely synthesizes creature/actor texture, teeth, subsurface scattering, and
-        relighting over the locked mouth geometry.
+    Avoids trilinear temporal blur/shift when reducing pixel-frame masks (e.g. 56 -> 16 or 158 -> 46 latent tokens):
+    each H3 latent token gets the exact max over its own pixel-frame span [a:b) from `h3_pixel_frame_groups`,
+    followed by 2D spatial bilinear resize to (lh, lw).
     """
-    base = soft_step_mask(mask, threshold, softness, strength)
-    bias = float(min(max(motion_lock_bias, 0.0), 0.75))
-    if motion_lock_mask is None or bias <= 1e-6:
-        return base
-
-    ml = motion_lock_mask.detach().to(device=base.device, dtype=torch.float32)
-    # Match spatial/temporal shape to base (e.g. [B, C, T, H, W] or [B, 1, T, H, W] or [T, H, W])
+    ml = ml.detach().to(device=base.device, dtype=torch.float32)
     if base.ndim == 5:
+        _, _, t_dst, h_dst, w_dst = base.shape
         if ml.ndim == 2:
             ml = ml[None, None, None]
         elif ml.ndim == 3:
             ml = ml[None, None]
         elif ml.ndim == 4:
-            ml = ml[:, :1].unsqueeze(1) if ml.shape[1] != base.shape[2] else ml.unsqueeze(1)
+            ml = ml[:, :1].unsqueeze(1) if ml.shape[1] != t_dst else ml.unsqueeze(1)
         elif ml.ndim == 5:
             ml = ml[:1, :1]
-        if tuple(ml.shape[2:]) != tuple(base.shape[2:]):
-            ml = torch.nn.functional.interpolate(ml, size=tuple(base.shape[2:]), mode="trilinear", align_corners=False)
+        t_src = int(ml.shape[2])
+        if t_src != t_dst:
+            if t_src == 1:
+                ml = ml.expand(-1, -1, t_dst, -1, -1)
+            else:
+                from .h3_grid import h3_pixel_frame_groups
+                groups = h3_pixel_frame_groups(t_src)
+                if len(groups) == t_dst:
+                    ml = torch.stack([ml[:, :, a:b].amax(dim=2) for a, b in groups], dim=2)
+                else:
+                    ml = torch.nn.functional.interpolate(
+                        ml, size=(t_dst, int(ml.shape[3]), int(ml.shape[4])),
+                        mode="trilinear", align_corners=False,
+                    )
+        if int(ml.shape[3]) != h_dst or int(ml.shape[4]) != w_dst:
+            b0, c0, t0, hs, ws = ml.shape
+            ml = torch.nn.functional.interpolate(
+                ml.reshape(b0 * c0 * t0, 1, hs, ws),
+                size=(h_dst, w_dst), mode="bilinear", align_corners=False,
+            ).reshape(b0, c0, t0, h_dst, w_dst)
     elif base.ndim == 4:
         if ml.ndim == 2:
             ml = ml[None, None]
@@ -153,15 +149,57 @@ def dual_clock_step_mask(
         if ml.ndim == 2:
             ml = ml[None]
         if tuple(ml.shape) != tuple(base.shape):
-            ml = torch.nn.functional.interpolate(
-                ml[None, None], size=tuple(base.shape), mode="trilinear", align_corners=False
-            )[0, 0]
-    ml = ml.clamp(0.0, 1.0)
+            t_src, t_dst = int(ml.shape[0]), int(base.shape[0])
+            if t_src != t_dst:
+                from .h3_grid import h3_pixel_frame_groups
+                groups = h3_pixel_frame_groups(t_src)
+                if len(groups) == t_dst:
+                    ml = torch.stack([ml[a:b].amax(dim=0) for a, b in groups], dim=0)
+            if tuple(ml.shape) != tuple(base.shape):
+                ml = torch.nn.functional.interpolate(
+                    ml[None, None], size=tuple(base.shape), mode="trilinear", align_corners=False
+                )[0, 0]
+    return ml.clamp(0.0, 1.0)
 
-    # Smooth TTM gate over the early layout phase: 0 while threshold > (1 - bias), ramps to 1 as threshold falls
+
+def dual_clock_step_mask(
+    mask: torch.Tensor,
+    threshold: float,
+    softness: float,
+    strength: float = 1.0,
+    *,
+    motion_lock_mask: torch.Tensor | None = None,
+    motion_lock_bias: float = 0.0,
+    t_linear: float | None = None,
+) -> torch.Tensor:
+    """Time-to-Move (TTM, arXiv 2025) Dual-Clock regional per-step denoise mask.
+
+    When ``motion_lock_mask`` is None or ``motion_lock_bias <= 0``, returns
+    ``soft_step_mask`` unchanged (byte-identical).
+
+    When active (``motion_lock_bias`` in (0, 0.85]):
+      - Pixels outside ``motion_lock_mask`` follow the standard clock ``threshold``.
+      - Pixels inside ``motion_lock_mask`` run on a **delayed TTM clock** evaluated in
+        true unshifted linear step progress ``t_linear`` (1.0 -> 0.0, inverting H3's
+        ``shift=12`` via ``sigma_to_t`` when provided; falls back to ``threshold``).
+        During the earliest ``motion_lock_bias`` fraction of denoising steps, their
+        effective denoise mask is held down so the driving/proxy latent pins exact
+        0-frame-offset lip opening & jaw drop; once ``t_linear`` crosses
+        ``1.0 - motion_lock_bias``, they ramp smoothly open so H3 freely synthesizes
+        creature/actor texture, teeth, subsurface scattering, and relighting over the
+        locked mouth geometry.
+    """
+    base = soft_step_mask(mask, threshold, softness, strength)
+    bias = float(min(max(motion_lock_bias, 0.0), 0.85))
+    if motion_lock_mask is None or bias <= 1e-6:
+        return base
+
+    ml = _align_motion_lock_mask(motion_lock_mask, base)
+
+    # Smooth TTM gate over the early layout phase: 0 while t_now > (1 - bias), ramps to 1 as t_now falls
     cutoff = 1.0 - bias
     ramp_w = max(0.08, float(softness) * 0.5)
-    t_now = float(threshold)
+    t_now = float(threshold if t_linear is None else t_linear)
     # 0.0 at high noise (t_now >= cutoff + ramp_w/2) -> 1.0 once past cutoff - ramp_w/2
     open_frac = float(min(1.0, max(0.0, (cutoff + ramp_w * 0.5 - t_now) / max(ramp_w, 1e-6))))
     # Smoothstep for zero temporal flicker

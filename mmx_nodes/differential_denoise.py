@@ -15,6 +15,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.differential_denoise import dual_clock_step_mask, schedule_threshold, soft_step_mask
+from mmx_utils.sigma_schedule import sigma_to_t
 
 
 class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
@@ -40,11 +41,12 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
         )
         motion_bias = io.Float.Input(
             "motion_lock_bias",
-            default=0.0, min=0.0, max=0.75, step=0.02, optional=True,
+            default=0.0, min=0.0, max=0.85, step=0.02, optional=True,
             extra_dict={"c2c_section": "Time-to-Move Dual-Clock"},
-            tooltip="Fraction of early high-noise steps where motion_lock_mask stays anchored to the input/proxy "
-                    "latent before opening smoothly for relighting & texture synthesis. 0.0 = off (byte-identical). "
-                    "Useful range for pin-to-pin lipsync: 0.25 - 0.45.",
+            tooltip="Fraction of early high-noise steps (in true unshifted linear progress after inverting H3 shift) "
+                    "where motion_lock_mask stays anchored to the input/proxy latent before opening smoothly for "
+                    "relighting & texture synthesis. 0.0 = off (byte-identical). Useful range for pin-to-pin lipsync "
+                    "on H3 shift=12: 0.45 - 0.72.",
         )
         return [io.Model.Input("model", tooltip="MODEL to patch. Cloned; its denoise-mask function is replaced so "
                                                 "every step thresholds the latent noise_mask with a soft ramp. Needs a "
@@ -93,10 +95,20 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
             )
             if motion_lock_mask is None or bias <= 1e-6:
                 return soft_step_mask(denoise_mask, threshold, softness, strength)
+            shift = float(getattr(sampling, "shift", 1.0) or 1.0)
+            if shift > 1.0 + 1e-4:
+                t_lin = schedule_threshold(
+                    sigma[0], sigmas[0], sigmas[-1],
+                    lambda s: sigma_to_t(float(s), shift),
+                    sigma_floor=getattr(sampling, "sigma_min", None),
+                )
+            else:
+                t_lin = threshold
             return dual_clock_step_mask(
                 denoise_mask, threshold, softness, strength,
                 motion_lock_mask=motion_lock_mask,
                 motion_lock_bias=bias,
+                t_linear=t_lin,
             )
 
         patched.set_model_denoise_mask_function(_denoise_mask)
