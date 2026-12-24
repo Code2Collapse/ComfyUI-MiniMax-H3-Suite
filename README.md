@@ -1662,3 +1662,7 @@ are converted automatically when they load, with the same values and the same ou
 The ComfyUI Cancel/Stop button now interrupts the per-frame loops in `mmx_nodes/stitch_back.py`, `mmx_utils/colour_lock.py`, `mmx_utils/drift_qc.py`, `mmx_utils/interrupt_check.py`, `mmx_utils/plate_restore.py`, `mmx_utils/seam_correction.py`, `mmx_utils/seam_lock.py`, `mmx_utils/vitpose_plate.py`
 (each loop now runs ComfyUI's interrupt check once per frame).
 Outputs are unchanged: measured bit-identical against the previous code.
+
+## Fix 2026-12-24: four review fixes (L9.650)
+
+- Continuation join keeps SDR frames in 0..1 again; MaskAwareControlNet lip boost 1.0 is truly off; IdentityFusion lip steering resets its state each run; DifferentialDenoise dual clock accepts a 4-D mask with a different batch. Defaults unchanged.
