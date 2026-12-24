@@ -198,9 +198,11 @@ def _anatomy_preserving_target_pts(
        positions — so thick creature lips follow every 1 px of lip opening, rounding, and closing without
        squishing the sculpted muzzle down to human size.
     """
+    # Rigidly align ref_pts68 -> plate_t_pts68 directly on upper-face anchors (eyes + nose 27..47)
+    # so ref_image stays 100% locked to frame t EVEN when plate_video starts at skip_first_frames > 0!
+    m_ref = _estimate_rigid_face_transform(ref_pts68, plate_t_pts68)
     m_head = _estimate_rigid_face_transform(plate_anchor_pts68, plate_t_pts68)
-    # Transform ref_pts68 rigidly from frame 0 -> frame t
-    ref_rigid_t = _apply_affine_pts(ref_pts68, m_head)
+    ref_rigid_t = _apply_affine_pts(ref_pts68, m_ref)
     plate_rigid_t = _apply_affine_pts(plate_anchor_pts68, m_head)
     # Non-rigid performance delta on the plate (jaw drop, cheek flex, brows)
     plate_delta_t = plate_t_pts68 - plate_rigid_t
@@ -329,20 +331,21 @@ def _photometric_inner_mouth_mask(
     if not core_m.any():
         return np.zeros((h, w), dtype=np.float32)
 
+    # Use upper half of lip/skin ring luminance (p55..p80) so dark mustache/beard hairs touching
+    # outer lip vertices 48..59 never drag the skin baseline down into the pitch-dark oral cavity!
     ref_vals = luma[ring_m] if ring_m.sum() >= 10 else luma[core_m]
-    med_l = float(np.median(ref_vals))
-    p75_l = float(np.percentile(ref_vals, 75))
-    p20_l = float(np.percentile(ref_vals, 20))
+    lip_skin_l = float(np.percentile(ref_vals, 65))
+    p80_l = float(np.percentile(ref_vals, 80))
 
-    # Teeth pixels: clearly brighter than surrounding lip/mustache ring with enamel-like low-mid saturation
-    teeth = core_m & (luma > max(p75_l + 0.045, med_l * 1.45 + 0.02)) & (sat < 0.55)
+    # Teeth pixels: clearly brighter than surrounding lip skin with low-mid saturation (enamel)
+    teeth = core_m & (luma > max(p80_l + 0.04, lip_skin_l * 1.28 + 0.02)) & (sat < 0.52)
 
-    # Dark oral cavity: clearly darker than surrounding lip skin strictly near the inner lip centerline
+    # Dark oral cavity: clearly darker than lip skin strictly inside the inner-lip slit band
     inner_local = np.round(inner - np.array([x0, y0], dtype=np.float32)).astype(np.int32)
     center_band = np.zeros((rh, rw), dtype=np.uint8)
     cv2.polylines(center_band, [inner_local], isClosed=True, color=255, thickness=max(3, int(round(mouth_h * 0.45))))
     cv2.fillPoly(center_band, [inner_local], 255)
-    cavity = core_m & (center_band > 0) & (luma < min(p20_l - 0.025, med_l * 0.62))
+    cavity = core_m & (center_band > 0) & (luma < min(lip_skin_l * 0.52, max(0.03, lip_skin_l - 0.055)))
 
     # Only keep cavity/teeth components connected to the inner-lip centerline band
     comb = (teeth | cavity).astype(np.uint8) * 255
