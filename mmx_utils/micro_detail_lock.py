@@ -184,6 +184,11 @@ def process_micro_detail_lock(
     t_lock = max(0.0, min(0.85, float(temporal_hf_lock)))
     donor_mix = max(0.0, min(1.0, float(hf_donor_mix))) if hf_donor_bhwc is not None else 0.0
 
+    if mask_bhw is not None and mask_bhw.ndim == 2:
+        mask_bhw = mask_bhw.unsqueeze(0)
+    if protect_mask_bhw is not None and protect_mask_bhw.ndim == 2:
+        protect_mask_bhw = protect_mask_bhw.unsqueeze(0)
+
     out_frames: list[torch.Tensor] = []
     prev_band2: torch.Tensor | None = None
     prev_np: np.ndarray | None = None
