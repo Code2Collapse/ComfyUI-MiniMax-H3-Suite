@@ -331,21 +331,26 @@ def _photometric_inner_mouth_mask(
     if not core_m.any():
         return np.zeros((h, w), dtype=np.float32)
 
-    # Use upper half of lip/skin ring luminance (p55..p80) so dark mustache/beard hairs touching
+    # Use upper half of lip/skin ring luminance (p65..p80) so dark mustache/beard hairs touching
     # outer lip vertices 48..59 never drag the skin baseline down into the pitch-dark oral cavity!
     ref_vals = luma[ring_m] if ring_m.sum() >= 10 else luma[core_m]
     lip_skin_l = float(np.percentile(ref_vals, 65))
     p80_l = float(np.percentile(ref_vals, 80))
 
     # Teeth pixels: clearly brighter than surrounding lip skin with low-mid saturation (enamel)
-    teeth = core_m & (luma > max(p80_l + 0.04, lip_skin_l * 1.28 + 0.02)) & (sat < 0.52)
+    teeth = core_m & (luma > max(p80_l + 0.035, lip_skin_l * 1.26 + 0.018)) & (sat < 0.52)
 
-    # Dark oral cavity: clearly darker than lip skin strictly inside the inner-lip slit band
+    # Dark oral cavity: clearly darker than lip skin AND relatively achromatic (sat < 0.68 excludes
+    # saturated red/dark lipstick on clean-shaven closed lips!) strictly inside the inner-lip slit band.
     inner_local = np.round(inner - np.array([x0, y0], dtype=np.float32)).astype(np.int32)
     center_band = np.zeros((rh, rw), dtype=np.uint8)
     cv2.polylines(center_band, [inner_local], isClosed=True, color=255, thickness=max(3, int(round(mouth_h * 0.45))))
     cv2.fillPoly(center_band, [inner_local], 255)
-    cavity = core_m & (center_band > 0) & (luma < min(lip_skin_l * 0.52, max(0.03, lip_skin_l - 0.055)))
+    cavity = core_m & (center_band > 0) & (sat < 0.68) & (luma < min(lip_skin_l * 0.50, max(0.03, lip_skin_l - 0.052)))
+
+    # Suppress tiny 1-2px noise specks on tightly sealed lips
+    if int(teeth.sum()) < 6 and int(cavity.sum()) < 10:
+        return np.zeros((h, w), dtype=np.float32)
 
     # Only keep cavity/teeth components connected to the inner-lip centerline band
     comb = (teeth | cavity).astype(np.uint8) * 255
@@ -478,6 +483,22 @@ def build_ref_motion_proxy(
         ref_pts68, ref_valid = _extract_face68(ref_kps, gate=confidence_gate)
         if int(ref_valid.sum()) < 34:
             ref_pts68 = plate_anchor_pts68.copy()
+        else:
+            # Universal landmark sanity guard: if a single-pass ref_pose collapsed inner lips to a closed line
+            # (<1.2 px) while the aligned plate anchor frame is visibly open (>3.0 px) AND the ref image itself
+            # has photometric teeth/cavity inside the mouth, fall back to plate_anchor mouth landmarks aligned
+            # rigidly to ref_pts68 so a weak ref_pose can NEVER cause a doubled mouth on any shot!
+            _, ref_open = build_inner_mouth_mask(ref_pts68, w, h, min_open_px=0.0)
+            _, anc_open = build_inner_mouth_mask(plate_anchor_pts68, w, h, min_open_px=0.0)
+            if ref_open < 1.2 and anc_open > 3.0:
+                m_anc_to_ref = _estimate_rigid_face_transform(plate_anchor_pts68, ref_pts68)
+                anc_in_ref = _apply_affine_pts(plate_anchor_pts68, m_anc_to_ref)
+                face_w = max(32.0, float(ref_pts68[:, 0].max() - ref_pts68[:, 0].min()))
+                upper_err = float(np.linalg.norm(anc_in_ref[27:48] - ref_pts68[27:48], axis=-1).mean()) / face_w
+                if upper_err < 0.06:
+                    ref_photo = _photometric_inner_mouth_mask(ref_f, anc_in_ref, w, h, expand_px=0.0, feather_px=0.0)
+                    if float((ref_photo > 0.3).sum()) >= 20:
+                        ref_pts68[48:68] = anc_in_ref[48:68]
     else:
         ref_pts68 = plate_anchor_pts68.copy()
 
@@ -485,33 +506,66 @@ def build_ref_motion_proxy(
     plate_simplices = _build_triangulation(plate_anchor_pts68, w, h) if float(flow_refine_strength) > 1e-4 else None
     ref_plate_luma = float(np.mean(plate_video[ref_idx])) + 1e-6
 
+    # Pre-extract & bidirectionally interpolate across short occluded/lost-face gaps (instead of freezing stale pose!)
+    raw_pts: list[np.ndarray | None] = [None] * t_len
+    valid_idxs: list[int] = []
+    for t in range(t_len):
+        pts_t, valid_t = _extract_face68(plate_kps[t], gate=confidence_gate)
+        if int(valid_t.sum()) >= 34:
+            if not bool(valid_t.all()):
+                fallback = raw_pts[valid_idxs[-1]] if valid_idxs else plate_anchor_pts68
+                pts_t = np.where(valid_t[:, None], pts_t, fallback)
+            raw_pts[t] = pts_t
+            valid_idxs.append(t)
+
+    interp_frames = 0
+    for t in range(t_len):
+        if raw_pts[t] is not None:
+            continue
+        interp_frames += 1
+        prev_i = max((i for i in valid_idxs if i < t), default=None)
+        next_i = min((i for i in valid_idxs if i > t), default=None)
+        if prev_i is not None and next_i is not None:
+            a = float(t - prev_i) / float(next_i - prev_i)
+            raw_pts[t] = (1.0 - a) * raw_pts[prev_i] + a * raw_pts[next_i]
+        elif prev_i is not None:
+            raw_pts[t] = raw_pts[prev_i].copy()
+        elif next_i is not None:
+            raw_pts[t] = raw_pts[next_i].copy()
+        else:
+            raw_pts[t] = plate_anchor_pts68.copy()
+
     proxy_out = np.empty_like(plate_video, dtype=np.float32)
     inner_masks = np.zeros((t_len, h, w), dtype=np.float32)
-    valid_frames = 0
+    valid_frames = len(valid_idxs)
     open_frames = 0
+    max_yaw = 0.0
     openings: list[float] = []
-    last_pts68 = plate_anchor_pts68.copy()
 
     for t in range(t_len):
         if interrupt_cb is not None:
             interrupt_cb()
-        pts_t, valid_t = _extract_face68(plate_kps[t], gate=confidence_gate)
-        if int(valid_t.sum()) >= 34:
-            if not bool(valid_t.all()):
-                pts_t = np.where(valid_t[:, None], pts_t, last_pts68)
-            last_pts68 = pts_t
-            valid_frames += 1
-        else:
-            pts_t = last_pts68
+        pts_t = raw_pts[t]
+
+        # Estimate 2D head-yaw proxy (0 = frontal, >0.65 = steep profile turn) so DIS residual flow tapers safely
+        eye_l = pts_t[36:42].mean(axis=0)
+        eye_r = pts_t[42:48].mean(axis=0)
+        iod = max(8.0, float(np.linalg.norm(eye_r - eye_l)))
+        nose_tip = pts_t[30]
+        eye_mid = 0.5 * (eye_l + eye_r)
+        yaw_ratio = abs(float(nose_tip[0] - eye_mid[0])) / iod
+        max_yaw = max(max_yaw, yaw_ratio)
+        yaw_taper = float(np.clip(1.0 - max(0.0, yaw_ratio - 0.55) / 0.45, 0.25, 1.0))
 
         # Anatomy-preserving target points: full sculpted ref muzzle + exact 0-px plate inner lip contour!
         dst_pts68 = _anatomy_preserving_target_pts(ref_pts68, plate_anchor_pts68, pts_t)
         warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices)
 
         # Optional drift-free dense DIS residual optical flow (transfers subtle lip pursing, O-mouths, folds)
-        if plate_simplices is not None and float(flow_refine_strength) > 1e-4:
+        eff_flow = float(flow_refine_strength) * yaw_taper
+        if plate_simplices is not None and eff_flow > 1e-4:
             plate_lm_t = warp_face_float32(plate_video[ref_idx], plate_anchor_pts68, pts_t, plate_simplices)
-            warped = _apply_residual_dis_flow(warped, plate_lm_t, plate_video[t], pts_t, float(flow_refine_strength))
+            warped = _apply_residual_dis_flow(warped, plate_lm_t, plate_video[t], pts_t, eff_flow)
 
         exp_amt = float(min(max(match_plate_exposure, 0.0), 1.0))
         if exp_amt > 1e-4:
@@ -547,8 +601,10 @@ def build_ref_motion_proxy(
     stats = {
         "frames": t_len,
         "valid_frames": valid_frames,
+        "interp_frames": interp_frames,
         "open_frames": open_frames,
         "peak_open_px": float(max(openings)) if openings else 0.0,
+        "max_yaw": round(float(max_yaw), 3),
         "ref_frame_index": ref_idx,
         "triangles": int(len(simplices)),
     }
