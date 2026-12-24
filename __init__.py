@@ -218,6 +218,14 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.subject_track", "MiniMaxH3_TemporalSubjectTracker"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_AnchorStudio"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_AnchorApproval"),
+    # Micro-Detail, Frequency-Decoupled Guidance, Shift-Aware DetailDaemon, Native TaoMate-RefVSR & CrispVAE
+    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_FDG"),
+    (".mmx_nodes.fdg_detail_daemon", "MiniMaxH3_DetailDaemon"),
+    (".mmx_nodes.micro_detail_lock", "MiniMaxH3_MicroDetailLock"),
+    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateLatentUpscaler"),
+    (".mmx_nodes.taomate_refvsr_native", "MiniMaxH3_TaoMateAdapter"),
+    (".mmx_nodes.crisp_vae", "MiniMaxH3_LoadCrispVAE"),
+    (".mmx_nodes.ref_motion_proxy", "MiniMaxH3_RefMotionProxy"),
     (".mmx_nodes.anchor_studio", "MiniMaxH3_PropConsistencyChecker"),
     # H3-REGEN-STD-001 (spec docs/research/H3_REGEN_STD_spec.md): Open-H3 Regenerate, standard pipeline
     # (ported from rdh9616/ComfyUI-Open-H3-Regenerate, Apache-2.0)

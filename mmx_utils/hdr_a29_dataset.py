@@ -83,8 +83,12 @@ EXPOSURES = ("grey_0.18", "none")
 CLIP_MODES = ("unclipped", "hard_clip", "soft_rolloff")
 HALF_MAX = 65504.0
 CHUNK = 1 << 20
-DEFAULT_CAPTION_TEMPLATE = ("HDR scene-linear footage encoded in a log curve, high dynamic range. "
-                            "Scene: {scene}. Lighting: {lighting}. Camera: {camera}.")
+DEFAULT_CAPTION_TEMPLATE = (
+    "Convert <Video 1> into a log-encoded HDR version of the same video. Keep well-exposed areas exactly as they are "
+    "and rebuild blown highlights and crushed shadows with true scene radiance, natural saturated colors and soft "
+    "highlight roll-off.\n\n"
+    "Scene description: {scene}. Brightest sources: {lighting}. Darkest areas: {camera}."
+)
 PAIRS_STATE = ".a29_pairs_state.json"
 FETCH_STATE = ".a29_fetch_state.json"
 CLIPS_STATE = ".a29_clips_state.json"
@@ -671,28 +675,43 @@ _LIGHTING = ("night", "overcast", "sunrise-sunset", "midday", "morning-afternoon
 
 
 def caption_fields(info: dict) -> dict:
-    """scene / lighting / camera for a clip, derived from the HDRI's name + Poly Haven categories / tags and the
-    camera move (no vision model: honest but generic captions)."""
+    """scene / lighting (brightest sources) / camera (darkest areas) for a clip, derived from HDRI metadata & peak."""
     meta = info.get("hdri_meta") or {}
     cats = [str(c) for c in meta.get("categories") or []]
     tags = [str(t) for t in meta.get("tags") or []]
     place = [c for c in cats if c in ("outdoor", "indoor", "urban", "nature", "skies", "pure skies", "studio")]
     scene = meta.get("name") or info.get("hdri", "an HDRI")
-    extra = ", ".join((place + tags)[:4])
-    scene = f"{scene} ({extra})" if extra else str(scene)
-    light = [c for c in _LIGHTING if c in cats]
-    lighting = ", ".join(light[:3]) if light else "natural high dynamic range lighting"
     cam = info.get("camera") or {}
-    camera = f"{cam.get('description', 'static camera')}, {info.get('size', [DRAFT_W, DRAFT_H])[0]}x" \
-             f"{info.get('size', [DRAFT_W, DRAFT_H])[1]}, {info.get('fps', FPS)} fps"
-    return {"scene": scene, "lighting": lighting, "camera": camera}
+    cam_desc = cam.get("description", "")
+    extra_parts = (place + tags)[:4]
+    if cam_desc:
+        extra_parts.append(cam_desc)
+    extra = ", ".join(extra_parts)
+    scene = f"{scene} ({extra})" if extra else str(scene)
+    # Brightest sources hint from categories/tags
+    bright_hints = [t for t in tags + cats if any(k in t.lower() for k in ("sun", "sky", "lamp", "light", "window", "neon", "fire", "flame", "studio", "sunset", "sunrise", "midday", "clear"))]
+    light = [c for c in _LIGHTING if c in cats]
+    lighting = ", ".join(dict.fromkeys(bright_hints[:4] or light[:3])) or "bright sky, practical lights and specular highlights"
+    # Darkest areas hint
+    is_indoor = any(c in ("indoor", "studio") for c in cats)
+    is_night = "night" in cats
+    if is_night:
+        dark = "deep night shadows and unlit foreground structures"
+    elif is_indoor:
+        dark = "deep interior corners, shaded surfaces and occluded shadows"
+    else:
+        dark = "shaded ground, foliage crevices and deep shadowed areas"
+    return {"scene": scene, "lighting": lighting, "brightest": lighting, "camera": dark, "darkest": dark}
 
 
 def render_caption(template: str, fields: dict) -> str:
+    f = dict(fields)
+    f.setdefault("brightest", f.get("lighting", ""))
+    f.setdefault("darkest", f.get("camera", ""))
     try:
-        return (template or DEFAULT_CAPTION_TEMPLATE).format(**fields).strip()
+        return (template or DEFAULT_CAPTION_TEMPLATE).format(**f).strip()
     except (KeyError, IndexError, ValueError) as exc:
-        raise ValueError(f"the caption template may only use {{scene}}, {{lighting}} and {{camera}}: {exc}") from exc
+        raise ValueError(f"the caption template may only use {{scene}}, {{lighting}}/{{brightest}} and {{camera}}/{{darkest}}: {exc}") from exc
 
 
 def list_clips(clips_folder: str) -> list[Path]:

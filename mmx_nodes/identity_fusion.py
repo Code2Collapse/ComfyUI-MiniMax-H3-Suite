@@ -87,8 +87,20 @@ class _FusionAttention:
             from mmx_utils.lip_steering import parse_lip_signals
             _, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
         tpf = (int(lh) // 2) * (int(lw) // 2)
-        logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=c["w_inside"],
-                                    w_outside=c["w_outside"], w_expression=c["w_expression"],
+        # Long-clip (<Video 1>) softmax dilution guard: when a driving video reference has > 28x more
+        # key tokens than <Picture 1> (e.g. 158f = 47 latent frames vs 1 image), constant w_inside loses
+        # the softmax tug-of-war on low-motion early frames (f0..f51). Scale w_inside & w_expression
+        # smoothly with (perf_tokens / (27 * id_tokens))**0.75 so identity stays invariant to clip length.
+        w_in = float(c["w_inside"])
+        w_ex = float(c["w_expression"])
+        id_tok = sum(b - a for a, b in groups.identity)
+        perf_tok = sum(b - a for a, b in groups.performance)
+        if id_tok > 0 and perf_tok > 28 * id_tok:
+            len_boost = min(2.2, (perf_tok / float(27 * id_tok)) ** 0.75)
+            w_in = min(4.0, w_in * len_boost)
+            w_ex = min(4.0, w_ex * len_boost)
+        logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
+                                    w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
                                     closed_frames=closed_t, tokens_per_frame=tpf)
         bias = {
