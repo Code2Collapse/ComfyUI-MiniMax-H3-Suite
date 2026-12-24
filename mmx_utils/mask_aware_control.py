@@ -316,10 +316,19 @@ def parse_lip_motion_curve(lip_motion_json: str | None, latent_t: int) -> torch.
         pooled = t_arr.max().unsqueeze(0)
     else:
         pooled = torch.zeros(lt, dtype=torch.float32)
-        for k in range(lt):
-            i0 = int(round(k * n / lt))
-            i1 = max(i0 + 1, int(round((k + 1) * n / lt)))
-            pooled[k] = t_arr[min(i0, n - 1):min(i1, n)].max()
+        use_h3_grid = n >= 5 and (n - 5) % 17 == 0 and (n - 5) // 17 * 5 + 2 == lt
+        if use_h3_grid:
+            from .h3_grid import h3_pixel_frame_groups
+            groups = h3_pixel_frame_groups(n)
+        else:
+            groups = [
+                (min(int(round(k * n / lt)), n - 1), max(min(int(round(k * n / lt)), n - 1) + 1, min(int(round((k + 1) * n / lt)), n)))
+                for k in range(lt)
+            ]
+        for k, (i0, i1) in enumerate(groups[:lt]):
+            s0 = max(0, min(int(i0), n - 1))
+            s1 = max(s0 + 1, min(int(i1), n))
+            pooled[k] = t_arr[s0:s1].max()
     return 0.65 + 0.35 * pooled
 
 

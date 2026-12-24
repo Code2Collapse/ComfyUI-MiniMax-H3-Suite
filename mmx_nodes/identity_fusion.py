@@ -46,12 +46,13 @@ PLAN_KEY = "mmx_identity_fusion"
 
 
 class _Plan:
-    def __init__(self, ref_kinds, region, expression, occluder, cfg, sigmas, pose=None):
+    def __init__(self, ref_kinds, region, expression, occluder, cfg, sigmas, pose=None, lip_motion_json: str = ""):
         self.ref_kinds = list(ref_kinds)
         self.pose = pose                                        # L9.450 #9: (ref_angles, yaw, pitch, sigma) or None
         self.region, self.expression, self.occluder = region, expression, occluder
         self.cfg = cfg
         self.sigma_start, self.sigma_end, self.sigma_expr = sigmas
+        self.lip_motion_json = str(lip_motion_json or "")
 
 
 class _FusionAttention:
@@ -81,9 +82,15 @@ class _FusionAttention:
         expr = token_mask(p.expression, lt, lh, lw) if with_expression else None
         occ = token_mask(p.occluder, lt, lh, lw)
         c = p.cfg
+        closed_t = None
+        if with_expression and p.lip_motion_json:
+            from mmx_utils.lip_steering import parse_lip_signals
+            _, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
+        tpf = (int(lh) // 2) * (int(lw) // 2)
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=c["w_inside"],
                                     w_outside=c["w_outside"], w_expression=c["w_expression"],
-                                    p_expression=c["p_expression"], w_occluder=c["w_occluder"])
+                                    p_expression=c["p_expression"], w_occluder=c["w_occluder"],
+                                    closed_frames=closed_t, tokens_per_frame=tpf)
         bias = {
             "logw": logw.to(device, dtype), "id_cols": column_flags(S, groups.identity).to(device, dtype),
             "logp": logp.to(device, dtype) if groups.performance else None,
@@ -384,7 +391,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
                                     block_end, asymmetric_flow, reference_angles, head_pose, head_pose_json,
-                                    pose_sharpness_deg)
+                                    pose_sharpness_deg, lip_motion_json=lip_motion_json)
         cloned = bool(enabled)
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
@@ -451,7 +458,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
     def _fusion(cls, model, positive, replacement_mask, expression_mask, occluder_mask, enabled, identity_inside,
                 identity_outside, identity_on_expression, plate_on_expression, identity_on_occluder, expression_from,
                 start_percent, end_percent, block_start, block_end, asymmetric_flow, reference_angles="",
-                head_pose=None, head_pose_json="", pose_sharpness_deg=30.0):
+                head_pose=None, head_pose_json="", pose_sharpness_deg=30.0, lip_motion_json=""):
         if not enabled:
             return model, "H3 Identity Fusion: disabled - the model passes through unchanged."
         kinds = _visual_ref_kinds(positive)
@@ -466,7 +473,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                "block_end": block_end, "start_percent": start_percent, "end_percent": end_percent,
                "asymmetric": bool(asymmetric_flow), "performance_index": 0}
         pose, pose_line = cls._pose(kinds, reference_angles, head_pose, head_pose_json, pose_sharpness_deg)
-        plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas, pose=pose)
+        plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas, pose=pose,
+                     lip_motion_json=str(lip_motion_json or ""))
 
         model = model.clone()
         opts = model.model_options["transformer_options"].copy()

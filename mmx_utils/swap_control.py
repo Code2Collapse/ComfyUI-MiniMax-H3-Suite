@@ -49,6 +49,7 @@ RENDER_STYLES: tuple[str, ...] = (
     "speaking_micro_texture",
     "dense_cavity_and_lips",
     "vids_normal_cavity",
+    "plate_guided_lips",
 )
 
 _F = FACE[0]
@@ -511,7 +512,9 @@ def render_swap_control(
         face_dot_indices = sorted(set(face_dot_indices))
 
     out = np.zeros((arr.shape[0], h, w, 3), dtype=np.float32)
-    dot_r = max(2, fw)
+    # Scale landmark dot radius with canvas resolution so dots survive H3's 16x VAE spatial downsampling
+    # (2px dots on a 1024px frame vanish into ~0.01 noise inside a 16x16 VAE cell!).
+    dot_r = max(2, fw, int(round(min(h, w) / 256.0)))
     for t in range(arr.shape[0]):
         if interrupt_cb is not None:
             interrupt_cb()
@@ -604,6 +607,25 @@ def render_swap_control(
                         )
             rgb_f = canvas_bgr[:, :, ::-1].astype(np.float32) / 255.0
             out[t] = np.maximum(out[t], rgb_f)
+        elif render_style == "plate_guided_lips":
+            # Full-range driving-plate structural control for Fun ControlNet-Union 2.0:
+            # avoids pitch-black (0,0,0) canvas dark-ring bias on hazy lifted-black film plates while preserving
+            # pixel-accurate lip parting, O-shapes, clenched teeth slits, and sealed closed-lip folds!
+            if source_video is not None and source_video.shape[0] > 0:
+                sf = source_video[min(t, source_video.shape[0] - 1)][..., :3].astype(np.float32)
+                if sf.shape[:2] != (h, w) and _cv2 is not None:
+                    sf = _cv2.resize(sf, (w, h), interpolation=_cv2.INTER_LINEAR)
+                out[t] = np.clip(sf, 0.0, 1.0)
+            else:
+                f68 = pts[FACE[0]:FACE[1]]
+                f_gate = min(float(confidence_gate), 0.05)
+                _overlay_dense_cavity_and_lips(
+                    out[t], f68, f_gate,
+                    fw=max(2, dot_r),
+                    drive_jaw=bool(drive_jaw),
+                    drive_mouth=bool(drive_mouth),
+                    draw_sparse_context=True,
+                )
         elif render_style in ("dense_cavity_and_lips", "vids_normal_cavity"):
             # Non-face skeleton edges (body / hands / feet) when scope includes them
             for edge, colour in edges:

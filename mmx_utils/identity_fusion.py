@@ -97,9 +97,16 @@ def _log(w: float) -> float:
 def row_logweights(seq_len: int, target: tuple[int, int], region: torch.Tensor | None,
                    expression: torch.Tensor | None, occluder: torch.Tensor | None, *,
                    w_inside: float = 1.0, w_outside: float = 0.0, w_expression: float = 0.6,
-                   p_expression: float = 1.4, w_occluder: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:
+                   p_expression: float = 1.4, w_occluder: float = 0.0,
+                   closed_frames: torch.Tensor | None = None,
+                   tokens_per_frame: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
     """log-weights per sequence row for (identity keys, performance keys). Only target-video rows change;
-    w = O ? w_occ : (R ? (E ? w_expr : w_in) : w_out); p = E ? p_expr : 1."""
+    w = O ? w_occ : (R ? (E ? w_expr : w_in) : w_out); p = E ? p_expr : 1.
+
+    When ``closed_frames`` ([latent_t] bool from video-driven lip_motion_json) and ``tokens_per_frame`` are given,
+    expression rows on sealed closed-lip frames automatically ease identity attention (x0.40) and strengthen
+    driving-plate attention (x1.35, capped at MAX_WEIGHT) so an open-snarl reference image cannot stamp teeth
+    onto a closed-lip frame while non-lip muzzle anatomy stays at full ``w_inside``."""
     lw = torch.zeros(seq_len)
     lp = torch.zeros(seq_len)
     a, b = target
@@ -121,6 +128,17 @@ def row_logweights(seq_len: int, target: tuple[int, int], region: torch.Tensor |
         inside_e = E if R is None else (E & R)
         w = torch.where(inside_e, torch.tensor(_log(w_expression)), w)
         lp[a:b] = torch.where(inside_e, torch.tensor(_log(p_expression)), torch.tensor(0.0))
+        if closed_frames is not None and int(tokens_per_frame) > 0 and bool(closed_frames.any().item()):
+            cf = closed_frames.bool().cpu()
+            tpf = max(1, int(tokens_per_frame))
+            lt = int(cf.shape[0])
+            frame_idx = (torch.arange(n) // tpf).clamp_max(max(0, lt - 1))
+            cl_row = cf[frame_idx] & inside_e
+            if bool(cl_row.any().item()):
+                w_cl = _log(max(0.05, float(w_expression) * 0.40))
+                p_cl = _log(min(MAX_WEIGHT, max(float(p_expression) * 1.35, 1.5)))
+                w = torch.where(cl_row, torch.tensor(w_cl), w)
+                lp[a:b] = torch.where(cl_row, torch.tensor(p_cl), lp[a:b])
     if O is not None:
         w = torch.where(O, torch.tensor(_log(w_occluder)), w)
     lw[a:b] = w

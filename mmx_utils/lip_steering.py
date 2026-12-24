@@ -79,10 +79,20 @@ def parse_lip_signals(
     ap_t = torch.zeros(lt, dtype=torch.float32)
     vel_t = torch.zeros(lt, dtype=torch.float32)
     cl_t = torch.zeros(lt, dtype=torch.bool)
-    for k in range(lt):
-        i0 = int(round(k * n / lt))
-        i1 = max(i0 + 1, int(round((k + 1) * n / lt)))
-        s0, s1 = min(i0, n - 1), min(i1, n)
+    # Use H3's exact (1, 4, 4, 4, 4) pixel-frame grouping whenever pixel count matches 17k+5 -> 5k+2 latent grid
+    # (uniform k*n/lt shifts lip timing by up to 3-4 frames!).
+    use_h3_grid = n >= 5 and (n - 5) % 17 == 0 and (n - 5) // 17 * 5 + 2 == lt
+    if use_h3_grid:
+        from .h3_grid import h3_pixel_frame_groups
+        groups = h3_pixel_frame_groups(n)
+    else:
+        groups = [
+            (min(int(round(k * n / lt)), n - 1), max(min(int(round(k * n / lt)), n - 1) + 1, min(int(round((k + 1) * n / lt)), n)))
+            for k in range(lt)
+        ]
+    for k, (s0, s1) in enumerate(groups[:lt]):
+        s0 = max(0, min(int(s0), n - 1))
+        s1 = max(s0 + 1, min(int(s1), n))
         ap_t[k] = ap_arr[s0:s1].max()
         vel_t[k] = vel_arr[s0:s1].max()
         cl_t[k] = bool(cl_arr[s0:s1].all().item())
@@ -110,6 +120,10 @@ def fit_expression_mask(
         m = m[:1, :1]
     else:
         return None
+    t_in = int(m.shape[2])
+    if t_in != lt and t_in >= 5 and (t_in - 5) % 17 == 0 and (t_in - 5) // 17 * 5 + 2 == lt:
+        from .h3_grid import h3_pixel_frame_groups
+        m = torch.stack([m[:, :, a:b].amax(dim=2) for a, b in h3_pixel_frame_groups(t_in)], dim=2)
     if tuple(m.shape[2:]) != (lt, lh, lw):
         m = F.interpolate(m, size=(lt, lh, lw), mode="trilinear", align_corners=False)
     return m.clamp(0.0, 1.0).to(dtype=dtype)
@@ -210,14 +224,24 @@ def apply_closed_lip_lock(
 
     gen = video_den.float()
     m = expr_mask.to(device=gen.device, dtype=torch.float32)
-    # Build closed-lip reference: mean over closed frames (or spatial lowpass on that frame if only 1)
-    if int(cl.sum().item()) >= 2:
-        ref = gen[:, :, cl].mean(dim=2, keepdim=True)
+    # Build closed-lip anchor from the QUIETEST closed frame(s) (lowest spatial high-freq lip variance inside mouth
+    # mask) rather than blindly averaging all closed frames — averaging corrupts sealed frames if even one closed
+    # frame still has a hallucinated open snarl!
+    closed_frames = gen[:, :, cl]
+    n_cl = int(closed_frames.shape[2])
+    if n_cl >= 2:
+        cl_low = _spatial_lowpass(closed_frames)
+        cl_hf = ((closed_frames - cl_low) ** 2) * m[:, :, cl]
+        # Per-closed-frame high-freq energy [n_cl]: open snarls/teeth have high contrast, sealed lips have low contrast
+        energy = cl_hf.sum(dim=(0, 1, 3, 4)) / m[:, :, cl].sum(dim=(0, 1, 3, 4)).clamp_min(1e-5)
+        k_quiet = max(1, (n_cl + 2) // 3)
+        quiet_idx = torch.topk(energy, k=k_quiet, largest=False).indices
+        ref = closed_frames[:, :, quiet_idx].mean(dim=2, keepdim=True)
     else:
-        ref = _spatial_lowpass(gen[:, :, cl])
+        ref = _spatial_lowpass(closed_frames)
     cl_mask = cl.view(1, 1, -1, 1, 1).to(dtype=torch.float32)
-    alpha = min(0.60, max(0.0, lock * 0.45))
-    # Pull only high-contrast open-cavity spikes inside mouth mask on closed frames toward ref
+    alpha = min(0.65, max(0.0, lock * 0.50))
+    # Pull spurious open-cavity excursions on closed frames toward the quietest sealed-lip anchor
     out = gen + (alpha * cl_mask * m) * (ref - gen)
     return out.to(dtype=video_den.dtype)
 

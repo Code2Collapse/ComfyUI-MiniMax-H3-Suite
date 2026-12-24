@@ -223,11 +223,12 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                     "render_style", options=list(RENDER_STYLES), default="swap_lines",
                     optional=True,
                     tooltip="swap_lines (saved-workflow default): coloured face polylines. openpose_dots (set on new nodes by the "
-                            "front end): discrete white dots (no jaw wire). "
-                            "dense_620_mesh: full 620-pt Delaunay facial mesh + jaw + eyelids + upper/lower teeth + pupils "
-                            "(reads c2c_facepoints_620 from Face Landmarks). dense_620_plus_micro_texture: fuses 620-pt mesh "
-                            "with face-masked speaking creases from source_video. speaking_micro_texture: pure face-masked "
-                            "dynamic creases/folds from source_video (zero wireframe lines).",
+                            "front end): resolution-scaled discrete white dots (no jaw wire). "
+                            "plate_guided_lips: passes the cropped driving plate (source_video) with zero pitch-black canvas "
+                            "darkening so Fun ControlNet-Union 2.0 gets pixel-accurate lip parting/O-shapes/closed-lip folds "
+                            "without crushing lifted-black shadows. "
+                            "dense_620_mesh / dense_620_plus_micro_texture / speaking_micro_texture / dense_cavity_and_lips / "
+                            "vids_normal_cavity: 620-pt / cavity / normal control modes.",
                             extra_dict={"c2c_section": "Drawing"}),
                 io.Image.Input(
                     "source_video", optional=True,

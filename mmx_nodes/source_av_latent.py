@@ -75,9 +75,27 @@ def audio_mask_from_frames(frame_mask_max: torch.Tensor, ticks: int, frames: int
 
 
 def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
-    """Pixel mask [frames, H, W] -> [T, h, w] on H3's own grouping (H3 Mask To Latent Space, auto, max)."""
+    """Pixel mask [frames, H, W] -> [T, h, w] on H3's own grouping (H3 Mask To Latent Space, auto).
+
+    Hard binary masks keep exact 'max' pooling (backward-compatible). Soft feathered pixel masks preserve
+    their smooth [0..1] edge gradient via 'coverage' pooling combined with 'max' on solid core pixels (>= 0.95)
+    so Differential Denoise receives a real transition ramp instead of a hard 0->1 cliff (which causes dark
+    halo banding on hazy/lifted-black film plates)."""
     from mmx_nodes.mask_to_latent import MiniMaxH3_MaskToLatentSpace  # noqa: WPS433
-    out = MiniMaxH3_MaskToLatentSpace.execute(masks=mask, compression={"compression": "auto"},
+    m = mask.float()
+    soft_share = float(((m > 0.05) & (m < 0.95)).float().mean().item())
+    if soft_share > 0.002:
+        out_cov = MiniMaxH3_MaskToLatentSpace.execute(masks=m, compression={"compression": "auto"},
+                                                      spatial_method="coverage", temporal_method="max",
+                                                      grow_spatial=0, grow_temporal=0, vae=video_vae)
+        cov = (out_cov.args[0] if hasattr(out_cov, "args") else out_cov[0]).float()
+        core = (m >= 0.95).float()
+        out_core = MiniMaxH3_MaskToLatentSpace.execute(masks=core, compression={"compression": "auto"},
+                                                       spatial_method="max", temporal_method="max",
+                                                       grow_spatial=0, grow_temporal=0, vae=video_vae)
+        core_lat = (out_core.args[0] if hasattr(out_core, "args") else out_core[0]).float()
+        return torch.maximum(cov, core_lat).clamp(0.0, 1.0)
+    out = MiniMaxH3_MaskToLatentSpace.execute(masks=m, compression={"compression": "auto"},
                                               spatial_method="max", temporal_method="max",
                                               grow_spatial=0, grow_temporal=0, vae=video_vae)
     return (out.args[0] if hasattr(out, "args") else out[0]).float()
