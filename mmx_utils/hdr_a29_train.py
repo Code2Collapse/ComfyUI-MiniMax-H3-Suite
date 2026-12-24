@@ -316,7 +316,11 @@ def build_config(*, name: str, dataset_folder: str, output_dir: str, steps: int 
         if loc.get(dit_key):
             model_kwargs[dit_key] = loc[dit_key]
             if loc[dit_key].endswith("_bf16.safetensors"):
-                model_cfg["qtype"] = "qfloat8"
+                # CRITICAL: quanto qfloat8 quantization applied AFTER assistant_lora breaks autograd in ai-toolkit
+                # (all 208 lora_B tensors stay 0.0!). Train bf16 checkpoints in pure native bf16 (no quantize)!
+                model_cfg["quantize"] = False
+                model_cfg["low_vram"] = False
+                model_cfg.pop("qtype", None)
         if loc.get("video_vae_path"):
             model_kwargs["video_vae_path"] = loc["video_vae_path"]
         if loc.get("audio_vae_path"):
@@ -325,6 +329,7 @@ def build_config(*, name: str, dataset_folder: str, output_dir: str, steps: int 
             model_kwargs["text_encoder_path"] = loc["te_name_or_path"]
             if loc["te_name_or_path"].endswith("_bf16.safetensors"):
                 model_cfg["qtype_te"] = "qfloat8"
+    opt_name = "adamw" if not model_cfg.get("quantize", True) else "adamw8bit"
     return {
         "job": "extension",
         "meta": {"name": name, "version": "1.0", "c2c": "A29 HDR IC-LoRA (MiniMax H3 Suite)",
@@ -359,7 +364,7 @@ def build_config(*, name: str, dataset_folder: str, output_dir: str, steps: int 
                 "train": {
                     "batch_size": 1, "steps": int(steps), "gradient_accumulation": 1, "train_unet": True,
                     "train_text_encoder": False, "gradient_checkpointing": True, "noise_scheduler": "flowmatch",
-                    "timestep_type": "shift", "optimizer": "adamw8bit", "lr": float(lr),
+                    "timestep_type": "shift", "optimizer": opt_name, "lr": float(lr),
                     "optimizer_params": {"weight_decay": 1e-4}, "loss_type": "mse", "dtype": "bf16",
                     "cache_text_embeddings": True, "disable_sampling": True,
                 },
