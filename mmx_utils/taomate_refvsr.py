@@ -186,14 +186,23 @@ def build_taomate_lora_patches(
                 base = k[:-7]
                 pairs.setdefault(base, {})["b"] = f.get_tensor(k).to(dtype=dtype)
 
-    patches: dict[str, tuple[str, tuple[Any, ...]]] = {}
+    try:
+        from comfy.weight_adapter.lora import LoRAAdapter
+    except Exception:  # noqa: BLE001
+        LoRAAdapter = None
+
+    patches: dict[str, Any] = {}
     for base, ab in pairs.items():
         if "a" not in ab or "b" not in ab:
             continue
-        # ComfyUI ModelPatcher LoRA format: ("lora", (up=lora_b, down=lora_a, alpha, mid, dora_scale, reshape))
+        # ComfyUI 0.49+ ModelPatcher requires WeightAdapterBase (LoRAAdapter); older builds take ("lora", weights).
         # Scale applied by ComfyUI is strength * (alpha / rank); with rank=128 and alpha=128 -> exact 1.0x!
         key = f"diffusion_model.{base}.weight"
-        patches[key] = ("lora", (ab["b"], ab["a"], float(rank_alpha), None, None, None))
+        weights = (ab["b"], ab["a"], float(rank_alpha), None, None, None)
+        if LoRAAdapter is not None:
+            patches[key] = LoRAAdapter({f"{base}.lora_a", f"{base}.lora_b"}, weights)
+        else:
+            patches[key] = ("lora", weights)
     return patches
 
 
