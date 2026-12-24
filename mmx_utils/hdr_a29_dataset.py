@@ -580,23 +580,54 @@ def assign_modes(clip_ids: Iterable[str], seed: int, unclipped_share: float = 0.
     return out
 
 
-def sdr_control(lin: torch.Tensor, mode: str, ev: float, peak: float | None = None) -> tuple[torch.Tensor, dict]:
+def sdr_control(
+    lin: torch.Tensor,
+    mode: str,
+    ev: float,
+    peak: float | None = None,
+    *,
+    black_crush: float = 0.0,
+    black_lift: float = 0.0,
+) -> tuple[torch.Tensor, dict]:
     """Scene-linear [T, H, W, 3] -> display sRGB code 0..1 (what an SDR camera / grade would deliver).
     hard_clip: exposure then clip at white; soft_rolloff: exposure then a soft shoulder (hdr_math.tonemap_preview,
     knee 0.5); unclipped: exposure lowered until the clip's peak (``peak``, default: of ``lin``) fits under white,
-    so nothing clips. Pass ``peak`` when ``lin`` is one frame of a longer clip."""
+    so nothing clips. Optional dual-end shadow degradation: ``black_crush`` (>0 crushes shadows <= toe to hard 0)
+    or ``black_lift`` (>0 lifts blacks to milky Rec.709 fog) so HDR IC-LoRA learns to repair BOTH whites AND blacks!"""
+    bc = float(max(0.0, black_crush))
+    bl = float(max(0.0, black_lift))
     if mode == "unclipped":
         peak = float(lin.max()) if peak is None else float(peak)
         ev_used = min(float(ev), -math.log2(max(peak, 1e-12)))
         x = lin * (2.0 ** ev_used)
-        return HM.linear_to_srgb(x), {"ev": ev_used, "ev_drawn": ev, "clipped_share": float((x > 1.0).float().mean())}
+        if bc > 0.0:
+            x = (x - bc).clamp_min(0.0) / max(1.0 - bc, 1e-4)
+        s = HM.linear_to_srgb(x)
+        if bl > 0.0:
+            s = (s * (1.0 - bl) + bl).clamp(0.0, 1.0)
+        return s, {"ev": ev_used, "ev_drawn": ev, "clipped_share": float((x > 1.0).float().mean()),
+                   **({"black_crush": bc} if bc > 0 else {}), **({"black_lift": bl} if bl > 0 else {})}
     if mode == "hard_clip":
         x = lin * (2.0 ** ev)
-        return HM.tonemap_preview(lin, ev, shoulder=0.0), {"ev": ev, "clipped_share": float((x > 1.0).float().mean())}
+        if bc > 0.0:
+            x = (x - bc).clamp_min(0.0) / max(1.0 - bc, 1e-4)
+        s = HM.linear_to_srgb(x)
+        if bl > 0.0:
+            s = (s * (1.0 - bl) + bl).clamp(0.0, 1.0)
+        return s, {"ev": ev, "clipped_share": float((x > 1.0).float().mean()),
+                   "crushed_share": float((x <= 1e-6).float().mean()),
+                   **({"black_crush": bc} if bc > 0 else {}), **({"black_lift": bl} if bl > 0 else {})}
     if mode == "soft_rolloff":
         x = lin * (2.0 ** ev)
-        return HM.tonemap_preview(lin, ev, shoulder=0.5), {"ev": ev, "knee": 0.5,
-                                                           "above_knee_share": float((x > 0.5).float().mean())}
+        if bc > 0.0:
+            x_in = (x - bc).clamp_min(0.0) / max(1.0 - bc, 1e-4)
+            s = HM.tonemap_preview(x_in, 0.0, shoulder=0.5)
+        else:
+            s = HM.tonemap_preview(lin, ev, shoulder=0.5)
+        if bl > 0.0:
+            s = (s * (1.0 - bl) + bl).clamp(0.0, 1.0)
+        return s, {"ev": ev, "knee": 0.5, "above_knee_share": float((x > 0.5).float().mean()),
+                   **({"black_crush": bc} if bc > 0 else {}), **({"black_lift": bl} if bl > 0 else {})}
     raise ValueError(f"mode must be one of {CLIP_MODES}")
 
 
@@ -730,7 +761,8 @@ def list_clips(clips_folder: str) -> list[Path]:
 def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: float = 1.5,
                unclipped_share: float = 0.15, crf_min: int = 16, crf_max: int = 28,
                caption_template: str = DEFAULT_CAPTION_TEMPLATE, fps: int = FPS, job: "J.Job | None" = None,
-               reader: Callable[[Path], np.ndarray] | None = None) -> dict:
+               reader: Callable[[Path], np.ndarray] | None = None,
+               black_degrade_share: float = 0.0) -> dict:
     """EXR clips -> the ai-toolkit pair layout (module docstring). Finished pairs are skipped."""
     if not (0 <= crf_min <= crf_max <= 51):
         raise ValueError("need 0 <= crf_min <= crf_max <= 51")
@@ -784,13 +816,20 @@ def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: floa
         rng = random.Random(f"{seed}:{cid}:pairs")
         ev = rng.uniform(-float(ev_range), float(ev_range))
         crf = rng.randint(int(crf_min), int(crf_max))
+        # Optional dual-end shadow degradation (black crush OR milky lifted fog) so HDR IC-LoRA fixes BOTH whites & blacks!
+        bc_val, bl_val = 0.0, 0.0
+        if float(black_degrade_share) > 0.0 and rng.random() < float(black_degrade_share):
+            if rng.random() < 0.65:
+                bc_val = rng.uniform(0.005, 0.045)   # hard-crushed shadows!
+            else:
+                bl_val = rng.uniform(0.008, 0.028)   # milky lifted Rec.709 blacks!
         cinfo_box: dict = {}
 
         def control_frames():
             for p in frame_files:
                 _c2c_interrupt_check()  # L9.525 Stop button
                 fr = torch.from_numpy(reader(p)).float().clamp_min(0.0)
-                sdr, ci = sdr_control(fr, modes[cid], ev, peak=peak)
+                sdr, ci = sdr_control(fr, modes[cid], ev, peak=peak, black_crush=bc_val, black_lift=bl_val)
                 cinfo_box.setdefault("first", ci)
                 cinfo_box["clipped"] = cinfo_box.get("clipped", 0.0) + ci.get("clipped_share",
                                                                              ci.get("above_knee_share", 0.0))

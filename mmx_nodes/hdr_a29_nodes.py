@@ -324,7 +324,7 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
     return out, f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
 
 
-HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color"]
+HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color", "dual_end_32bit_creative"]
 
 
 def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -452,6 +452,22 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                 io.Boolean.Input("dither", default=False, optional=True,
                                  tooltip="Add triangular (TPDF) anti-banding noise of one half-float (16-bit) step; "
                                          "deterministic. Off = no noise."),
+                # 32-bit Dual-End Creative HDR controls (active when hybrid_mode='dual_end_32bit_creative'; appended last)
+                io.Float.Input("black_floor_clean", default=0.55, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="dual_end_32bit_creative: removes H3 Video VAE lifted-black fog and dark chroma "
+                                       "cast cleanly down to true 0.0 black without crushing shadow detail."),
+                io.Float.Input("shadow_blend_knee", default=0.04, min=0.002, max=0.25, step=0.005, optional=True,
+                               tooltip="dual_end_32bit_creative: linear luma below which crushed/banded SDR blacks "
+                                       "transition smoothly into 32-bit reconstructed shadow detail."),
+                io.Float.Input("highlight_headroom_stops", default=0.0, min=-2.0, max=4.0, step=0.1, optional=True,
+                               tooltip="dual_end_32bit_creative: creative highlight expansion (+EV) strictly above "
+                                       "1.0x diffuse white (leaves midtones untouched)."),
+                io.Float.Input("highlight_color_purity", default=0.35, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="dual_end_32bit_creative: restores rich hue saturation inside >1.0x super-white "
+                                       "highlights (fire, neon, sunset, speculars) instead of washing to chalky white."),
+                io.Float.Input("shadow_depth", default=1.0, min=0.5, max=2.0, step=0.05, optional=True,
+                               tooltip="dual_end_32bit_creative: 32-bit deep shadow roll-off gamma (>1 deepens rich "
+                                       "blacks, <1 lifts deep shadow detail cleanly)."),
             ],
             outputs=[io.Image.Output("image", tooltip="Linear HDR at the 'regen' resolution (sRGB-decoded regen x "
                                                       "upsampled gain), one frame per input frame; not clamped. Save "
@@ -464,23 +480,49 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
     @classmethod
     def execute(cls, draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3, hybrid_mode="full_gain",
                 mask_threshold=2.0, mask_grow_px=6, mask_blur_sigma=10.0, sdr_clip_mask=False,
-                dither=False) -> io.NodeOutput:
-        out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
+                dither=False, black_floor_clean=0.55, shadow_blend_knee=0.04,
+                highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0) -> io.NodeOutput:
         mode = hybrid_mode or "full_gain"
-        if mode != "full_gain":
+        if mode == "dual_end_32bit_creative":
+            d = _img(draft_hdr, "draft_hdr")
             r = _img(regen, "regen")
-            frames, cover = [], 0.0
+            if d.shape[0] != r.shape[0]:
+                raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, base {r.shape[0]}")
+            frames, first = [], ""
             with torch.no_grad():
-                for i in range(out.shape[0]):
-                    _c2c_interrupt_check()  # L9.525 Stop button
-                    m = hybrid_mask(out[i:i + 1], r[i:i + 1], mask_threshold, mask_grow_px, mask_blur_sigma,
-                                    bool(sdr_clip_mask))
-                    cover += float(m.mean())
-                    frames.append(hybrid_composite(out[i:i + 1], r[i:i + 1], mode, m))
+                for i in range(d.shape[0]):
+                    _c2c_interrupt_check()
+                    o, rep = HM.dual_end_creative_hdr_32bit(
+                        d[i:i + 1], r[i:i + 1],
+                        white_knee=min(0.95, max(0.55, 0.85)),
+                        black_knee=float(shadow_blend_knee),
+                        black_floor_clean=float(black_floor_clean),
+                        shadow_depth=float(shadow_depth),
+                        highlight_headroom_stops=float(highlight_headroom_stops),
+                        highlight_color_purity=float(highlight_color_purity),
+                        radius=int(radius),
+                        guide_eps=float(guide_eps),
+                    )
+                    frames.append(o)
+                    first = first or rep
             out = torch.cat(frames).contiguous()
-            report += (f"\nhybrid {mode}: mask > {float(mask_threshold):g} linear, grow {int(mask_grow_px)} px, "
-                       f"blur {float(mask_blur_sigma):g}, sdr clip {'on' if sdr_clip_mask else 'off'}; mask covers "
-                       f"{cover / max(1, out.shape[0]) * 100:.2f} % of the area; output {_stats(out)}")
+            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
+        else:
+            out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
+            if mode != "full_gain":
+                r = _img(regen, "regen")
+                frames, cover = [], 0.0
+                with torch.no_grad():
+                    for i in range(out.shape[0]):
+                        _c2c_interrupt_check()  # L9.525 Stop button
+                        m = hybrid_mask(out[i:i + 1], r[i:i + 1], mask_threshold, mask_grow_px, mask_blur_sigma,
+                                        bool(sdr_clip_mask))
+                        cover += float(m.mean())
+                        frames.append(hybrid_composite(out[i:i + 1], r[i:i + 1], mode, m))
+                out = torch.cat(frames).contiguous()
+                report += (f"\nhybrid {mode}: mask > {float(mask_threshold):g} linear, grow {int(mask_grow_px)} px, "
+                           f"blur {float(mask_blur_sigma):g}, sdr clip {'on' if sdr_clip_mask else 'off'}; mask covers "
+                           f"{cover / max(1, out.shape[0]) * 100:.2f} % of the area; output {_stats(out)}")
         if dither:
             out = tpdf_dither16(out).contiguous()
             report += "\ndither: TPDF +/-1 half-float step"
