@@ -355,8 +355,16 @@ def make_lip_steering_hook(
             eff_steer = float(lip_flow_steer) + float(state["auto_steer"])
 
             out_vid = den_vid
+            # ComfyUI's BasicGuider (cond_scale == 1.0, uncond=None) still populates args["uncond_denoised"]
+            # with an all-zero tensor! Only treat uncond_denoised as a real CFG delta when CFG > 1 AND uncond is present.
+            has_real_uncond = (
+                args.get("uncond") is not None
+                and float(args.get("cond_scale", 1.0)) > 1.0 + 1e-4
+                and args.get("cond_denoised") is not None
+                and args.get("uncond_denoised") is not None
+            )
             # 1) OmniSync DS-CFG (spatially localized mouth CFG boost)
-            if eff_boost > 1e-6 and args.get("cond_denoised") is not None and args.get("uncond_denoised") is not None:
+            if eff_boost > 1e-6 and has_real_uncond:
                 cond_vid, _ = split_video(args["cond_denoised"], shapes, unpack_fn, pack_fn)
                 uncond_vid, _ = split_video(args["uncond_denoised"], shapes, unpack_fn, pack_fn)
                 out_vid = apply_omnisync_dscfg(out_vid, cond_vid, uncond_vid, expr_m, eff_boost, vel_t)
@@ -383,9 +391,9 @@ def make_lip_steering_hook(
                 state["last_r"] = r_val
                 boosted = False
                 if r_val is not None and r_val < 0.70:
-                    # Only auto-boost CFG delta when CFG > 1 (uncond_denoised available); never silently jack up
-                    # lip_flow_steer with human driving latents, which erases creature/prosthetic anatomy past f22!
-                    if args.get("uncond_denoised") is not None:
+                    # Only auto-boost CFG delta when CFG > 1 AND real uncond is active; under BasicGuider (cfg=1)
+                    # uncond_denoised is all-zeros, so cond - uncond = cond and would blow up latents by +45%/step!
+                    if has_real_uncond:
                         state["auto_boost"] = min(1.5, state["auto_boost"] + 0.45)
                         boosted = True
                 log.info(

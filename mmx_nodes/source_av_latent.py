@@ -92,7 +92,10 @@ def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
                                                       spatial_method="mean", temporal_method="max",
                                                       grow_spatial=0, grow_temporal=0, vae=video_vae)
         cov = (out_cov.args[0] if hasattr(out_cov, "args") else out_cov[0]).float()
-        core = (m >= 0.95).float()
+        # Keep every latent token with >= 35% active mask at full 1.0 so DifferentialDenoise never freezes
+        # interior subject geometry (e.g. upper simian muzzle) to the driving plate during high-sigma layout steps;
+        # only the outermost feathered skirt (< 0.35) remains as partial tokens for a smooth seam transition.
+        core = (m >= 0.35).float()
         out_core = MiniMaxH3_MaskToLatentSpace.execute(masks=core, compression={"compression": "auto"},
                                                        spatial_method="max", temporal_method="max",
                                                        grow_spatial=0, grow_temporal=0, vae=video_vae)
