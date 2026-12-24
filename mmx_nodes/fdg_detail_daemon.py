@@ -17,10 +17,31 @@ from mmx_utils.fdg_detail_daemon import make_fdg_post_cfg_hook, perturb_sigmas_d
 
 def _pack_unpack():
     try:
-        from comfy.nested_tensor import pack_latents, unpack_latents
+        from comfy.utils import pack_latents, unpack_latents
         return pack_latents, unpack_latents
     except Exception:  # noqa: BLE001
-        return (lambda xs: (xs[0], [tuple(x.shape) for x in xs])), (lambda x, s: [x])
+        import math
+        import torch
+
+        def _fallback_pack(xs):
+            shapes = [tuple(x.shape) for x in xs]
+            if len(xs) == 1:
+                return xs[0], shapes
+            flat = [x.reshape(x.shape[0], 1, -1) for x in xs]
+            return torch.cat(flat, dim=-1), shapes
+
+        def _fallback_unpack(packed, shapes):
+            if not shapes or len(shapes) == 1:
+                return [packed]
+            b = packed.shape[0]
+            out, off = [], 0
+            for sh in shapes:
+                n = math.prod(sh[1:]) if len(sh) > 1 else 1
+                out.append(packed[:, :, off:off + n].reshape(b, *sh[1:]))
+                off += n
+            return out
+
+        return _fallback_pack, _fallback_unpack
 
 
 class MiniMaxH3_FDG(io.ComfyNode):
