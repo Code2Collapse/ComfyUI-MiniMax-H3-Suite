@@ -322,7 +322,7 @@ def build_config(*, name: str, dataset_folder: str, output_dir: str, steps: int 
         if loc.get("audio_vae_path"):
             model_kwargs["audio_vae_path"] = loc["audio_vae_path"]
         if loc.get("te_name_or_path"):
-            model_cfg["te_name_or_path"] = loc["te_name_or_path"]
+            model_kwargs["text_encoder_path"] = loc["te_name_or_path"]
             if loc["te_name_or_path"].endswith("_bf16.safetensors"):
                 model_cfg["qtype_te"] = "qfloat8"
     return {
