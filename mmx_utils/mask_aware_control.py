@@ -347,7 +347,8 @@ def apply_lip_boost(
     When lip_rows is None or lip_boost_strength == 1.0 (default), returns `gate` unchanged (byte-identical).
     """
     boost = float(lip_boost_strength)
-    if lip_rows is None or (abs(boost - 1.0) < 1e-6 and frame_weights is None):
+    # 1.0 = off (byte-identical) even when lip_motion_json is wired: the curve only modulates a real boost.
+    if lip_rows is None or abs(boost - 1.0) < 1e-6:
         return gate
     update = img_update.to(torch.bool)
     n_gen = int(update.sum())

@@ -301,6 +301,7 @@ def make_lip_steering_hook(
         "auto_steer": 0.0,
         "last_r": None,
         "sig_cache": {},
+        "prev_sigma": None,
     }
 
     def _warn_once(k: str, msg: str) -> None:
@@ -314,6 +315,15 @@ def make_lip_steering_hook(
             model = args["model"]
             sigma = args["sigma"]
             sigma_v = float(sigma[0].item()) if isinstance(sigma, torch.Tensor) else float(sigma)
+            # L9.650: sigma only falls within one sampling run; a rise means a new run (re-queue, second
+            # KSampler, next window) on the cached MODEL -> reset the per-run Live QC state.
+            prev = state["prev_sigma"]
+            if prev is not None and sigma_v > prev + 1e-6:
+                state["qc_done"] = False
+                state["auto_boost"] = 0.0
+                state["auto_steer"] = 0.0
+                state["last_r"] = None
+            state["prev_sigma"] = sigma_v
             ms = getattr(model, "model_sampling", None)
             if ms is not None:
                 s_hi = float(ms.percent_to_sigma(start_percent))

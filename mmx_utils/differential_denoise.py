@@ -149,6 +149,15 @@ def dual_clock_step_mask(
             ml = ml.unsqueeze(1)
         if tuple(ml.shape[2:]) != tuple(base.shape[2:]):
             ml = torch.nn.functional.interpolate(ml, size=tuple(base.shape[2:]), mode="bilinear", align_corners=False)
+        # L9.650: reconcile the batch/frame count too (a mismatched T raised inside the denoise-mask fn).
+        if ml.shape[1] != 1 and ml.shape[1] != base.shape[1]:
+            ml = ml[:, :1]
+        if ml.shape[0] != 1 and ml.shape[0] != base.shape[0]:
+            n, c, h, w = ml.shape
+            ml = torch.nn.functional.interpolate(
+                ml.permute(1, 2, 3, 0).reshape(1, c * h * w, n), size=int(base.shape[0]), mode="linear",
+                align_corners=False,
+            ).reshape(c, h, w, -1).permute(3, 0, 1, 2)
     elif base.ndim == 3:
         if ml.ndim == 2:
             ml = ml[None]
