@@ -83,8 +83,11 @@ def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
     halo banding on hazy/lifted-black film plates)."""
     from mmx_nodes.mask_to_latent import MiniMaxH3_MaskToLatentSpace  # noqa: WPS433
     m = mask.float()
-    soft_share = float(((m > 0.05) & (m < 0.95)).float().mean().item())
-    if soft_share > 0.002:
+    active_px = float((m > 0.05).float().sum().item())
+    soft_px = float(((m > 0.05) & (m < 0.95)).float().sum().item())
+    # Measure feathered share RELATIVE to active mask pixels so small localized face/mouth masks (~2% of 4K frame)
+    # still trigger soft-edge gradient pooling instead of falling below a whole-frame threshold!
+    if active_px > 0.0 and (soft_px / active_px) > 0.05:
         out_cov = MiniMaxH3_MaskToLatentSpace.execute(masks=m, compression={"compression": "auto"},
                                                       spatial_method="coverage", temporal_method="max",
                                                       grow_spatial=0, grow_temporal=0, vae=video_vae)

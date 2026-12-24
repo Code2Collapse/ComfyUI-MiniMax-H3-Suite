@@ -320,10 +320,16 @@ def make_lip_steering_hook(
                 s_lo = float(ms.percent_to_sigma(end_percent))
                 if not (s_lo <= sigma_v <= s_hi):
                     return denoised
-                # Approximate step progress 0..1 using model's timestep space (handles H3 shift=12 properly!)
-                t_cur = float(ms.timestep(torch.tensor(sigma_v)).item())
-                t_max = max(1e-5, float(ms.timestep(torch.tensor(float(ms.sigma_max))).item()))
-                progress = max(0.0, min(1.0, 1.0 - t_cur / t_max))
+                # Invert H3's flow shift (e.g. shift=12) via sigma_to_t so progress tracks true step fraction 0..1
+                # (raw 1 - timestep/t_max stays <= 0.25 at 80% of steps under shift=12, starving Live Lip QC!).
+                shift = float(getattr(ms, "shift", 1.0) or 1.0)
+                if shift > 1.0 + 1e-4:
+                    from .sigma_schedule import sigma_to_t
+                    progress = max(0.0, min(1.0, 1.0 - float(sigma_to_t(sigma_v, shift))))
+                else:
+                    t_cur = float(ms.timestep(torch.tensor(sigma_v)).item())
+                    t_max = max(1e-5, float(ms.timestep(torch.tensor(float(ms.sigma_max))).item()))
+                    progress = max(0.0, min(1.0, 1.0 - t_cur / t_max))
             else:
                 progress = max(0.0, min(1.0, 1.0 - sigma_v))
 
