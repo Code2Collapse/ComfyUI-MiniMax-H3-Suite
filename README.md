@@ -1670,3 +1670,4 @@ Outputs are unchanged: measured bit-identical against the previous code.
 ## Fix 2026-12-24: digit-named movies load as video (L9.651)
 
 - The shared video core now loads a movie whose name ends in digits (for example `SC_78_xxx_crp_3164.mov`) as a video instead of an image sequence that OpenImageIO cannot read. Image sequences still group. Defaults unchanged.
+- (L9.648, 2026-12-25) MiniMaxH3_DriftQC now releases its RAFT flow model after use, so it no longer keeps about 1.4 GB of VRAM (measured 1396 MB -> 32 MB on an RTX PRO 6000). Outputs are bit-identical; inputs and defaults are unchanged. HARDWARE VERIFIED.
