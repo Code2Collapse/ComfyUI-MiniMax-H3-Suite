@@ -597,7 +597,14 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
 
     def load(i):
         x, y, w, h = rects[i]
-        plate = originals[i, y:y + h, x:x + w, :]
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(iw, x + w), min(ih, y + h)
+        plate_valid = originals[i, y0:y1, x0:x1, :]
+        if (x0, y0, x1, y1) != (x, y, x + w, y + h):
+            pl_pad = (x0 - x, (x + w) - x1, y0 - y, (y + h) - y1)
+            plate = F.pad(plate_valid.movedim(-1, 0)[None], pl_pad, mode="replicate")[0].movedim(0, -1)
+        else:
+            plate = plate_valid
         ew, eh = expected_crop_size(boxes[i], w, h)
         src, margins = recover_vae_crop(crops[i], ew, eh, lambda: resize_image(plate, ew, eh).to(crops.device))
         gen, plate = resize_image(src, w, h).to(dev).float(), plate.to(dev).float()
@@ -623,8 +630,9 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     for i in range(n):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = rects[i]
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(iw, x + w), min(ih, y + h)
         plate, gen, m, margins = load(i)
-        region = out[i, y:y + h, x:x + w, :]
+        region = out[i, y0:y1, x0:x1, :]
         alpha = plain = protect_alpha(protect, h, w, x, y, ih, iw, feather, m, dev, torch.float32)
         new = gen
         if s.strength > 0 and bool(model["known"][i]):
@@ -635,17 +643,14 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
                                               align_corners=False)[0].movedim(0, -1)
             new = add_lab(gen, lab, delta * s.strength)
             # Lifted-black shadow floor preservation (VFX hazy/Log/foggy film plates):
-            # Diffusion models frequently crush dark beard/hair/shadow blacks inside the edit mask below the
-            # plate's lifted atmospheric black floor, causing a visible dark color band at the mask boundary.
-            # Measure 5th-percentile linear RGB black floor of the plate's untouched ring vs edited darks and
-            # smoothly lift ONLY crushed shadows (exp(-luma/0.06)), leaving skin midtones & highlights untouched.
-            if m is not None and bool((m > 0.5).any()) and bool((m < 0.05).any()):
+            # Compare plate vs generated 5th-percentile linear RGB black floor strictly on the SAME outside ring
+            # (ring_sel), so a dark subject (hair/suit) against a bright sky NEVER gets milky fog injected!
+            if m is not None and bool((m < 0.05).any()):
                 pl_lin = srgb_to_linear(plate[..., :3])
                 nw_lin = srgb_to_linear(new[..., :3])
                 ring_sel = (m < 0.05)
-                edit_sel = (m > 0.5)
                 pl_dark = pl_lin[ring_sel]
-                nw_dark = nw_lin[edit_sel]
+                nw_dark = nw_lin[ring_sel]
                 if pl_dark.shape[0] >= 64 and nw_dark.shape[0] >= 64:
                     # Subsample to <= 8192 px for fast exact quantile on GPU/CPU
                     pl_sub = pl_dark[:: max(1, pl_dark.shape[0] // 8192)]
@@ -673,11 +678,15 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         def paste(top, a):
             return linear_alpha_blend(plate, top, a)
 
-        done, zero = paste(new, alpha), (alpha <= 0).to(region.device)
+        done_full = paste(new, alpha)
+        sy0, sy1, sx0, sx1 = y0 - y, y1 - y, x0 - x, x1 - x
+        done = done_full[sy0:sy1, sx0:sx1]
+        alpha_v = alpha[sy0:sy1, sx0:sx1]
+        zero = (alpha_v <= 0).to(region.device)
         final = torch.where(zero[..., None], region, done.to(region))
         changed = (final - region).abs().amax(-1)
         if s.view != VIEWS[0]:
-            views.append(_view(s.view, paste(gen, plain), done, plate, frames[i]).cpu())
+            views.append(_view(s.view, paste(gen, plain), done_full, plate, frames[i]).cpu())
         f = frames[i]
         if f.weight is not None:
             fixed = correction(f.gen, model, i) + (0.0 if fields[i] is None else fields[i])
@@ -689,13 +698,13 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         ledger.append({
             "frame": i, "box": [x, y, w, h], "crop_px": [int(crops[i].shape[1]), int(crops[i].shape[0])],
             "scale_to_box": [round(w / max(1, int(crops[i].shape[1])), 6), round(h / max(1, int(crops[i].shape[0])), 6)],
-            "preserved_px": int(zero.sum()) + ih * iw - h * w,
-            "blended_px": int(((alpha > 0) & (alpha < 1)).sum()), "replaced_px": int((alpha >= 1).sum()),
+            "preserved_px": int(zero.sum()) + ih * iw - (y1 - y0) * (x1 - x0),
+            "blended_px": int(((alpha_v > 0) & (alpha_v < 1)).sum()), "replaced_px": int((alpha_v >= 1).sum()),
             "max_change_where_preserved": float(changed[zero].max()) if bool(zero.any()) else 0.0,
             "vae_margins_restored": margins, "ring_share": round(f.share, 4),
             "colour_offset_oklab": [round(float(v), 5) for v in model["offset"][i]],
         })
-        out[i, y:y + h, x:x + w, :] = final
+        out[i, y0:y1, x0:x1, :] = final
     cuts = set(shots)
     steps = [(float((b1 - a1).norm()), float((b2 - a2).norm()))
              for (i, a1, a2), (j, b1, b2) in zip(drift, drift[1:]) if j == i + 1 and j not in cuts]

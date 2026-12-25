@@ -490,15 +490,15 @@ def build_preview_strip(images: torch.Tensor, metrics: ColorQCMetrics) -> torch.
         images = images.unsqueeze(0)
     h, w = 48, 256
     canvas = torch.zeros(h, w, 3)
-    x0 = int(metrics.luma_p1 * (w - 1))
-    x99 = int(min(1.0, metrics.luma_p99) * (w - 1))
+    x0 = max(0, min(w - 1, int(metrics.luma_p1 * (w - 1))))
+    x99 = max(x0, min(w - 1, int(min(1.0, metrics.luma_p99) * (w - 1))))
     canvas[8:16, x0 : x99 + 1, :] = 0.7
-    clip_w = max(1, int(metrics.clipped_fraction * w))
+    clip_w = max(1, min(w, int(metrics.clipped_fraction * w)))
     canvas[20:28, :clip_w, 0] = 1.0
-    cf_w = max(1, int(min(1.0, metrics.colourfulness / 109.0) * w))
+    cf_w = max(1, min(w, int(min(1.0, metrics.colourfulness / 109.0) * w)))
     canvas[32:40, :cf_w, 1] = 0.8
     thumb = F.interpolate(
-        images[:1].permute(0, 3, 1, 2),
+        images[:1, ..., :3].permute(0, 3, 1, 2),
         size=(h, min(w // 4, w)),
         mode="bilinear",
         align_corners=False,

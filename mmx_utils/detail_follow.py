@@ -30,7 +30,10 @@ def _need_cv2():
 
 def _normalised(cv2, rgb: np.ndarray, soften: float, spread: float) -> np.ndarray:
     """Grey, softened to a common sharpness, local brightness and contrast removed: light differences are not motion."""
-    grey = cv2.cvtColor(np.clip(rgb[..., :3], 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2GRAY)
+    x = rgb[..., :3].astype(np.float32)
+    # Sign-preserving log1p keeps HDR highlights (>1.0) and footroom (<0.0) alive in the flow proxy.
+    x = np.sign(x) * np.log1p(np.abs(x)) if (float(x.max()) > 1.001 or float(x.min()) < -0.001) else np.clip(x, 0.0, 1.0)
+    grey = cv2.cvtColor(x, cv2.COLOR_RGB2GRAY)
     grey = cv2.GaussianBlur(grey, (0, 0), soften)
     mean = cv2.GaussianBlur(grey, (0, 0), spread)
     dev = np.sqrt(np.maximum(cv2.GaussianBlur((grey - mean) ** 2, (0, 0), spread), 0.0))

@@ -116,8 +116,9 @@ def _rec709_oetf(x):
 
 def _aces_filmic(x):
     """Narkowicz 2015 ACES filmic fit (scene linear -> display linear, 0..1)."""
+    xc = np.minimum(np.maximum(x, 0.0), 1e6).astype(np.float64)
     a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14
-    return np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0)
+    return np.clip((xc * (a * xc + b)) / (xc * (c * xc + d) + e), 0.0, 1.0).astype(np.float32)
 
 
 def parse_params(body) -> tuple[float, float, str]:
@@ -141,7 +142,7 @@ def parse_params(body) -> tuple[float, float, str]:
 
 def tonemap(rgb: np.ndarray, exposure_ev: float, gamma: float, view_transform: str):
     """float [H, W, 3] linear -> (uint8 [H, W, 3], stats dict). NaN/inf are treated as 0 / clipped."""
-    src = np.nan_to_num(np.asarray(rgb, dtype=np.float32), nan=0.0, posinf=np.float32(3.4e38), neginf=0.0)
+    src = np.nan_to_num(np.asarray(rgb, dtype=np.float32), nan=0.0, posinf=np.float32(1e6), neginf=0.0)
     lo = float(src.min()) if src.size else 0.0
     hi = float(src.max()) if src.size else 0.0
     x = src * np.float32(2.0 ** exposure_ev)

@@ -92,9 +92,9 @@ def linear_to_srgb(linear: torch.Tensor) -> torch.Tensor:
 
 def linear_srgb_to_oklab(linear: torch.Tensor) -> torch.Tensor:
     """Linear sRGB [...,3] → Oklab [...,3] (L, a, b)."""
-    dev, dt = _device_dtype(linear)
-    m1 = _matrix_on_device(_M1, dev, dt)
-    m2 = _matrix_on_device(_M2, dev, dt)
+    dev, _ = _device_dtype(linear)
+    m1 = _matrix_on_device(_M1, dev, torch.float32)
+    m2 = _matrix_on_device(_M2, dev, torch.float32)
     lms = torch.matmul(linear.float(), m1.T)
     lms_c = _sign_cbrt(lms)
     return torch.matmul(lms_c, m2.T)
@@ -102,9 +102,9 @@ def linear_srgb_to_oklab(linear: torch.Tensor) -> torch.Tensor:
 
 def oklab_to_linear_srgb(oklab: torch.Tensor) -> torch.Tensor:
     """Oklab [...,3] → linear sRGB [...,3]."""
-    dev, dt = _device_dtype(oklab)
-    m2_inv = _matrix_on_device(_M2_INV, dev, dt)
-    m1_inv = _matrix_on_device(_M1_INV, dev, dt)
+    dev, _ = _device_dtype(oklab)
+    m2_inv = _matrix_on_device(_M2_INV, dev, torch.float32)
+    m1_inv = _matrix_on_device(_M1_INV, dev, torch.float32)
     lms_c = torch.matmul(oklab.float(), m2_inv.T)
     lms = lms_c ** 3
     return torch.matmul(lms, m1_inv.T)

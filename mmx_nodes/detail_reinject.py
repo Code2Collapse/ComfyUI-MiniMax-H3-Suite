@@ -179,7 +179,8 @@ class MiniMaxH3_DetailReinject(io.ComfyNode):
                     _c2c_interrupt_check()  # L9.525 Stop button
                     m = None
                     if mask is not None:
-                        m = mask[min(i, mask.shape[0] - 1)].to(dev)
+                        m_in = mask.unsqueeze(0) if mask.ndim == 2 else mask
+                        m = m_in[min(i, m_in.shape[0] - 1)].to(dev)
                     src = plate[i]
                     if align != ALIGN_NONE:
                         src, m, followed[i] = follow_frame(

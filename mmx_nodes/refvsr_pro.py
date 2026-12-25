@@ -252,27 +252,22 @@ def _lab_approx_to_rgb(lab: torch.Tensor) -> torch.Tensor:
 
 
 def color_match_float32(restored: torch.Tensor, source: torch.Tensor, mode: str) -> torch.Tensor:
-    """Match restored [B, H, W, 3] color distribution to 32-bit float source plate."""
+    """Match restored [B, H, W, 3] color distribution to 32-bit float source plate (unclamped HDR-safe)."""
     if mode == "off":
         return restored.float()
-    eps = 1e-5
-    if mode == "reinhard_lab":
-        r_lab = _rgb_to_lab_approx(restored)
-        s_lab = _rgb_to_lab_approx(source)
-        r_mu = r_lab.mean(dim=(1, 2), keepdim=True)
-        r_sd = r_lab.std(dim=(1, 2), keepdim=True).clamp(min=eps)
-        s_mu = s_lab.mean(dim=(1, 2), keepdim=True)
-        s_sd = s_lab.std(dim=(1, 2), keepdim=True).clamp(min=eps)
-        matched = (r_lab - r_mu) * (s_sd / r_sd) + s_mu
-        return _lab_approx_to_rgb(matched).clamp(min=0.0)
-    # mean_std in 32-bit float RGB
-    r = restored.float()
-    s = source.float()
-    r_mu = r.mean(dim=(1, 2), keepdim=True)
-    r_sd = r.std(dim=(1, 2), keepdim=True).clamp(min=eps)
-    s_mu = s.mean(dim=(1, 2), keepdim=True)
-    s_sd = s.std(dim=(1, 2), keepdim=True).clamp(min=eps)
-    return ((r - r_mu) * (s_sd / r_sd) + s_mu).clamp(min=0.0)
+    try:
+        from mmx_utils import colour_lock as _CL
+        m_name = "local" if mode == "reinhard_lab" else "global"
+        return _CL.lock(restored.float(), source.float(), 1.0, method=m_name)
+    except Exception:  # noqa: BLE001
+        eps = 1e-5
+        r = restored.float()
+        s = source.float()
+        r_mu = r.mean(dim=(1, 2), keepdim=True)
+        r_sd = r.std(dim=(1, 2), keepdim=True).clamp(min=eps)
+        s_mu = s.mean(dim=(1, 2), keepdim=True)
+        s_sd = s.std(dim=(1, 2), keepdim=True).clamp(min=eps)
+        return (r - r_mu) * (s_sd / r_sd) + s_mu
 
 
 def _align_mask_bhw1(mask: torch.Tensor | None, b: int, h: int, w: int, device: torch.device) -> torch.Tensor | None:
@@ -291,7 +286,7 @@ def _align_mask_bhw1(mask: torch.Tensor | None, b: int, h: int, w: int, device: 
     elif int(m.shape[0]) > b:
         m = m[:b]
     if int(m.shape[1]) != h or int(m.shape[2]) != w:
-        m = lanczos_resize(m, w, h)
+        m = F.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False).squeeze(1)
     return m.clamp(0.0, 1.0).unsqueeze(-1)
 
 
@@ -304,21 +299,20 @@ def composite_vfx_finish(
     protect_mask: torch.Tensor | None = None,
     preserve_hdr_highlights: bool = True,
 ) -> torch.Tensor:
-    """Apply 32-bit float color match, HDR highlight preservation, and mask/protect_mask blend."""
+    """Apply 32-bit float color match, edge-aware HDR highlight preservation, and mask/protect_mask blend."""
     src = source_upscaled_bhwc.float()
     res = restored_bhwc.to(device=src.device, dtype=torch.float32)
 
-    # Extract HDR super-white residual (> 1.0) before color-matching in SDR range
-    hdr_residual = None
-    if preserve_hdr_highlights and float(src.max()) > 1.0001:
-        hdr_residual = (src - 1.0).clamp(min=0.0)
-        src_sdr = src.clamp(0.0, 1.0)
+    from mmx_utils import hdr_pipe as _HP
+    hdr_state = None
+    if preserve_hdr_highlights and _HP.is_hdr_tensor(src):
+        src_sdr, hdr_state = _HP.compress_hdr_for_sdr(src, input_space="linear_hdr")
     else:
         src_sdr = src
 
     res = color_match_float32(res, src_sdr, color_match)
-    if hdr_residual is not None:
-        res = res + hdr_residual
+    if hdr_state is not None:
+        res = _HP.reexpand_hdr_from_sdr(res, hdr_state, radius=8, guide_eps=1e-3)
 
     b, h, w = int(src.shape[0]), int(src.shape[1]), int(src.shape[2])
     weight = torch.full((b, h, w, 1), float(max(0.0, min(1.0, blend_strength))), device=src.device, dtype=torch.float32)
@@ -392,12 +386,12 @@ def _write_images_to_mp4(images_bhwc: torch.Tensor, mp4_path: Path, fps: float) 
 
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
-        # Write 16-bit RGB48 raw pipe -> visually lossless high-profile MP4 (crf 10, 10-bit if supported)
+        # Write 16-bit RGB48 raw pipe -> 10-bit 4:4:4 lossless MP4 (fallback 10-bit 4:2:0 crf 10)
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", f"{ew}x{eh}", "-r", f"{float(fps):.4f}",
             "-i", "-",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-pix_fmt", "yuv444p10le",
             "-movflags", "+faststart",
             str(mp4_path),
         ]
@@ -515,7 +509,13 @@ def _worker_env(device: torch.device, profile: str) -> dict[str, str]:
     if device.type == "cuda":
         idx = device.index if device.index is not None else torch.cuda.current_device()
     visible = env.get("CUDA_VISIBLE_DEVICES")
-    env["CUDA_VISIBLE_DEVICES"] = visible.split(",")[idx].strip() if visible is not None else str(idx)
+    if visible is not None and visible.strip():
+        parts_v = [p.strip() for p in visible.split(",") if p.strip()]
+        env["CUDA_VISIBLE_DEVICES"] = parts_v[min(idx, len(parts_v) - 1)] if parts_v else ""
+    elif visible is not None:
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    else:
+        env["CUDA_VISIBLE_DEVICES"] = str(idx)
     if profile == "balanced" and "PYTORCH_CUDA_ALLOC_CONF" not in env:
         env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     env["PYTHONIOENCODING"] = "utf-8"
@@ -814,11 +814,14 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
         with TemporaryDirectory(prefix="mmx-refvsr-", dir=temp_root) as tmp:
             work_dir = Path(tmp)
 
-            # Resolve source frames (32-bit float) and worker input MP4
+            # Resolve source frames (32-bit float) and apply invertible HDR bridge before worker MP4 encode
+            hdr_worker_state = None
             if images is not None:
                 src_frames = images[..., :3].detach().cpu().float()
+                from mmx_utils import hdr_pipe as _HP
+                work_frames, hdr_worker_state = _HP.compress_hdr_for_sdr(src_frames, input_space="auto")
                 source_mp4 = work_dir / "source_plate.mp4"
-                _write_images_to_mp4(src_frames, source_mp4, fps)
+                _write_images_to_mp4(work_frames, source_mp4, fps)
             else:
                 source_mp4 = _video_to_path(video, work_dir)
                 src_frames = _decode_mp4_to_float32(source_mp4)
@@ -886,7 +889,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
 
             device = mm.get_torch_device()
             if device.type == "cuda":
-                mm.free_memory(float("inf"), device)
+                mm.free_memory(16 * 1024 ** 3, device)
                 mm.soft_empty_cache()
 
             env = _worker_env(device, profile)
@@ -909,6 +912,13 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             # 32-bit float Lanczos geometry finalization for both source plate & restored clip
             src_final = apply_geometry_float32(src_frames, geom)
             res_final = apply_geometry_float32(restored_raw, geom)
+            if hdr_worker_state is not None:
+                # Re-expand worker SDR output back to unclamped 32-bit HDR matching src_final geometry
+                from mmx_utils import hdr_pipe as _HP
+                st_out = dict(hdr_worker_state)
+                st_out["pos_src"] = src_final[..., :3].clamp_min(0.0)
+                st_out["neg_src"] = src_final[..., :3].clamp_max(0.0)
+                res_final = _HP.reexpand_hdr_from_sdr(res_final, st_out, radius=8, guide_eps=1e-3)
 
             # 32-bit float VFX finishing (color match, HDR highlight rescue, mask & protect_mask)
             final_images = composite_vfx_finish(
@@ -918,12 +928,13 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                 blend_strength=blend_strength,
                 mask=mask,
                 protect_mask=protect_mask,
-                preserve_hdr_highlights=preserve_hdr_highlights,
+                preserve_hdr_highlights=(preserve_hdr_highlights and hdr_worker_state is None),
             )
 
             # Re-encode finished video if finishing modified the output, else pass worker MP4 bytes
             finishing_active = (
-                color_match != "off"
+                hdr_worker_state is not None
+                or color_match != "off"
                 or blend_strength < 0.999
                 or mask is not None
                 or protect_mask is not None

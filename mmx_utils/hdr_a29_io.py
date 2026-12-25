@@ -206,10 +206,18 @@ def read_exr(path, backend: str = "auto") -> np.ndarray:
         import Imath
         f = _openexr().InputFile(path)
         try:
-            dw = f.header()["dataWindow"]
+            header = f.header()
+            dw = header["dataWindow"]
             w, h = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1
+            chans = set(header.get("channels", {}).keys())
             ft = Imath.PixelType(Imath.PixelType.FLOAT)
-            a = np.stack([np.frombuffer(f.channel(c, ft), np.float32).reshape(h, w) for c in "RGB"], -1)
+            if all(c in chans for c in ("R", "G", "B")):
+                a = np.stack([np.frombuffer(f.channel(c, ft), np.float32).reshape(h, w) for c in "RGB"], -1)
+            elif "Y" in chans:
+                y = np.frombuffer(f.channel("Y", ft), np.float32).reshape(h, w)
+                a = np.repeat(y[..., None], 3, -1)
+            else:
+                raise RuntimeError(f"OpenEXR file {path} has unsupported channels: {sorted(chans)}")
         finally:
             f.close()
     return np.ascontiguousarray(a, dtype=np.float32)

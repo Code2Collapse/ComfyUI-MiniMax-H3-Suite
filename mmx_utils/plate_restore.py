@@ -353,19 +353,21 @@ def _median_filter_coeffs(coeffs: list[torch.Tensor], i: int, window: int = _TEM
 
 
 def _temporal_lag(ring_means: list[float], plate_means: list[float]) -> int:
-    if len(ring_means) < 2:
+    if len(ring_means) < 3 or len(plate_means) < 3:
         return 0
-    diffs = [r - p for r, p in zip(ring_means, plate_means)]
+    # ring_means stores mean(plate_luma - gen_luma) on the untouched ring; recover gen_means = plate_means - ring_means.
+    gen_means = [p - r for r, p in zip(ring_means, plate_means)]
+    n = min(len(gen_means), len(plate_means))
     best_lag, best_var = 0, float("inf")
     for lag in range(-3, 4):
         aligned = []
-        for t in range(len(diffs)):
-            u = t + lag
-            if 0 <= u < len(diffs):
-                aligned.append(diffs[t] - diffs[u])
+        for t in range(n):
+            u = t - lag
+            if 0 <= u < n:
+                aligned.append(gen_means[t] - plate_means[u])
         if len(aligned) < 2:
             continue
-        v = float(torch.tensor(aligned, dtype=torch.float32).var().item())
+        v = float(torch.tensor(aligned, dtype=torch.float32).var(unbiased=False).item())
         if v < best_var:
             best_var = v
             best_lag = lag

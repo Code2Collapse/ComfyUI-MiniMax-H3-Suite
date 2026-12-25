@@ -61,7 +61,7 @@ def _box_blur_hw(x: torch.Tensor, radius: int) -> torch.Tensor:
     kv = torch.ones(1, 1, k, 1, device=x.device, dtype=t.dtype) / k
     t = F.conv2d(F.pad(t, (radius, radius, 0, 0), mode="reflect"), kh)
     t = F.conv2d(F.pad(t, (0, 0, radius, radius), mode="reflect"), kv)
-    return t.squeeze()
+    return t.squeeze(0).squeeze(0)
 
 
 def _frame_mad(x: torch.Tensor) -> float:
@@ -127,7 +127,8 @@ def _impulse_mask_frame(
     h, w, c = frame.shape
     s = float(impulse)
     k = _IMPULSE_K[0] + (_IMPULSE_K[1] - _IMPULSE_K[0]) * s + k_spatial_extra
-    floor = _IMPULSE_FLOOR[0] + (_IMPULSE_FLOOR[1] - _IMPULSE_FLOOR[0]) * s
+    scale = max(1.0, float(frame[..., :3].abs().max().item())) if frame.numel() else 1.0
+    floor = (_IMPULSE_FLOOR[0] + (_IMPULSE_FLOOR[1] - _IMPULSE_FLOOR[0]) * s) * scale
     damage = torch.zeros(h, w, dtype=torch.bool, device=frame.device)
     for ch in range(min(c, 3)):
         img = frame[..., ch].float()
@@ -359,6 +360,12 @@ def repair_frames(
             raise ValueError(f"H3 Pixel Repair: the mask has {int(restrict.shape[0])} frames and the images {n} - give "
                              "one mask per frame, or a single mask for all.")
         restrict = restrict[:n].to(out_dev)
+        if restrict.ndim == 2:
+            restrict = restrict.unsqueeze(0).expand(n, -1, -1)
+        if restrict.shape[-2:] != (h, w):
+            restrict = F.interpolate(
+                restrict.float().unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False
+            ).squeeze(1)
 
     out = images.clone()
     damage_full = torch.zeros(n, h, w, dtype=torch.float32, device=out_dev)

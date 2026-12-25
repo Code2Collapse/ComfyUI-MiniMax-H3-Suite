@@ -138,6 +138,7 @@ def _rgb_nchw(frames: torch.Tensor) -> torch.Tensor:
 
 def cover_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
     """[T,H,W,C] -> [T,height,width,3]: scale to cover, centre crop, clamp 0..1."""
+    is_hdr = bool(frames.numel() and (float(frames.max()) > 1.01 or float(frames.min()) < -1e-3))
     out = []
     for i in range(0, frames.shape[0], RESIZE_CHUNK):
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -148,17 +149,20 @@ def cover_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
         if (sh, sw) != (h, w):
             x = F.interpolate(x, size=(sh, sw), mode="bilinear", align_corners=False, antialias=scale < 1.0)
         top, left = (sh - height) // 2, (sw - width) // 2
-        out.append(x[..., top:top + height, left:left + width].movedim(1, -1).clamp(0.0, 1.0))
+        part = x[..., top:top + height, left:left + width].movedim(1, -1)
+        out.append(part if is_hdr else part.clamp(0.0, 1.0))
     return torch.cat(out, 0).contiguous()
 
 
 def stretch_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
+    is_hdr = bool(frames.numel() and (float(frames.max()) > 1.01 or float(frames.min()) < -1e-3))
     out = []
     for i in range(0, frames.shape[0], RESIZE_CHUNK):
         _c2c_interrupt_check()  # L9.525 Stop button
         x = _rgb_nchw(frames[i:i + RESIZE_CHUNK])
         x = F.interpolate(x, size=(int(height), int(width)), mode="bilinear", align_corners=False, antialias=True)
-        out.append(x.movedim(1, -1).clamp(0.0, 1.0))
+        part = x.movedim(1, -1)
+        out.append(part if is_hdr else part.clamp(0.0, 1.0))
     return torch.cat(out, 0).contiguous()
 
 

@@ -62,7 +62,7 @@ class RotaryEmbeddingND(nn.Module):
         self.register_buffer("inv_freq", 1 / rotary_base ** torch.arange(0, 1, 2 * n_dim / dim, dtype=torch.float32), persistent=False)
 
     def forward(self, ids):
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast(ids.device.type, enabled=False):
             angles = 2.0 * math.pi * ids[:, :, :, None] * self.inv_freq.to(ids.device)[None, None, None, :]
             angles = angles.flatten(2, 3).tile(2).unsqueeze(2)
             return torch.cos(angles).to(ids.dtype), torch.sin(angles).to(ids.dtype)
@@ -240,10 +240,10 @@ class NonCausalViTDecoder(nn.Module):
         dev = z.device
         tb, ws = self.block, self.window
         nb = (T + tb - 1) // tb                                     # native blocks
-        compute_dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else z.dtype
+        compute_dtype = torch.get_autocast_dtype(z.device.type) if torch.is_autocast_enabled(z.device.type) else z.dtype
         raw = z.float() * self.latents_std.view(1, 1, -1, 1, 1) + self.latents_mean.view(1, 1, -1, 1, 1)
         raw = self.post_quant_conv(raw.transpose(1, 2))
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast(z.device.type, enabled=False):
             x = self.x_embedder(raw.permute(0, 2, 3, 4, 1).float())   # B,T,H,W,D
         x = x.to(compute_dtype)
         D = x.shape[-1]
@@ -254,7 +254,7 @@ class NonCausalViTDecoder(nn.Module):
         for li, blk in enumerate(self.blocks):
             x, g = self._layer(li, blk, x, g)
         x = self.norm_out(x)
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast(z.device.type, enabled=False):
             out = self.proj_out(x.float())                                  # B,T,H,W,3*4*16*16
         out = out.view(B, T, H, W, OUT_CH, PATCH_T, PATCH, PATCH).permute(0, 4, 1, 5, 2, 6, 3, 7)
         out = out.reshape(B, OUT_CH, T * PATCH_T, H * PATCH, W * PATCH)

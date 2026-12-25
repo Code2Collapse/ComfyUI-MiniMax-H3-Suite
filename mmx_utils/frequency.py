@@ -63,7 +63,8 @@ def frequency_separate(
     """Return (low_freq, detail) in NCHW. detail is divide-ratio or subtract-residual."""
     src = to_nchw(image)
     lf = low_freq(src, method=method, radius=radius)
-    safe = lf.abs() + float(eps)
+    # Sign-preserving safe denominator so negative HDR values round-trip exactly under divide mode.
+    safe = torch.where(lf >= 0.0, lf + float(eps), lf - float(eps))
     if mode.lower() == "subtract":
         detail = src - lf
     else:
@@ -79,7 +80,7 @@ def frequency_combine(
 ) -> torch.Tensor:
     if mode.lower() == "subtract":
         return low_freq_nchw + detail_nchw
-    return low_freq_nchw * detail_nchw.clamp(min=0.0)
+    return low_freq_nchw * detail_nchw
 
 
 _GAUSS5_1D = torch.tensor([1.0, 4.0, 6.0, 4.0, 1.0], dtype=torch.float32) / 16.0
@@ -169,7 +170,8 @@ def detail_reinject_frame(
     if mode.lower() == "subtract":
         combined = lf_g + (p - lf)
     else:
-        combined = lf_g * (p / (lf.abs() + float(eps)))
+        safe = torch.where(lf >= 0.0, lf + float(eps), lf - float(eps))
+        combined = lf_g * (p / safe)
     target = g + (combined - g) * float(strength)
     out = g.clone()
     if mask is not None:

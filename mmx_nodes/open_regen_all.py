@@ -50,6 +50,7 @@ from mmx_nodes import latent_upscale_model as LU  # noqa: E402
 from mmx_nodes import open_regen as OR  # noqa: E402
 from mmx_utils import colour_lock as CL  # noqa: E402
 from mmx_utils import h3_aspect as A  # noqa: E402
+from mmx_utils import hdr_pipe as HP  # noqa: E402
 from mmx_utils import open_regen_core as core  # noqa: E402
 from mmx_utils import open_regen_ic as R  # noqa: E402
 
@@ -68,7 +69,7 @@ def _out(node_output):
     return node_output.args if hasattr(node_output, "args") else node_output
 
 
-def _resize_frames(frames, w, h, chunk=16):
+def _resize_frames(frames, w, h, chunk=16, clamp_sdr=True):
     """[N, H, W, C] -> [N, h, w, 3]: cover-scale (bilinear, antialiased when shrinking) + centre crop."""
     src_h, src_w = int(frames.shape[1]), int(frames.shape[2])
     if (src_w, src_h) == (w, h):
@@ -80,7 +81,10 @@ def _resize_frames(frames, w, h, chunk=16):
         part = frames[s:s + chunk, :, :, :3].movedim(-1, 1).to(torch.float32)
         part = F.interpolate(part, size=(sh, sw), mode="bilinear", align_corners=False,
                              antialias=sw < src_w or sh < src_h)
-        out.append(part[:, :, y0:y0 + h, x0:x0 + w].clamp(0, 1).movedim(1, -1))
+        cropped = part[:, :, y0:y0 + h, x0:x0 + w]
+        if clamp_sdr:
+            cropped = cropped.clamp(0, 1)
+        out.append(cropped.movedim(1, -1))
     return torch.cat(out).contiguous()
 
 
@@ -114,11 +118,11 @@ def _intermediate_cells(content_cells, src_cells):
     return max(2, int(round(ch * k / 2)) * 2), max(2, int(round(cw * k / 2)) * 2)
 
 
-def _reference_for_lock(draft, plan, real):
+def _reference_for_lock(draft, plan, real, clamp_sdr=True):
     """The draft placed like the output (same crop / pad), for the colour lock."""
     ref = draft[:real]
     ch, cw = plan.content_cells
-    ref = _resize_frames(ref, cw * 16, ch * 16) if plan.mode in ("crop", "pad") else ref
+    ref = _resize_frames(ref, cw * 16, ch * 16, clamp_sdr=clamp_sdr) if plan.mode in ("crop", "pad") else ref
     if plan.mode == "crop":
         (oh, ow), (oy, ox) = plan.out_cells, plan.offset_cells
         ref = ref[:, oy * 16:(oy + oh) * 16, ox * 16:(ox + ow) * 16]
@@ -201,10 +205,11 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
     return vae.decode(video), note
 
 
-def _decode(samples, decoder, fast_vae_name, vae, precision=None):
+def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True):
     video, _ = OR._h3_video(samples, "H3 Open Regen decode")
     if decoder == DECODERS[1]:
-        images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae)
+        images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae,
+                                     clamp_output=clamp_output)
         if precision == DECODE_PRECISIONS[1]:
             rep += "; fp32 decode NOT applied (the fast decoder has no precision switch)"
         return images, rep
@@ -220,7 +225,8 @@ def _decode(samples, decoder, fast_vae_name, vae, precision=None):
 def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
         custom_ratio, fit, anchor, upscaler, max_frames=0, seed=REGEN_SEED, decoder=DECODERS[0],
         fast_vae_name="", colour_lock=1.0, upscale_precision="bf16", save_latent=False, audio=None,
-        lora_dtype="bf16", sampler_fn=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0]):
+        lora_dtype="bf16", sampler_fn=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
+        input_space="auto", scale=2.0):
     """The whole pipeline; returns (images, audio, latent, report). `sampler_fn` is injectable for tests."""
     choice = mode.get("mode") if isinstance(mode, dict) else mode
     if choice not in (MODE_REGEN, MODE_IC):
@@ -235,11 +241,33 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     if not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[0] == 0:
         raise ValueError("H3 Open Regen: no frames - connect the draft's IMAGE batch")
 
-    # 1. draft: 24 fps, own aspect on the 32 px grid at the 768p area, 17k+5 frames
-    cw, chh = draft_canvas(int(images.shape[2]), int(images.shape[1]))
-    frames = _resize_frames(images, cw, chh)
+    # 1. draft: resample/truncate BEFORE resizing to save RAM; apply invertible 32-bit HDR bridge if HDR
+    in_n = int(images.shape[0])
+    fps_f = float(fps)
+    if fps_f > 0 and abs(fps_f - core.FPS) > 1e-3:
+        if ic:
+            out_n = max(1, int(in_n * core.FPS / fps_f))
+            while out_n > 1 and int((out_n - 1) * fps_f / core.FPS) >= in_n:
+                out_n -= 1
+            sel_idx = [int(i * fps_f / core.FPS) for i in range(out_n)]
+        else:
+            sel_idx = core.resample_indices(in_n, fps_f)
+        if int(max_frames) > 0:
+            sel_idx = sel_idx[:int(max_frames)]
+        images_sel = images[sel_idx]
+    else:
+        images_sel = images[:int(max_frames)] if int(max_frames) > 0 else images
+
+    src_hdr_full = images_sel
+    work_images, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
+    is_hdr_mode = hdr_state is not None
+    if is_hdr_mode:
+        lines.append(f"HDR bridge active ({input_space}): L_max={hdr_state['L_max']:.2f} (32-bit invertible shoulder + guided log2 gain-map)")
+
+    cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
+    frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
     min_real = R.MIN_REAL_FRAMES if ic else 0
-    draft, real, dw, dh, rep = OR.prepare_draft(frames, "keep (snap to 32)", int(max_frames), float(fps),
+    draft, real, dw, dh, rep = OR.prepare_draft(frames, "keep (snap to 32)", int(max_frames), core.FPS,
                                                 fps_map=OR.FPS_MAPS[1] if ic else OR.FPS_MAPS[0],
                                                 min_real_frames=min_real)
     padded = int(draft.shape[0])
@@ -250,8 +278,9 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     src_cells = tuple(int(v) for v in OR._h3_video(latent, "H3 Open Regen")[0].shape[-2:])
     if aspect == "source":   # plan from the draft's TRUE ratio, not the 32 px canvas's rounded one
         aspect, custom_ratio = "custom", f"{int(images.shape[2])}:{int(images.shape[1])}"
+    eff_scale = max(1.0, min(4.0, float(scale if scale is not None else 2.0)))
     try:
-        plan = A.plan(src_cells, size_by, int(width), int(height), 2.0, float(megapixels), aspect, custom_ratio,
+        plan = A.plan(src_cells, size_by, int(width), int(height), eff_scale, float(megapixels), aspect, custom_ratio,
                       fit, anchor)
     except A.SizingError as exc:
         raise ValueError(f"H3 Open Regen: {exc}") from None
@@ -314,18 +343,28 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
         OR.MiniMaxH3_OpenRegenSaveLatent.execute(refined, real, "open_h3_regen", audio)
         lines.append("refined latent saved to output/open_h3_latents/ before decoding")
 
-    # 5. decode, finish, colour lock
-    decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision)
+    # 5. decode, finish, HDR re-expansion, colour lock
+    decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision, clamp_output=not is_hdr_mode)
     lines.append(drep)
     kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
     lines.append(frep)
+    if is_hdr_mode:
+        # Place HDR source into the exact output plan geometry before guided gain-map re-expansion
+        hdr_placed = _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False)
+        kept_hdr_state = dict(hdr_state)
+        kept_hdr_state["pos_src"] = hdr_placed[..., :3].float().clamp_min(0.0).detach().cpu()
+        kept_hdr_state["neg_src"] = hdr_placed[..., :3].float().clamp_max(0.0).detach().cpu()
+        kept = HP.reexpand_hdr_from_sdr(kept, kept_hdr_state, radius=8, guide_eps=1e-3)
+        lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
     if float(colour_lock) > 0:
-        ref = _reference_for_lock(draft, plan, real)
-        before = CL.mean_colour_error(kept, F.interpolate(ref[..., :3].movedim(-1, 1), size=kept.shape[1:3],
-                                                          mode="bilinear", align_corners=False).movedim(1, -1))
+        ref = _reference_for_lock(src_hdr_full if is_hdr_mode else draft, plan, real, clamp_sdr=not is_hdr_mode)
+        k_lo = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
+                             mode="area").movedim(1, -1)
+        before = CL.mean_colour_error(k_lo, ref[..., :3].float())
         kept = CL.lock(kept, ref, float(colour_lock), method=colour_method)
-        after = CL.mean_colour_error(kept, F.interpolate(ref[..., :3].movedim(-1, 1), size=kept.shape[1:3],
-                                                         mode="bilinear", align_corners=False).movedim(1, -1))
+        k_lo_a = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
+                               mode="area").movedim(1, -1)
+        after = CL.mean_colour_error(k_lo_a, ref[..., :3].float())
         lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
                      f"{after:.4f} (low frequencies only; not clamped)")
     lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
@@ -455,6 +494,14 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                                        "chunks) for 2K / 4K and HDR plates; more VRAM and time. Quantized or "
                                        "dynamic-weight VAEs stay at their dtype (said in the report).",
                                extra_dict={"c2c_show_if": {"decoder": [DECODERS[0]]}}),
+                io.Combo.Input("input_space", options=["auto", "srgb_0_1", "linear_hdr"], default="auto",
+                               optional=True, advanced=True,
+                               tooltip="auto: activates the invertible 32-bit HDR bridge when values exceed [0,1]. "
+                                       "linear_hdr: forces HDR bridge. srgb_0_1: SDR pass-through."),
+                io.Float.Input("scale", default=2.0, min=1.0, max=4.0, step=0.1,
+                               optional=True,
+                               tooltip="size_by = scale: spatial upscale multiplier applied to draft canvas.",
+                               extra_dict={"c2c_show_if": {"size_by": ["scale"]}}),
             ],
             outputs=[io.Image.Output("images", tooltip="Regenerated frames at 24 fps, real frames only."),
                      io.Audio.Output("audio", tooltip="The draft's soundtrack cut to the kept frames (None when "
@@ -467,12 +514,14 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
     def execute(cls, model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, megapixels, aspect,
                 custom_ratio, width, height, fit, upscaler, max_frames, seed, decoder, colour_lock,
                 anchor="center", fast_vae_name="", upscale_precision="bf16", lora_dtype="bf16", save_latent=False,
-                audio=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0]) -> io.NodeOutput:
+                audio=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
+                input_space="auto", scale=2.0) -> io.NodeOutput:
         imgs, sound, latent, report = run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width,
                                           height, megapixels, aspect, custom_ratio, fit, anchor, upscaler,
                                           max_frames, seed, decoder, fast_vae_name, colour_lock, upscale_precision,
                                           save_latent, audio, lora_dtype, colour_method=colour_method,
-                                          decode_precision=decode_precision or DECODE_PRECISIONS[0])
+                                          decode_precision=decode_precision or DECODE_PRECISIONS[0],
+                                          input_space=input_space or "auto", scale=2.0 if scale is None else scale)
         LOG.info(report)
         return io.NodeOutput(imgs, sound, latent, report, ui={"text": [report]})
 

@@ -492,9 +492,9 @@ def grain_match(
         )[:, 0]
         grain_crop = synthesize_grain(gen_luma_crop, plate_prof, missing, seed, temporal).to(generated.device)
         grain_crop = grain_crop * a_crop.unsqueeze(-1)
+        is_hdr_clip = bool(generated.numel() and (float(generated[..., :3].max()) > 1.001 or float(generated[..., :3].min()) < -1e-4))
         raw_crop = gen_crop + grain_crop
-        in_sdr_crop = (gen_crop >= 0.0) & (gen_crop <= 1.0)
-        added_crop = torch.where(in_sdr_crop, raw_crop.clamp(0.0, 1.0), raw_crop)
+        added_crop = raw_crop if is_hdr_clip else raw_crop.clamp(0.0, 1.0)
         keep_crop = (a_crop <= 0.0).unsqueeze(-1)
         out = generated.clone()
         out_crop_rgb = torch.where(keep_crop, gen_crop, added_crop).to(generated.dtype)
@@ -506,11 +506,10 @@ def grain_match(
         grain = synthesize_grain(gen_luma, plate_prof, missing, seed, temporal).to(generated.device)
         grain = grain * a.unsqueeze(-1)
         rgb = generated[..., :3].float()
-        # grain never pushes a 0-1 pixel out of 0-1, and never clips light that was already outside it: scene-linear / HDR
-        # values above 1 (or below 0) used to be cut to 1 (0) inside the mask only (L9.447). Same result for 0-1 input.
+        # Clip-wide HDR detection: avoids hard clipping discontinuity at 1.0 inside HDR gradients!
+        is_hdr_clip = bool(generated.numel() and (float(generated[..., :3].max()) > 1.001 or float(generated[..., :3].min()) < -1e-4))
         raw_rgb = rgb + grain
-        in_sdr = (rgb >= 0.0) & (rgb <= 1.0)
-        added = torch.where(in_sdr, raw_rgb.clamp(0.0, 1.0), raw_rgb)
+        added = raw_rgb if is_hdr_clip else raw_rgb.clamp(0.0, 1.0)
         keep = (a <= 0.0).unsqueeze(-1)
         out_rgb = torch.where(keep, rgb, added).to(generated.dtype)
         out = torch.cat([out_rgb, generated[..., 3:]], dim=-1) if generated.shape[-1] > 3 else out_rgb

@@ -245,11 +245,11 @@ class WindowLayout:
                 aud_pos.append(torch.arange(row, row + n))
                 aud_upd.append(torch.full((n,), kind == "audio", dtype=torch.bool))
             row += n
-        self.position_ids = torch.cat(pos)
-        self.img_pos = torch.cat(img_pos)
-        self.img_update = torch.cat(img_upd)
-        self.audio_pos = torch.cat(aud_pos)
-        self.audio_update = torch.cat(aud_upd)
+        self.position_ids = torch.cat(pos) if pos else torch.empty((0, 3), dtype=full.position_ids.dtype)
+        self.img_pos = torch.cat(img_pos) if img_pos else torch.empty((0,), dtype=torch.long)
+        self.img_update = torch.cat(img_upd) if img_upd else torch.empty((0,), dtype=torch.bool)
+        self.audio_pos = torch.cat(aud_pos) if aud_pos else torch.empty((0,), dtype=torch.long)
+        self.audio_update = torch.cat(aud_upd) if aud_upd else torch.empty((0,), dtype=torch.bool)
         self.segments = segments
         self.seq_len = row
         self.signature = (text_len, T, hp1 - h0, wp1 - w0, audio_t)
@@ -265,9 +265,12 @@ def crop_keyframes(keyframes, H, W, h0, w0, h1, w1, pad: Callable[[torch.Tensor]
         if lt is not None:
             if lt.shape[3] != H or lt.shape[4] != W:
                 b, c, t, hk, wk = lt.shape
-                lt = torch.nn.functional.interpolate(lt.reshape(b * t, c, hk, wk).float(), size=(H, W),
-                                                     mode="bilinear", align_corners=False
-                                                     ).reshape(b, c, t, H, W).to(lt.dtype)
+                lt = torch.nn.functional.interpolate(
+                    lt.movedim(2, 1).reshape(b * t, c, hk, wk).float(),
+                    size=(H, W),
+                    mode="bilinear",
+                    align_corners=False,
+                ).reshape(b, t, c, H, W).movedim(1, 2).to(lt.dtype)
             nkf["latent"] = pad(lt[:, :, :, h0:h1, w0:w1].contiguous())
             cond_v.append(nkf["latent"])
         out.append(nkf)
@@ -440,6 +443,11 @@ class H3TiledDiffusion:
             (h0, w0, h1, w1), p = plan.tiles[k], plan.payloads[k]
 
             def run(mf, _dev):
+                try:
+                    import comfy.model_management as _mm
+                    _mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
                 c_t = dict(c)
                 c_t["minimax_payload"] = p
                 if mask is not None:

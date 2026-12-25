@@ -136,10 +136,10 @@ class LeanNonCausalViTDecoder(NonCausalViTDecoder):
         B, T, _, H, W = z.shape
         tb = self.block
         nb = (T + tb - 1) // tb
-        compute_dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else z.dtype
+        compute_dtype = torch.get_autocast_dtype(z.device.type) if torch.is_autocast_enabled(z.device.type) else z.dtype
         raw = z.float() * self.latents_std.view(1, 1, -1, 1, 1) + self.latents_mean.view(1, 1, -1, 1, 1)
         raw = self.post_quant_conv(raw.transpose(1, 2)).permute(0, 2, 3, 4, 1)
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast(z.device.type, enabled=False):
             x = _rows(lambda t: self.x_embedder(t.float()).to(compute_dtype), raw)
         D = x.shape[-1]
         S = self.register_tokens.shape[1] + 1
@@ -157,7 +157,7 @@ class LeanNonCausalViTDecoder(NonCausalViTDecoder):
         f = 0
         for t in range(T):
             xt = self.norm_out(x[:, t])
-            with torch.autocast("cuda", enabled=False):
+            with torch.autocast(z.device.type, enabled=False):
                 pt = self.proj_out(xt.float())                                   # B, H, W, 3*4*16*16
             pt = pt.view(B, H, W, OUT_CH, PATCH_T, PATCH, PATCH).permute(0, 3, 4, 1, 5, 2, 6)
             pt = pt.reshape(B, OUT_CH, PATCH_T, H * PATCH, W * PATCH)[:, :, PATCH_T - keep[t]:]

@@ -55,6 +55,7 @@ def fit_affine(src: torch.Tensor, tgt: torch.Tensor):
             C = float(sm - A * gm)
         if abs(A) < 1e-6:
             A = 1.0
+            C = float(sm - gm)
         gain[0, 0, 0, c] = A
         bias[0, 0, 0, c] = C
     return gain, bias
@@ -73,11 +74,14 @@ def _monotone(ys: torch.Tensor) -> torch.Tensor:
 def lut_control(s: torch.Tensor, g: torch.Tensor, bins: int):
     """Control points from paired pixels: per occupied bin, (mean g, mean s).
 
-    Using the MEANS as x rather than bin centres keeps the outer segments exact;
-    centres skew the boundary slopes.
+    Works across arbitrary HDR float ranges as well as SDR [0, 1].
     """
     dev = g.device
-    idx = torch.clamp(torch.floor(g * bins), 0, bins - 1).long()
+    lo = float(g.min().item()) if g.numel() else 0.0
+    hi = float(g.max().item()) if g.numel() else 1.0
+    if hi <= lo + 1e-6:
+        lo, hi = 0.0, 1.0
+    idx = torch.clamp(torch.floor((g - lo) / (hi - lo) * bins), 0, bins - 1).long()
     sums_s = torch.zeros(bins, dtype=torch.float32, device=dev)
     sums_g = torch.zeros(bins, dtype=torch.float32, device=dev)
     counts = torch.zeros(bins, dtype=torch.float32, device=dev)
@@ -113,7 +117,7 @@ def pwl(query: torch.Tensor, xs: torch.Tensor, ys: torch.Tensor) -> torch.Tensor
     i = torch.clamp(torch.searchsorted(xs, query), 1, n - 1)
     xl, xr = xs[i - 1], xs[i]
     yl, yr = ys[i - 1], ys[i]
-    out = yl + (yr - yl) * (query - xl) / (xr - xl)
+    out = yl + (yr - yl) * (query - xl) / (xr - xl).clamp_min(1e-12)
     out = torch.where(query < xs[0], ls * query + lb, out)
     out = torch.where(query > xs[-1], rs * query + rb, out)
     return out
@@ -121,6 +125,8 @@ def pwl(query: torch.Tensor, xs: torch.Tensor, ys: torch.Tensor) -> torch.Tensor
 
 def apply_lut(x: torch.Tensor, xs: torch.Tensor, ys: torch.Tensor,
               table: int = _TABLE) -> torch.Tensor:
+    if xs.numel() > 1 and (float(xs.max()) > 1.01 or float(xs.min()) < -1e-3 or float(x.max()) > 1.01 or float(x.min()) < -1e-3):
+        return pwl(x.float(), xs, ys)
     dense = pwl(torch.linspace(0, 1, table, device=x.device), xs, ys)
     idx = torch.clamp(torch.floor(x * table), 0, table - 1).long()
     return dense[idx]
@@ -187,7 +193,10 @@ def compensate(source: torch.Tensor, target: torch.Tensor, mode: str,
             f"Unknown mode {mode!r}; expected frame_shift, gain_bias or lut."
         )
 
-    out = out.clamp_(0.0, 1.0).to(target.dtype)
+    is_hdr = bool(src.numel() and (float(src.max()) > 1.01 or float(src.min()) < -1e-3)) or bool(
+        tgt.numel() and (float(tgt.max()) > 1.01 or float(tgt.min()) < -1e-3)
+    )
+    out = (out if is_hdr else out.clamp_(0.0, 1.0)).to(target.dtype)
 
     per_frame = drift.reshape(n, -1)
     stats = {

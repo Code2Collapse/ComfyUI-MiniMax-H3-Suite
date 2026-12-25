@@ -1,0 +1,144 @@
+# Code2Collapse, 2026-12-25. GPL-3.0 as part of ComfyUI-MiniMaxSuite.
+"""Invertible 5-stage 32-bit float HDR bridge for SDR-trained H3 / Open-Regen / TaoMate-RefVSR models.
+
+Preserves full 16-32 bit scene-linear HDR (>1.0 highlights and <0.0 wide-gamut footroom):
+  1. Detect HDR input (or honour explicit ``input_space``) and split signed footroom (<0) from positive radiance.
+  2. Compress luminance smoothly via clip-constant invertible rational shoulder + sRGB OETF -> SDR working [0, 1].
+  3. Caller runs SDR-trained H3 VAE / Open-Regen / TaoMate-RefVSR with unclamped decode when supported.
+  4. Soft-invert shoulder & apply edge-aware log2-luminance guided gain-map (``hdr_math.guided_upsample``) so
+     sharp 2K/4K highlight texture scales cleanly to true scene radiance with zero bright halo bleed.
+  5. Restore signed negative footroom via monotone bilinear resize (no Lanczos ringing) + optional alpha.
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+from . import hdr_math as HM
+
+
+def is_hdr_tensor(x: torch.Tensor) -> bool:
+    """Return True if tensor contains values outside SDR [0, 1] tolerance."""
+    if x is None or not torch.is_tensor(x) or x.numel() == 0:
+        return False
+    xf = x[..., :3].detach()
+    if xf.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+        return False
+    return bool(float(xf.max()) > 1.01 or float(xf.min()) < -1e-3)
+
+
+def compress_hdr_for_sdr(
+    src_hdr: torch.Tensor,
+    input_space: str = "auto",
+) -> tuple[torch.Tensor, dict | None]:
+    """Compress scene-linear HDR [B, H, W, C] into [0, 1] SDR working domain for SDR-trained models.
+
+    Returns ``(sdr_work, state)``. When input is SDR (or ``input_space == "srgb_0_1"``), returns
+    ``(src_hdr, None)`` with zero memory overhead.
+    """
+    mode = str(input_space or "auto")
+    if mode == "srgb_0_1":
+        return src_hdr, None
+    if mode == "auto" and not is_hdr_tensor(src_hdr):
+        return src_hdr, None
+
+    rgb = torch.nan_to_num(src_hdr[..., :3].float(), nan=0.0, posinf=16384.0, neginf=-16384.0)
+    alpha = src_hdr[..., 3:].float() if src_hdr.shape[-1] > 3 else None
+    pos = rgb.clamp_min(0.0)
+    neg = rgb.clamp_max(0.0)
+
+    # Use channel-max norm so saturated HDR primaries (e.g. pure red/blue fire >1.0) never clip at 1.0.
+    m = pos.amax(dim=-1)
+    flat_m = m.reshape(-1)
+    stride = max(1, flat_m.numel() // 131072)
+    sample = flat_m[::stride]
+    p999 = float(torch.quantile(sample, 0.999).item()) if sample.numel() > 0 else 1.0
+    m_max = max(2.0, p999 * 1.5)
+    k = max(1.0, m_max * 0.25)
+
+    # Strictly in [0, 1) for all m >= 0; exact inverse is m = k * mc / (1 - mc).
+    m_c = m / (m + k)
+    scale = m_c / m.clamp_min(1e-7)
+    rgb_lin_c = (pos * scale[..., None]).clamp(0.0, 1.0)
+    sdr_work = HM.linear_to_srgb(rgb_lin_c).clamp(0.0, 1.0)
+
+    state = {
+        "pos_src": pos.detach().cpu(),
+        "neg_src": neg.detach().cpu(),
+        "L_max": float(m_max),
+        "k": float(k),
+        "alpha": alpha.detach().cpu() if alpha is not None else None,
+        "input_space": mode,
+    }
+    return sdr_work, state
+
+
+def reexpand_hdr_from_sdr(
+    regen_sdr: torch.Tensor,
+    state: dict | None,
+    *,
+    radius: int = 8,
+    guide_eps: float = 1e-3,
+) -> torch.Tensor:
+    """Re-expand SDR-working output back to unclamped 32-bit float scene-linear HDR."""
+    if state is None:
+        return regen_sdr
+
+    pos_src_all = state["pos_src"]
+    neg_src_all = state["neg_src"]
+    l_max = float(state["L_max"])
+    k = float(state.get("k", max(1.0, l_max * 0.25)))
+    alpha_all = state.get("alpha")
+
+    n_out = int(regen_sdr.shape[0])
+    h_hi, w_hi = int(regen_sdr.shape[1]), int(regen_sdr.shape[2])
+    n_src = int(pos_src_all.shape[0])
+    h_lo, w_lo = int(pos_src_all.shape[1]), int(pos_src_all.shape[2])
+    dev = regen_sdr.device
+
+    out_frames = []
+    with torch.no_grad():
+        for i in range(n_out):
+            si = min(i, n_src - 1)
+            r_s = torch.nan_to_num(regen_sdr[i : i + 1, ..., :3].float(), nan=0.0, posinf=4.0, neginf=0.0).clamp_min(0.0)
+            reg_lin_c = HM.srgb_to_linear(r_s)
+            mc = reg_lin_c.amax(dim=-1)
+            denom = (1.0 - mc.clamp_max(0.9999)).clamp_min(1e-4)
+            m_est = (k * mc) / denom
+            reg_est = reg_lin_c * (m_est / mc.clamp_min(1e-7))[..., None]
+            y_est = HM.luma709(reg_est)
+
+            src_p = pos_src_all[si : si + 1].to(dev, dtype=torch.float32)
+            y_src_lo = HM.luma709(src_p)[:, None]  # [1, 1, h_lo, w_lo]
+            y_est_hi = y_est[:, None]              # [1, 1, h_hi, w_hi]
+            if (h_hi, w_hi) != (h_lo, w_lo):
+                y_est_lo = F.interpolate(y_est_hi, size=(h_lo, w_lo), mode="area")
+            else:
+                y_est_lo = y_est_hi
+            g_lo = torch.log2((y_src_lo + 1e-3) / (y_est_lo + 1e-3)).clamp(-6.0, 14.0)
+            guide = torch.log2(y_est_hi.clamp_min(1e-4))
+            g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-6.0, 14.0)
+            out_pos = reg_est * torch.exp2(g_hi[:, 0])[..., None]
+
+            neg_p = neg_src_all[si : si + 1].to(dev, dtype=torch.float32)
+            if float(neg_p.min()) < 0.0:
+                if (h_hi, w_hi) != (h_lo, w_lo):
+                    neg_hi = F.interpolate(
+                        neg_p.permute(0, 3, 1, 2), size=(h_hi, w_hi), mode="bilinear", align_corners=False
+                    ).permute(0, 2, 3, 1)
+                else:
+                    neg_hi = neg_p
+                out_pos = out_pos + neg_hi
+
+            if alpha_all is not None:
+                a_p = alpha_all[min(i, int(alpha_all.shape[0]) - 1) : min(i, int(alpha_all.shape[0]) - 1) + 1].to(
+                    dev, dtype=torch.float32
+                )
+                if a_p.shape[1:3] != (h_hi, w_hi):
+                    a_p = F.interpolate(
+                        a_p.permute(0, 3, 1, 2), size=(h_hi, w_hi), mode="bilinear", align_corners=False
+                    ).permute(0, 2, 3, 1)
+                out_pos = torch.cat([out_pos, a_p], dim=-1)
+            out_frames.append(out_pos)
+
+    return torch.cat(out_frames, dim=0).contiguous()

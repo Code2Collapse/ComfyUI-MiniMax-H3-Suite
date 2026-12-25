@@ -524,19 +524,21 @@ def dual_end_creative_hdr_32bit(
         _smoothstep((max_s - env_lo) / 0.12),
         torch.maximum(_smoothstep((y_hdr - 1.02) / 0.35), _smoothstep((hdr_max - 1.15) / 0.40)),
     )
-    hdr_shadow_ok = _smoothstep((y_base * 2.2 + 0.025 - y_hdr) / 0.025)
+    hdr_shadow_ok = _smoothstep((y_base * 2.5 + max(0.08, bk * 2.5) - y_hdr) / max(0.04, bk))
     w_lo_env = non_key * hdr_shadow_ok * _smoothstep((bk * 2.5 - y_base) / max(bk * 2.0, 1e-4))
 
-    # Detect dead/clipped SDR highlights (single-channel bright fire/speculars AND multi-channel blown sky/sun/cores)
+    # Detect dead/clipped SDR highlights (single-channel bright fire/speculars/pure red/blue neon AND multi-channel blown cores)
     sorted_rgb = torch.sort(base_s, dim=-1).values
     second_max = sorted_rgb[..., 1]
     min_ch = sorted_rgb[..., 0]
-    # Clipped intensity: reaches full 1.0 on ANY genuinely clipped emissive light source (blazing yellow/orange fire,
-    # red/cyan/magenta neon, sun, blown white sky/windows, glossy speculars) without penalizing colorful emissives
-    # whose 3rd channel is low (e.g. golden fire R=1.0, G=0.88, B=0.05)!
-    clip_1ch = _smoothstep((max_s - clip1_lo) / 0.10) * _smoothstep((y_srgb - 0.32) / 0.28)
-    clip_2ch = _smoothstep((second_max - max(0.35, wk - 0.13)) / 0.22) * _smoothstep((max_s - clip2_lo) / 0.09)
-    clip_mask = non_key * torch.maximum(clip_1ch, clip_2ch).clamp(0.0, 1.0)
+    c1_den = max(0.02, min(0.10, 1.0 - clip1_lo))
+    c2_den = max(0.02, min(0.09, 1.0 - clip2_lo))
+    pure_sat = _smoothstep((max_s - min_ch - 0.45) / 0.15)
+    clip_1ch = _smoothstep((max_s - clip1_lo) / c1_den) * torch.maximum(_smoothstep((y_srgb - 0.32) / 0.28), pure_sat)
+    clip_2ch = _smoothstep((second_max - max(0.35, wk - 0.13)) / 0.22) * _smoothstep((max_s - clip2_lo) / c2_den)
+    # Gate radiance hill by actual H3 HDR draft evidence so neutral diffuse white walls/sky (draft=1.0) stay ~1.0!
+    hdr_ev = _smoothstep((torch.maximum(y_hdr, hdr_max) - 1.08) / 0.45)
+    clip_mask = non_key * hdr_ev * torch.maximum(clip_1ch, clip_2ch).clamp(0.0, 1.0)
 
     # Multi-scale topological depth inside EVERY clipped island (Poisson-like inverse radiance hill, ZERO flat cap!):
     # - Small 4px specular glint -> fine depth only -> +1.5..+3.0 EV (3x..8x)
@@ -590,11 +592,12 @@ def dual_end_creative_hdr_32bit(
     # Highlight gain is monotonic (>= 1.0) and takes the richer of learned gain_4k OR physical+creative radiance hill!
     gain_hi = torch.maximum(gain_4k.clamp_min(1.0), phys_radiance_gain)
 
-    # Creative Highlight Headroom slider (+EV strictly above 1.0x white; 0.0 = default cinema unclamped HDR!)
+    # Creative Highlight Headroom slider (additive +EV strictly inside clipped/super-white regions)
     hh = float(highlight_headroom_stops)
     if abs(hh) > 1e-4:
         above_log = torch.log2(gain_hi.clamp_min(1.0))
-        gain_hi = torch.exp2((above_log * max(0.15, 1.0 + 0.32 * hh)).clamp(0.0, 13.5))
+        clip_gate = torch.maximum(clip_mask, _smoothstep((y_hdr - 1.05) / 0.35))
+        gain_hi = torch.exp2((above_log + hh * clip_gate).clamp(0.0, 13.5))
 
     # Shadows use clamped shadow gain (deepens lifted black fog cleanly, never lifts black hair >1.6x)
     gain_lo = gain_4k.clamp(0.05, 1.6)
@@ -617,27 +620,29 @@ def dual_end_creative_hdr_32bit(
         hdr_4k_guided = (y_4k + (hdr_4k_guided - y_4k) * (1.0 + 0.25 * hcp * sat_w)).clamp_min(0.0)
         y_4k = luma709(hdr_4k_guided)[..., None].clamp_min(1e-7)
 
-    # Gentle incandescent thermal core bloom strictly above 8x white inside multi-channel clipped cores
+    # Neutral highlight roll-off strictly above 8x white inside multi-channel clipped cores (no forced yellow tint!)
     thermal_w = (
         non_key
+        * hdr_ev
         * _smoothstep((max_s - 0.92) / 0.08)
         * _smoothstep((second_max - 0.75) / 0.22)
         * torch.clamp(torch.log2(y_4k[..., 0].clamp_min(1.0) / 8.0) / 5.5, 0.0, 0.45)
     )[..., None]
-    # Warm-neutral blackbody target (preserves warm fire/sun glow instead of sterile gray!)
-    warm_core = y_4k * torch.tensor([1.06, 1.00, 0.88], dtype=torch.float32, device=y_4k.device)
-    incand = (hdr_4k_guided * (1.0 - thermal_w) + warm_core * thermal_w).clamp_min(0.0)
+    neutral_core = y_4k.expand_as(hdr_4k_guided)
+    incand = (hdr_4k_guided * (1.0 - thermal_w) + neutral_core * thermal_w).clamp_min(0.0)
 
     # Step 7: Dead Crushed-Black 32-Bit Shadow Detail Recovery (Y < black_knee, gated by hdr_shadow_ok!)
     hdr_bchw = hdr_clean.permute(0, 3, 1, 2)
     base_bchw = base_lin.permute(0, 3, 1, 2)
     r_det = max(1, min(int(radius), 6))
-    base_lp = _box(base_bchw, r_det).clamp_min(1e-4)
+    base_lp_raw = _box(base_bchw, r_det)
     ch_unclipped = torch.clamp((0.985 - s_bchw) / 0.08, 0.0, 1.0)
-    hf_ch = (base_bchw / base_lp).clamp(0.55, 1.85)
+    hf_ch = ((base_bchw + 1e-3) / (base_lp_raw + 1e-3)).clamp(0.55, 1.85)
     w_sum = ch_unclipped.sum(dim=1, keepdim=True)
     hf_scalar = (ch_unclipped * hf_ch).sum(dim=1, keepdim=True) / w_sum.clamp_min(1e-4)
-    tex_conf = torch.clamp(w_sum, 0.0, 1.0)
+    # Zero texture transfer where SDR is genuinely crushed black (base_lp_raw < 2e-3 has no valid HF detail!)
+    alive_sh = torch.clamp((base_lp_raw.amax(dim=1, keepdim=True) - 1e-3) / 2e-3, 0.0, 1.0)
+    tex_conf = torch.clamp(w_sum, 0.0, 1.0) * alive_sh
     hf_transfer = 1.0 + tex_conf * (hf_scalar - 1.0)
     hdr_sharp = (hdr_bchw * hf_transfer).permute(0, 2, 3, 1).clamp_min(0.0)
 

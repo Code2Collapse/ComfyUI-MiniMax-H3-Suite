@@ -74,7 +74,7 @@ class _TiledConv3d(nn.Conv3d):
         super().__init__(cin, cout, 3, padding=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.shape[2] < 96 or x.shape[-2] < 128:
+        if x.shape[2] < 24 or x.shape[-2] < 128:
             return super().forward(x)
         output = None
         for start in range(0, x.shape[2], 24):
@@ -193,10 +193,10 @@ def build_taomate_lora_patches(
         for k in f.keys():
             if k.endswith(".lora_a"):
                 base = k[:-7]
-                pairs.setdefault(base, {})["a"] = f.get_tensor(k).to(dtype=dtype)
+                pairs.setdefault(base, {})["a"] = f.get_tensor(k).to(dtype=dtype).clone()
             elif k.endswith(".lora_b"):
                 base = k[:-7]
-                pairs.setdefault(base, {})["b"] = f.get_tensor(k).to(dtype=dtype)
+                pairs.setdefault(base, {})["b"] = f.get_tensor(k).to(dtype=dtype).clone()
 
     try:
         from comfy.weight_adapter.lora import LoRAAdapter
