@@ -35,7 +35,8 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from .color_space import linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear
-from .plate_restore import PROTECT_MODES, _grow_mask, expected_crop_size, inward_feather, protect_alpha, recover_vae_crop
+from .plate_restore import (PROTECT_MODES, _grow_mask, expected_crop_size, inward_feather, linear_alpha_blend,
+                            protect_alpha, recover_vae_crop)
 
 LOCK_MODES = ("off", "match", "match + edge")
 VIEWS = ("off", "before | after", "colour change x4", "ring used")
@@ -670,11 +671,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             alpha = alpha + (inward_feather(m, 2).to(alpha) - alpha).clamp_min(0) * (use * s.hide_old_subject).to(alpha)
 
         def paste(top, a):
-            c = min(top.shape[-1], plate.shape[-1])
-            done = plate.clone()
-            done[..., :c] = torch.where((a <= 0)[..., None], plate[..., :c],
-                                        top[..., :c] * a[..., None] + plate[..., :c] * (1 - a[..., None]))
-            return done
+            return linear_alpha_blend(plate, top, a)
 
         done, zero = paste(new, alpha), (alpha <= 0).to(region.device)
         final = torch.where(zero[..., None], region, done.to(region))

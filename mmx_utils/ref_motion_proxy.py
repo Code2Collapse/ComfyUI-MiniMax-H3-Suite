@@ -87,6 +87,8 @@ def _warp_triangle_float32(
     h: int,
 ) -> None:
     """Piecewise-affine warp of one triangle in pure float32 (zero 8-bit conversion)."""
+    if not (np.isfinite(t_src).all() and np.isfinite(t_dst).all()):
+        return
     r1 = cv2.boundingRect(t_src.reshape(1, 3, 2))
     r2 = cv2.boundingRect(t_dst.reshape(1, 3, 2))
     x1, y1, w1, h1 = r1
@@ -214,18 +216,24 @@ def _anatomy_preserving_target_pts(
     # Exact 1:1 pin on inner lip contour (60..67) -> 0-pixel offset for O-mouths, teeth slits, closed seals!
     dst[60:68] = plate_t_pts68[60:68]
 
-    # Outer lips (48..59): preserve sculpted reference lip thickness offset relative to each paired inner-lip vertex!
-    # Pairing dlib outer 48..59 -> nearest inner 60..67:
-    # 48->60, 49->61, 50->61, 51->62, 52->63, 53->63, 54->64, 55->65, 56->65, 57->66, 58->67, 59->67
+    # Measure plate's live horizontal mouth-width ratio vs anchor (captures 'O' vowel pursing & stretch!)
+    w_anc = max(4.0, float(np.linalg.norm(plate_rigid_t[54] - plate_rigid_t[48])))
+    w_cur = max(4.0, float(np.linalg.norm(plate_t_pts68[54] - plate_t_pts68[48])))
+    w_ratio = float(np.clip(w_cur / w_anc, 0.55, 1.35))
+
+    # Outer lips (48..59): preserve sculpted reference lip thickness offset relative to each paired inner-lip vertex,
+    # scaling horizontal corner thickness by the driving plate's exact horizontal purse/stretch ratio!
     outer_to_inner = (60, 61, 61, 62, 63, 63, 64, 65, 65, 66, 67, 67)
     for oi, ii in enumerate(outer_to_inner):
         outer_idx = 48 + oi
         # Reference lip thickness vector (already rotated/scaled to frame t via ref_rigid_t!)
-        ref_thick = ref_rigid_t[outer_idx] - ref_rigid_t[ii]
-        # Plate lip thickness delta (captures O-mouth pursing & horizontal stretch!)
+        ref_thick = (ref_rigid_t[outer_idx] - ref_rigid_t[ii]).copy()
+        # Scale horizontal protrusion by plate mouth-width ratio so rounded 'O' vowels purse inward cleanly!
+        ref_thick[0] *= w_ratio
+        # Plate lip thickness delta (captures O-mouth vertical pursing & horizontal stretch!)
         plate_thick_ref = plate_rigid_t[outer_idx] - plate_rigid_t[ii]
         plate_thick_t = plate_t_pts68[outer_idx] - plate_t_pts68[ii]
-        dst[outer_idx] = plate_t_pts68[ii] + ref_thick + 0.5 * (plate_thick_t - plate_thick_ref)
+        dst[outer_idx] = plate_t_pts68[ii] + ref_thick + 0.65 * (plate_thick_t - plate_thick_ref)
 
     return dst
 
@@ -478,12 +486,20 @@ def build_ref_motion_proxy(
                 "H3 Ref Motion Proxy: fewer than 34 valid facial landmarks found on the plate frame. "
                 "Verify Face Landmarks detected the face cleanly."
             )
+    # Sanitize partial NaN/non-finite landmarks on anchor frame so Delaunay/cv2.fillConvexPoly never hang
+    anc_fin = np.isfinite(plate_anchor_pts68).all(axis=1) & anchor_valid
+    if not bool(anc_fin.all()):
+        anc_fill = np.median(plate_anchor_pts68[anc_fin], axis=0) if bool(anc_fin.any()) else np.array([w * 0.5, h * 0.5], dtype=np.float32)
+        plate_anchor_pts68 = np.where(anc_fin[:, None], plate_anchor_pts68, anc_fill).astype(np.float32)
 
     if ref_kps is not None:
         ref_pts68, ref_valid = _extract_face68(ref_kps, gate=confidence_gate)
         if int(ref_valid.sum()) < 34:
             ref_pts68 = plate_anchor_pts68.copy()
         else:
+            ref_fin = np.isfinite(ref_pts68).all(axis=1) & ref_valid
+            if not bool(ref_fin.all()):
+                ref_pts68 = np.where(ref_fin[:, None], ref_pts68, plate_anchor_pts68).astype(np.float32)
             # Universal landmark sanity guard: if a single-pass ref_pose collapsed inner lips to a closed line
             # (<1.2 px) while the aligned plate anchor frame is visibly open (>3.0 px) AND the ref image itself
             # has photometric teeth/cavity inside the mouth, fall back to plate_anchor mouth landmarks aligned
@@ -559,6 +575,9 @@ def build_ref_motion_proxy(
 
         # Anatomy-preserving target points: full sculpted ref muzzle + exact 0-px plate inner lip contour!
         dst_pts68 = _anatomy_preserving_target_pts(ref_pts68, plate_anchor_pts68, pts_t)
+        if not np.isfinite(dst_pts68).all():
+            proxy_out[t] = plate_video[t]
+            continue
         warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices)
 
         # Optional drift-free dense DIS residual optical flow (transfers subtle lip pursing, O-mouths, folds)
@@ -595,7 +614,7 @@ def build_ref_motion_proxy(
         if keep_inner_mouth and float(in_m.max()) > 1e-4:
             warped = warped * (1.0 - in_m[..., None]) + plate_video[t] * in_m[..., None]
 
-        m_t = _soften_mask_float32(masks[t], mask_feather_px)
+        m_t = _soften_mask_float32(masks[min(t, len(masks) - 1)], mask_feather_px)
         proxy_out[t] = plate_video[t] * (1.0 - m_t[..., None]) + warped * m_t[..., None]
 
     stats = {

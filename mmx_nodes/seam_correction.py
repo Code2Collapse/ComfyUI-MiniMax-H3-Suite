@@ -117,7 +117,9 @@ def correct_seams(images, fix_color_preset="medium", fix_motion_preset="off", fi
             ratio = float(mask.mean())
             if ratio < area:
                 continue
-            out[f, ..., :3] = (cur * (1 - mask) + (prv + nxt) / 2.0 * mask).clamp(0, 1).to(out.dtype)
+            blended = cur * (1 - mask) + (prv + nxt) / 2.0 * mask
+            is_hdr = float(images[..., :3].max()) > 1.001
+            out[f, ..., :3] = (blended.clamp(min=0.0) if is_hdr else blended.clamp(0, 1)).to(out.dtype)
             E._say(f"flash frame {f} repaired ({ratio:.1%} of the pixels)")
     if seam is not None or fix_flash:
         for b in seams:

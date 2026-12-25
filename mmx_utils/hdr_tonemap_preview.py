@@ -48,10 +48,10 @@ _CACHE_LOCK = threading.Lock()
 
 
 def put_cache(key: str, rgb) -> None:
-    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [1, H, W, C]."""
+    """Keep one float RGB image for the viewer (newest CACHE_MAX kept). Accepts [H, W, C] or [B, H, W, C]."""
+    if getattr(rgb, "ndim", 0) == 4:
+        rgb = rgb[0]
     a = np.asarray(rgb.detach().cpu().numpy() if hasattr(rgb, "detach") else rgb, dtype=np.float32)
-    if a.ndim == 4:
-        a = a[0]
     if a.ndim == 2:
         a = a[..., None]
     a = np.repeat(a, 3, -1) if a.shape[-1] == 1 else a[..., :3]

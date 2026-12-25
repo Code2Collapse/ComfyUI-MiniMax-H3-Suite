@@ -45,7 +45,10 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
                 io.Mask.Input("mask", tooltip="Per-frame replacement mask [T, H, W] (1 = warp ref, 0 = keep plate)."),
                 io.Custom("POSE_KEYPOINT").Input(
                     "plate_pose",
-                    tooltip="Per-frame whole-body/face POSE_KEYPOINT from Face Landmarks on plate_video.",
+                    optional=True,
+                    tooltip="Per-frame whole-body/face POSE_KEYPOINT from Face Landmarks on plate_video "
+                            "(only required when proxy_engine='landmarks_2d'; Google GNM v4.0 engines solve 3D "
+                            "head/lips/teeth directly from plate_video!).",
                 ),
                 io.Custom("POSE_KEYPOINT").Input(
                     "ref_pose",
@@ -77,6 +80,27 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
                                  tooltip="Combine inner-lip landmarks (60..67) with photometric teeth & dark oral-cavity "
                                          "detection strictly inside the outer lip boundary (48..59). Fixes bearded actors "
                                          "where landmark trackers collapse subtle open-mouth slits."),
+                # Google GNM v4.0 3D facial capture driving engines (appended last for 100% backward compatibility)
+                io.Combo.Input(
+                    "proxy_engine",
+                    options=["landmarks_2d", "gnm_v4_3d_uv", "gnm_v4_3d_clay", "gnm_v4_studio_blue", "gnm_v4_studio_blue_cutout"],
+                    default="landmarks_2d",
+                    optional=True,
+                    tooltip="landmarks_2d = classic 68-landmark Delaunay warp (backward-compatible default). "
+                            "gnm_v4_3d_uv = Google GNM v4.0 17,821-vertex 3D head + lips + teeth + tongue capture "
+                            "with per-pixel smooth ref_image STMap warp (ANY resolution 1K-4K, creatures/simians/humans, "
+                            "ZERO LoRA needed!). "
+                            "gnm_v4_3d_clay = shaded GNM 3D mouth overlay. "
+                            "gnm_v4_studio_blue = exact ComfyUI-MFM gnm_studio blue mesh on black (for FaceMotion v1.0 LoRA). "
+                            "gnm_v4_studio_blue_cutout = head-cutout over plate + gnm_studio mesh (for FaceMotion head swaps).",
+                ),
+                io.String.Input(
+                    "gnm_models_dir",
+                    default="",
+                    optional=True,
+                    tooltip="Directory containing Google GNM v4.0 (gnm_head.npz + tflite/gmr_head/model.tflite). "
+                            "Empty = auto-resolve via ComfyUI models/gnm/v4_0 (with /mnt/data fallback).",
+                ),
             ],
             outputs=[
                 io.Image.Output(display_name="proxy_video",
@@ -93,7 +117,7 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
         plate_video: torch.Tensor,
         ref_image: torch.Tensor,
         mask: torch.Tensor,
-        plate_pose,
+        plate_pose=None,
         ref_pose=None,
         ref_frame_index: int = 0,
         keep_inner_mouth: bool = True,
@@ -104,6 +128,8 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
         person_index: int = 0,
         flow_refine_strength: float = 0.0,
         photometric_cavity_lock: bool = False,
+        proxy_engine: str = "landmarks_2d",
+        gnm_models_dir: str = "",
     ) -> io.NodeOutput:
         plate_np = plate_video[..., :3].detach().float().cpu().numpy()
         t_len, h, w = int(plate_np.shape[0]), int(plate_np.shape[1]), int(plate_np.shape[2])
@@ -116,11 +142,48 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
             m = m[None].expand(t_len, -1, -1)
         elif m.shape[0] == 1 and t_len > 1:
             m = m.expand(t_len, -1, -1)
+        elif 0 < m.shape[0] < t_len:
+            m = torch.cat([m, m[-1:].expand(t_len - m.shape[0], -1, -1)], dim=0)
         if tuple(m.shape[1:3]) != (h, w):
             m = torch.nn.functional.interpolate(
                 m.unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False
             ).squeeze(1)
         mask_np = m[:t_len].numpy()
+
+        interrupt_cb = _mm.throw_exception_if_processing_interrupted if _mm is not None else None
+        eng = str(proxy_engine or "landmarks_2d")
+        if eng in ("gnm_v4_3d_uv", "gnm_v4_3d_clay", "gnm_v4_studio_blue", "gnm_v4_studio_blue_cutout"):
+            from mmx_utils.gnm_v4_lip_proxy import build_gnm_v4_lip_proxy, default_gnm_dir
+
+            proxy_np, inner_np, stats = build_gnm_v4_lip_proxy(
+                plate_np,
+                ref_np if eng == "gnm_v4_3d_uv" else None,
+                mask_np,
+                mode=eng,
+                gnm_dir=str(gnm_models_dir or default_gnm_dir()),
+                ref_frame_index=int(ref_frame_index),
+                mask_feather_px=float(mask_feather_px),
+                keep_inner_mouth=bool(keep_inner_mouth),
+                inner_mouth_expand_px=float(inner_mouth_expand_px),
+                inner_mouth_feather_px=float(inner_mouth_feather_px),
+                match_plate_exposure=float(match_plate_exposure),
+                flow_refine_strength=float(flow_refine_strength),
+                interrupt_cb=interrupt_cb,
+            )
+            report = (
+                f"H3 Ref Motion Proxy (Google GNM v4.0 3D — {eng}): {stats['frames']} frames ({w}x{h}), "
+                f"{stats['triangles']} Z-occluded 3D mouth/head triangles, "
+                f"{stats['open_frames']} open-mouth frames (peak inner opening {stats['peak_open_px']:.1f} px)."
+            )
+            return io.NodeOutput(
+                torch.from_numpy(np.ascontiguousarray(proxy_np)),
+                torch.from_numpy(np.ascontiguousarray(inner_np)),
+                report,
+            )
+
+        if plate_pose is None:
+            raise ValueError("H3 Ref Motion Proxy: plate_pose is required when proxy_engine='landmarks_2d' "
+                             "(or switch proxy_engine to 'gnm_v4_3d_uv' / 'gnm_v4_3d_clay').")
 
         kps, canvas = pose_keypoint_to_wholebody(plate_pose, person_index=int(person_index), canvas=None)
         sx, sy = w / float(canvas[0]), h / float(canvas[1])

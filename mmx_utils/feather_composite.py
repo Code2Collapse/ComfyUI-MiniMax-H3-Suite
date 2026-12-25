@@ -101,7 +101,9 @@ def mask_confined_blend(
     if colour_match > 0.0:
         adjusted = colour_match_region(adjusted, plate_rgb, m_blend[..., :1], colour_match)
 
-    blended = plate_rgb * (1.0 - m_blend) + adjusted * m_blend
+    from .plate_restore import linear_alpha_blend
+
+    blended = linear_alpha_blend(plate_rgb, adjusted, m_blend)
     active = m_blend[..., :1] > 0
     active = active.expand_as(plate_rgb)
     out_rgb = torch.where(active, blended, plate_rgb)

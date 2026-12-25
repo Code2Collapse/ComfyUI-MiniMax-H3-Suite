@@ -15,6 +15,7 @@ bias on padded head channels (exact; no S x S mask). Design: C2C docs/research/l
 from __future__ import annotations
 
 import logging
+import math
 import sys
 from pathlib import Path
 
@@ -87,18 +88,16 @@ class _FusionAttention:
             from mmx_utils.lip_steering import parse_lip_signals
             _, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
         tpf = (int(lh) // 2) * (int(lw) // 2)
-        # Long-clip (<Video 1>) softmax dilution guard: when a driving video reference has > 28x more
-        # key tokens than <Picture 1> (e.g. 158f = 47 latent frames vs 1 image), constant w_inside loses
-        # the softmax tug-of-war on low-motion early frames (f0..f51). Scale w_inside & w_expression
-        # smoothly with (perf_tokens / (27 * id_tokens))**0.75 so identity stays invariant to clip length.
+        # Long-clip (<Video 1>) softmax dilution guard: scale ONLY w_inside (non-lip structure/skin) gently when a
+        # driving video has > 28x more tokens than <Picture 1>. NEVER amplify w_expression on mouth/lip tokens,
+        # otherwise a static snarling/open <Picture 1> stamps open teeth onto closed or rounded-'O' lip frames!
         w_in = float(c["w_inside"])
         w_ex = float(c["w_expression"])
         id_tok = sum(b - a for a, b in groups.identity)
         perf_tok = sum(b - a for a, b in groups.performance)
-        if id_tok > 0 and perf_tok > 28 * id_tok:
-            len_boost = min(2.2, (perf_tok / float(27 * id_tok)) ** 0.75)
-            w_in = min(4.0, w_in * len_boost)
-            w_ex = min(4.0, w_ex * len_boost)
+        if id_tok > 0 and perf_tok > 28 * id_tok and w_in > 1.0:
+            len_boost = min(1.5, (perf_tok / float(27 * id_tok)) ** 0.5)
+            w_in = min(2.5, w_in * len_boost)
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
                                     w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
@@ -379,18 +378,20 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "mouth activity and lip_motion_json (<1 ms), streams it to the node UI, and "
                                          "auto-boosts lip steering for the remaining steps if r < 0.70.",
                                  extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
-                # Native Non-Viggle 3D FlowSync Edit (1:1 RoPE Align + Video-Anchored Contrastive + FlowEdit + Q/K Lock)
-                io.Combo.Input("flow_sync_mode", options=["off", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"],
+                # Native Non-Viggle 3D FlowSync Edit (TARA Redistribute Lip-Lock + TARA-H3 RoPE Align + FlowEdit + Q/K Lock)
+                io.Combo.Input("flow_sync_mode", options=["off", "tara_redistribute", "tara_rope_align", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"],
                                default="off", optional=True,
-                               tooltip="Zero-Viggle native 3D video editing & audio-free lip-sync directly inside "
-                                       "stock SamplerCustomAdvanced (works on pure base minimax_h3_ref2va_bf16 at any "
-                                       "resolution up to 4K!). off = normal sampling (bit-identical). "
-                                       "rope_align_only = 1x-speed (zero extra forward pass!) 1:1 3D RoPE alignment of "
-                                       "<Video 1> to target video (pair with enabled=True IdentityFusion + raw "
-                                       "ref_video_0 for 0-lag pin-to-pin lip-sync!). "
-                                       "video_contrastive = 1:1 RoPE-aligned <Video 1> contrastive identity guidance. "
-                                       "flow_edit_qk = FlowEdit velocity-delta ODE + Q/K lock. "
-                                       "rf_inversion_qk = controlled RF-Inversion + Q/K lock.",
+                               tooltip="Zero-Viggle native 3D video editing & audio-free pin-to-pin lip-sync directly inside "
+                                       "stock SamplerCustomAdvanced (works on pure base minimax_h3_ref2va_bf16 at 1x speed!). "
+                                       "off = normal sampling (bit-identical). "
+                                       "tara_redistribute = RECOMMENDED no-LoRA 1x-speed mass-conserving diagonal temporal attention "
+                                       "on <Video 1> (keeps native RoPE so human skin/beard never bleeds, while locking "
+                                       "every frame's lip parting, 'O'-rounding, and closures 1:1 to <Video 1>!). "
+                                       "tara_rope_align = TRUE TARA-H3: translates <Video 1> temporal RoPE onto the target clock "
+                                       "+ bounded quadratic temporal penalty (ideal with motion_transfer_tara_v1.0 LoRA!). "
+                                       "rope_align_only = 1:1 <Video 1> RoPE alignment. "
+                                       "video_contrastive = RoPE-aligned contrastive guidance. "
+                                       "flow_edit_qk / rf_inversion_qk = FlowEdit / RF-Inversion + Q/K lock.",
                                extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)"}),
                 io.Conditioning.Input("source_positive", optional=True,
                                       tooltip="Unbiased source conditioning describing the original driving plate "
@@ -399,14 +400,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                               "positive while KEEPING <Video 1> intact for 0-lag contrastive motion lock!",
                                       extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=5.0, step=0.05, optional=True,
-                               tooltip="Guidance / velocity-delta multiplier: for video_contrastive use 2.0-3.5 "
-                                       "(cancels <Video 1> human texture while amplifying <Image 1> 3D anatomy at 100% "
-                                       "0-lag lip-sync); for flow_edit_qk use 1.0-1.35.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk"]}}),
+                               tooltip="Guidance / <Video 1> mass multiplier: for tara_redistribute use 1.15-1.65 "
+                                       "(mass-conserving diagonal lip-lock weight); for video_contrastive use 2.0-3.5; "
+                                       "for flow_edit_qk use 1.0-1.35.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk"]}}),
                 io.Float.Input("qk_motion_lock", default=0.60, min=0.0, max=1.0, step=0.05, optional=True,
-                               tooltip="DiT self-attention (Q_src, K_src) motion lock strength on structural blocks "
-                                       "(0.0-0.45 for video_contrastive; 0.55-0.75 for flow_edit_qk).",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                               tooltip="Motion lock tightness: for tara_redistribute >= 0.75 enables strict zero-bleed "
+                                       "exact-frame diagonal (prevents 17-frame VAE boundary bleed at f00/f17/f34/f51/f68/f85; "
+                                       "recommended 0.85-0.90); for flow_edit_qk controls DiT Q/K lock (0.55-0.75).",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Int.Input("qk_block_start", default=0, min=0, max=49, optional=True,
                              tooltip="First H3 DiT block receiving Q/K motion lock (0..49).",
                              extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
@@ -517,7 +519,148 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 )
 
         fs_mode = str(flow_sync_mode or "off")
-        if fs_mode == "rope_align_only":
+        if fs_mode in ("tara_redistribute", "tara_rope_align"):
+            from mmx_utils.tara_temporal import build_temporal_plan, tara_redistribute_attention
+
+            kinds = _visual_ref_kinds(positive)
+            if not any(k in ("video", "video_audio") for k in kinds):
+                raise ValueError(f"H3 Identity Fusion ({fs_mode}) needs a driving video (<Video 1>) in positive.")
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            if fs_mode == "tara_rope_align":
+                import comfy.patcher_extension as pe
+                from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+                model.add_wrapper_with_key(
+                    pe.WrappersMP.DIFFUSION_MODEL,
+                    "mmx_flow_sync_rope_align",
+                    make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=0.0),
+                )
+            ms = model.get_model_object("model_sampling")
+            s_start = float(ms.percent_to_sigma(start_percent))
+            s_end = float(ms.percent_to_sigma(end_percent))
+            # Tight lip-sync temporal redistribution kernel (mass-conserving, native RoPE kept!).
+            # When qk_motion_lock >= 0.75, lock to strict exact-frame diagonal (t_window=0.0, t_falloff=0.025s)
+            # so 1-frame H3 VAE boundaries (f00/f01, f17/f18, f34/f35, f51/f52, f68/f69, f85/f86; dt=0.0417s)
+            # NEVER bleed across adjacent latent tokens!
+            ql = float(qk_motion_lock if qk_motion_lock is not None else 0.75)
+            t_strength = max(0.5, ql * 6.0)
+            if ql >= 0.75:
+                t_window = 0.0
+                t_falloff = 0.025
+            else:
+                t_window = 0.04
+                t_falloff = 0.08
+            t_cap = 8.0
+            mass_val = max(0.25, min(4.0, float(flow_delta_scale or 1.0)))
+            b_lo = int(block_start or 0)
+            b_hi = int(block_end) if (block_end is not None and int(block_end) >= 0) else 10**6
+            use_spatial_id = bool(enabled)
+            id_in = float(identity_inside if identity_inside is not None else 1.0)
+            id_out = float(identity_outside if identity_outside is not None else 0.0)
+            id_ex = float(identity_on_expression if identity_on_expression is not None else 0.6)
+            p_ex = float(plate_on_expression if plate_on_expression is not None else 1.0)
+            id_occ = float(identity_on_occluder if identity_on_occluder is not None else 0.0)
+            s_expr = float(ms.percent_to_sigma(expression_from))
+
+            opts = model.model_options["transformer_options"].copy()
+            prev_attn = opts.get("optimized_attention_override")
+            # Avoid double-wrapping our own _FusionAttention (tara_redistribute composes spatial id_logw in one pass!)
+            inner_attn = prev_attn.inner if isinstance(prev_attn, _FusionAttention) else prev_attn
+            plan_cache: dict = {}
+
+            def _tara_override(func, *a, **kw):
+                topts = kw.get("transformer_options") or {}
+                layout = topts.get("minimax_h3_layout")
+                if layout is None or len(a) < 4 or not isinstance(a[2], torch.Tensor):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                q_t, k_t, v_t, heads = a[0], a[1], a[2], a[3]
+                if q_t.ndim != 4 or q_t.shape[2] != getattr(layout, "seq_len", -1):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                cou = topts.get("cond_or_uncond")
+                if cou is not None and 0 not in cou:
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                bi = topts.get("block_index")
+                if bi is not None and not (b_lo <= int(bi) <= b_hi):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                sig = topts.get("sigmas")
+                sigma = float(torch.as_tensor(sig).flatten()[0].item()) if sig is not None else None
+                if sigma is not None and not in_sigma_window(sigma, s_start, s_end):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+
+                with_expr = expression_mask is not None and (sigma is None or sigma <= s_expr + 1e-6)
+                ckey = (getattr(layout, "signature", None), layout.seq_len, with_expr)
+                entry = plan_cache.get(ckey)
+                if entry is None:
+                    groups = ref_groups(kinds, layout.segments, 0)
+                    missing_id_only = (
+                        not use_spatial_id
+                        and not groups.identity
+                        and bool(groups.problem)
+                        and "no identity picture" in groups.problem
+                    )
+                    if groups.target is None or not groups.performance or (groups.problem and not missing_id_only):
+                        if len(plan_cache) >= 8:
+                            plan_cache.pop(next(iter(plan_cache)))
+                        plan_cache[ckey] = False
+                        entry = False
+                    else:
+                        tplan = build_temporal_plan(
+                            layout.position_ids,
+                            groups.performance[0],
+                            groups.target,
+                            identity_spans=groups.identity,
+                            strength=t_strength,
+                            window_seconds=t_window,
+                            falloff_seconds=t_falloff,
+                            max_penalty=t_cap,
+                        )
+                        if tplan is None:
+                            if len(plan_cache) >= 8:
+                                plan_cache.pop(next(iter(plan_cache)))
+                            plan_cache[ckey] = False
+                            entry = False
+                        else:
+                            id_lw_tgt = None
+                            m_log: torch.Tensor | float = math.log(mass_val)
+                            if use_spatial_id:
+                                _, lt, lh, lw, _ = layout.signature
+                                reg_m = token_mask(replacement_mask, lt, lh, lw)
+                                exp_m = token_mask(expression_mask, lt, lh, lw) if with_expr else None
+                                occ_m = token_mask(occluder_mask, lt, lh, lw)
+                                logw_full, logp_full = row_logweights(
+                                    layout.seq_len, groups.target, reg_m, exp_m, occ_m,
+                                    w_inside=id_in, w_outside=id_out, w_expression=id_ex,
+                                    p_expression=p_ex, w_occluder=id_occ,
+                                )
+                                ta, tb = groups.target
+                                id_lw_tgt = logw_full[ta:tb]
+                                if exp_m is not None and abs(p_ex - 1.0) > 1e-4:
+                                    m_log = logp_full[ta:tb] + math.log(mass_val)
+                            entry = (tplan, id_lw_tgt, m_log)
+                            if len(plan_cache) >= 8:
+                                plan_cache.pop(next(iter(plan_cache)))
+                            plan_cache[ckey] = entry
+                if not entry:
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                tplan, id_lw_tgt, m_log = entry
+                out = tara_redistribute_attention(q_t, k_t, v_t, tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                if bool(kw.get("skip_output_reshape")):
+                    return out
+                b, h_n, s_n, d_n = out.shape
+                return out.transpose(1, 2).reshape(b, s_n, h_n * d_n)
+
+            opts["optimized_attention_override"] = _tara_override
+            model.model_options["transformer_options"] = opts
+            rope_note = "temporal RoPE aligned onto target clock (TARA-H3)" if fs_mode == "tara_rope_align" else "native RoPE preserved"
+            report += (
+                f"\nFlowSync {fs_mode} (1x-speed pin-to-pin lip lock): "
+                f"strength={t_strength:.2f}, window={t_window:.2f}s, falloff={t_falloff:.2f}s, cap={t_cap:.1f}, "
+                f"plate_mass={mass_val:.2f}, spatial_id={'on' if use_spatial_id else 'off'} ({rope_note})."
+            )
+            if not use_spatial_id:
+                report += " (Spatial identity/expression/occluder masks inactive in TARA-only mode.)"
+        elif fs_mode == "rope_align_only":
             import comfy.patcher_extension as pe
             from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
 
@@ -551,7 +694,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     meta = dict(item[1]) if len(item) > 1 and isinstance(item[1], dict) else {}
                     refs = meta.get("minimax_refs")
                     if refs:
-                        vid_only = [r for r in refs if str(r.get("kind", "")) == "video"]
+                        vid_only = [r for r in refs if str(r.get("kind", "")) in ("video", "video_audio")]
                         if vid_only:
                             meta["minimax_refs"] = vid_only
                         else:

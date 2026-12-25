@@ -105,17 +105,35 @@ def apply_frame_padding(
     *,
     head_pad: int = 0,
     tail_pad: int = 0,
+    pad_style: str = "repeat",
 ) -> torch.Tensor:
-    """Repeat boundary frames for head/tail padding or trim."""
+    """Pad (repeat or reflect/ping-pong) or trim frames/masks along dim 0.
+
+    ``pad_style='reflect'`` mirrors real motion (f_k..f_1 before f_0) so causal 3D VAEs like MiniMax H3
+    enter frame 0 already in live motion instead of a static cold-start freeze that suppresses lip opening
+    on the first 4-5 frames.
+    """
     if images.shape[0] == 0:
         return images
     out = images
+    n0 = int(out.shape[0])
     if head_pad > 0:
-        out = torch.cat([out[0:1].repeat(head_pad, 1, 1, 1), out], dim=0)
+        if pad_style == "reflect" and n0 > 1:
+            idx = [min(n0 - 1, abs(k)) for k in range(head_pad, 0, -1)]
+            head = out[torch.tensor(idx, device=out.device, dtype=torch.long)]
+        else:
+            head = out[0:1].repeat(head_pad, *([1] * (out.ndim - 1)))
+        out = torch.cat([head, out], dim=0)
     elif head_pad < 0:
         out = out[-head_pad:]
+    n1 = int(out.shape[0])
     if tail_pad > 0:
-        out = torch.cat([out, out[-1:].repeat(tail_pad, 1, 1, 1)], dim=0)
+        if pad_style == "reflect" and n1 > 1:
+            idx = [max(0, n1 - 1 - min(n1 - 1, k)) for k in range(1, tail_pad + 1)]
+            tail = out[torch.tensor(idx, device=out.device, dtype=torch.long)]
+        else:
+            tail = out[-1:].repeat(tail_pad, *([1] * (out.ndim - 1)))
+        out = torch.cat([out, tail], dim=0)
     elif tail_pad < 0:
         out = out[: tail_pad]
     return out

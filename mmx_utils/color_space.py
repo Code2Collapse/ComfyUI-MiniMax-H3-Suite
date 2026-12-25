@@ -61,13 +61,15 @@ def _sign_cbrt(x: torch.Tensor) -> torch.Tensor:
 
 
 def srgb_to_linear(rgb: torch.Tensor) -> torch.Tensor:
-    """sRGB-encoded [...,3] → linear light. No clamp; values above 1.0 survive."""
+    """sRGB-encoded [...,3] → linear light. Sign-preserving & unclamped (values <0 and >1 survive without NaN)."""
     x = rgb.float()
-    return torch.where(
-        x <= _SRGB_BREAK,
-        x / 12.92,
-        ((x + 0.055) / 1.055).pow(2.4),
+    ax = torch.abs(x)
+    pos = torch.where(
+        ax <= _SRGB_BREAK,
+        ax / 12.92,
+        ((ax + 0.055) / 1.055).pow(2.4),
     )
+    return torch.sign(x) * pos
 
 
 def linear_to_srgb(linear: torch.Tensor) -> torch.Tensor:

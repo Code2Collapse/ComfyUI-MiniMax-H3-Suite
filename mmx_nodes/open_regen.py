@@ -190,12 +190,9 @@ class CurveState:
         self.model_table = model_table  # model's own curve; "recorded": t from the time embedder
         self.t = None
         self.warned = False
-        self._device_tables = {}
 
     def table_on(self, device):
-        if device not in self._device_tables:
-            self._device_tables[device] = self.table.to(device)
-        return self._device_tables[device]
+        return self.table.to(device)
 
     def coords(self, adaln_input):
         device = adaln_input.device
@@ -233,14 +230,11 @@ def _curve_linear(linear, weight, state, strength):
         coords = state.coords(args[0] if args else kwargs["input"])
         if coords is None:
             return out
-        w = self._open_h3_weights.get(coords.device)
-        if w is None:
-            w = self._open_h3_weights[coords.device] = weight.to(coords.device, torch.float32)
+        w = weight.to(coords.device, torch.float32)
         return out + (coords @ w.t() * strength).to(out.dtype)
 
     wrapped = _subclass(linear, "OpenH3SharpCurveLinear", {"forward": forward})
     own.append(wrapped.__class__)
-    object.__setattr__(wrapped, "_open_h3_weights", {})
     return wrapped
 
 
@@ -451,8 +445,12 @@ class MiniMaxH3_OpenRegenLoRA(io.ComfyNode):
                 lora_dtype=D9_LORA_DTYPE_DEFAULT, speed_lora="none", speed_strength=1.0, sharp_lora="none",
                 sharp_strength=1.0) -> io.NodeOutput:
         dtype = torch.bfloat16 if lora_dtype == "bf16" else torch.float32
-        m, report = apply_lora_recipe(model, lora_name, float(strength), dtype, speed_lora, float(speed_strength),
-                                      sharp_lora, float(sharp_strength))
+        sp_lora = speed_lora or "none"
+        sh_lora = sharp_lora or "none"
+        sp_s = 1.0 if speed_strength is None else float(speed_strength)
+        sh_s = 1.0 if sharp_strength is None else float(sharp_strength)
+        m, report = apply_lora_recipe(model, lora_name, float(strength), dtype, sp_lora, sp_s,
+                                      sh_lora, sh_s)
         if curve_name != NO_CURVE and float(curve_strength) != 0:
             if any("IC recipe" in line for line in report):
                 report.append("WARNING: Sharp curve branches are on with the IC LoRA; the IC recipe uses LMS Sharp "
@@ -548,6 +546,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
         else:
             idx = core.resample_indices(n_in, fps)
             how = "nearest, rounded"
+        if int(max_frames) > 0:
+            idx = idx[:int(max_frames)]
         images = images[idx]
         notes.append(f"fps map {fps:g} -> 24: {n_in} source frames -> {len(idx)} frames ({how})")
     else:
@@ -886,14 +886,19 @@ def refine_latent(latent, audio_mode, audio_vae=None, audio=None, reference_late
     sound = sound.to(video.device, torch.float32)
     if sound.ndim == 3:
         sound = sound.unsqueeze(0)
+    b_vid = int(video.shape[0])
+    if sound.shape[0] == 1 and b_vid > 1:
+        sound = sound.expand(b_vid, -1, -1, -1)
+    elif sound.shape[0] > b_vid:
+        sound = sound[:b_vid]
     if sound.shape[-1] < audio_t:
         sound = torch.cat([sound, sound[..., -1:].expand(*sound.shape[:-1], audio_t - sound.shape[-1])], dim=-1)
     sound = sound[..., :audio_t].contiguous()
     result = {k: v for k, v in latent.items() if k not in ("samples", "noise_mask")}
     result["samples"] = _nested((video, sound))
-    # the layout MiniMaxH3_SetAVNoiseMask writes: video [1,1,T,h,w] = 1 (re-noised), audio [1,1,2,ticks] = 0 (pinned)
-    result["noise_mask"] = _nested((torch.ones((1, 1) + tuple(video.shape[2:]), device=video.device),
-                                    torch.zeros((1, 1) + tuple(sound.shape[2:]), device=video.device)))
+    # the layout MiniMaxH3_SetAVNoiseMask writes: video [B,1,T,h,w] = 1 (re-noised), audio [B,1,2,ticks] = 0 (pinned)
+    result["noise_mask"] = _nested((torch.ones((b_vid, 1) + tuple(video.shape[2:]), device=video.device),
+                                    torch.zeros((b_vid, 1) + tuple(sound.shape[2:]), device=video.device)))
     notes.append("noise mask: video 1 (regenerated), audio 0 (held clean)")
     return result, frames, "\n".join(notes)
 
@@ -948,6 +953,11 @@ class MiniMaxH3_OpenRegenRefineLatent(io.ComfyNode):
 _FAST_VAE: dict = {}
 
 
+def clear_fast_vae() -> None:
+    _FAST_VAE.clear()
+    gc.collect()
+
+
 def _decoder_class():
     from mmx_utils.fast_h3_vae.lean import LeanNonCausalViTDecoder
 
@@ -983,6 +993,7 @@ def load_fast_vae(path, builder=None):
         try:
             model.load_state_dict(sd, strict=True)
         except RuntimeError as exc:
+            _FAST_VAE.clear()
             raise ValueError(f"{os.path.basename(path)} is not NVIDIA's fast H3 VAE decoder (24 layers, non-causal): "
                              f"pick fast_h3_vae_noncausal_24l.safetensors (models/vae). Load error: "
                              f"{str(exc).splitlines()[0]}") from None
@@ -1038,7 +1049,7 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None):
                                "back to the core decoder automatically") from None
         oom = True
     finally:
-        if not keep_loaded:
+        if not keep_loaded or oom:
             model.to(mm.unet_offload_device())
         mm.soft_empty_cache()
     if oom:

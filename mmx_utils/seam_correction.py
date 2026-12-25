@@ -251,11 +251,16 @@ def _blend_toward_identity(a, b, strength):
     eye = torch.eye(3, dtype=a.dtype, device=a.device)
     return eye + (a - eye) * strength, b * strength
 
+def _is_hdr_tensor(t: torch.Tensor) -> bool:
+    return bool(t.numel() > 0 and (float(t.max()) > 1.001 or float(t.min()) < -0.001))
+
+
 @torch.no_grad()
 def _apply_transform(images, start, end, a, b, device):
     a32 = a.float().to(device).transpose(0, 1).contiguous()
     b32 = b.float().to(device)
     lw = torch.tensor(_LUMA_W, dtype=torch.float32, device=device)
+    is_hdr = _is_hdr_tensor(images[..., :3])
     for s in range(int(start), int(end), _APPLY_BLOCK):
         e = min(s + _APPLY_BLOCK, int(end))
         view = images[s:e]
@@ -264,7 +269,9 @@ def _apply_transform(images, start, end, a, b, device):
         luma = torch.sum(rgb * lw, dim=-1, keepdim=True)
         hw = ((luma - _HL_LO) / max(_HL_HI - _HL_LO, 1e-6)).clamp(0.0, 1.0)
         hw = hw * hw * (3.0 - 2.0 * hw)
-        new = torch.lerp(corrected, rgb, hw).clamp(0.0, 1.0)
+        new = torch.lerp(corrected, rgb, hw)
+        if not is_hdr:
+            new = new.clamp(0.0, 1.0)
         view[..., :3] = new.to(view.device)
 
 def _describe_transform(a, b):
@@ -279,6 +286,7 @@ def _describe_transform(a, b):
 def _apply_gain_curve(images, gain, device):
     n = int(images.shape[0])
     lw = torch.tensor(_LUMA_W, dtype=torch.float32, device=device)
+    is_hdr = _is_hdr_tensor(images[..., :3])
     for s in range(0, n, _APPLY_BLOCK):
         e = min(s + _APPLY_BLOCK, n)
         view = images[s:e]
@@ -288,7 +296,9 @@ def _apply_gain_curve(images, gain, device):
         luma = torch.sum(rgb * lw, dim=-1, keepdim=True)
         hw = ((luma - _HL_LO) / max(_HL_HI - _HL_LO, 1e-6)).clamp(0.0, 1.0)
         hw = hw * hw * (3.0 - 2.0 * hw)
-        new = torch.lerp(corrected, rgb, hw).clamp(0.0, 1.0)
+        new = torch.lerp(corrected, rgb, hw)
+        if not is_hdr:
+            new = new.clamp(0.0, 1.0)
         view[..., :3] = new.to(view.device)
 
 @torch.no_grad()
@@ -406,7 +416,10 @@ def _fix_warmup_frames(images, bnd, warmup, device):
         cur = _med(idx)
         gain = (target / cur.clamp_min(1e-4)).clamp(_GAIN_MIN, _GAIN_MAX)
         rgb = images[idx, ..., :3].to(device)
-        images[idx, ..., :3] = (rgb * gain.to(device)).clamp(0.0, 1.0).to(images.device)
+        res = rgb * gain.to(device)
+        if not _is_hdr_tensor(rgb):
+            res = res.clamp(0.0, 1.0)
+        images[idx, ..., :3] = res.to(images.device)
 
 @torch.no_grad()
 def _despike_seam(images, bnd, device, radius=2, min_step=_DESPIKE_MIN):
@@ -436,7 +449,10 @@ def _despike_seam(images, bnd, device, radius=2, min_step=_DESPIKE_MIN):
         if abs(scale - 1.0) < 1e-3:
             continue
         rgb = images[t, ..., :3].to(device)
-        images[t, ..., :3] = (rgb * scale).clamp(0.0, 1.0).to(images.device)
+        res = rgb * scale
+        if not _is_hdr_tensor(rgb):
+            res = res.clamp(0.0, 1.0)
+        images[t, ..., :3] = res.to(images.device)
 
 @torch.no_grad()
 def _smooth_seam_ramp(images, bnd, blend, device, strength=_RAMP_STRENGTH):
@@ -464,7 +480,9 @@ def _smooth_seam_ramp(images, bnd, blend, device, strength=_RAMP_STRENGTH):
         scale = target_lum / curr_lum
         scale = min(max(scale, 0.5), 2.0)
         new_rgb = curr_rgb * scale
-        images[t, ..., :3] = new_rgb.clamp(0.0, 1.0).to(images.dtype)
+        if not _is_hdr_tensor(curr_rgb):
+            new_rgb = new_rgb.clamp(0.0, 1.0)
+        images[t, ..., :3] = new_rgb.to(images.dtype)
 
 @torch.no_grad()
 def _detect_transient_frames(stats, window=3, z_thresh=2.5, min_gap=_CUT_MIN_GAP):
@@ -892,7 +910,9 @@ def _local_color_match(
         mode="bilinear",
         align_corners=False,
     )
-    corrected = (x + diff * strength).clamp(0.0, 1.0)
+    corrected = x + diff * strength
+    if not (_is_hdr_tensor(orig[..., :3]) or _is_hdr_tensor(reference[..., :3])):
+        corrected = corrected.clamp(0.0, 1.0)
     out = orig.clone()
     out[..., :3] = corrected.squeeze(0).permute(1, 2, 0)
     return out
@@ -964,11 +984,9 @@ def _warp_blend_seam(
         right_rgb,
         flow,
     )
-    warped_right = (
-        warped_right.squeeze(0)
-        .permute(1, 2, 0)
-        .clamp(0.0, 1.0)
-    )
+    warped_right = warped_right.squeeze(0).permute(1, 2, 0)
+    if not _is_hdr_tensor(right[..., :3]):
+        warped_right = warped_right.clamp(0.0, 1.0)
     start = max(
         0,
         boundary - window,

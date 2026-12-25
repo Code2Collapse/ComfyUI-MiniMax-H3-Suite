@@ -185,10 +185,10 @@ class MiniMaxH3_HDRLogDecode(io.ComfyNode):
         lin = HM.decode(_img(image), encoding).contiguous()
         try:
             from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
-            _put_hdr("latest", lin)
+            _put_hdr("latest", lin[:1])
             uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
             if uid:
-                _put_hdr(f"node:{uid}", lin)
+                _put_hdr(f"node:{uid}", lin[:1])
         except Exception:
             pass
         return io.NodeOutput(lin, ui={"text": [f"{encoding} -> linear: {_stats(lin)} (not clamped)"]})
@@ -386,7 +386,8 @@ def _dither_chunk(x, tri):
     # below the smallest normal half the noise is larger than the value (it could flip the sign of light) and at
     # the top it could push past HALF_MAX: those values are left undithered (L9.543 LOW fix)
     keep = (x.abs() < HALF_MIN_NORMAL) | ((y.abs() > HALF_MAX) & (x.abs() <= HALF_MAX))
-    return torch.where(keep, x, y)
+    res = torch.where(keep, x, y)
+    return torch.where(x >= 0, res.clamp_min(0.0), res)
 
 
 def tpdf_dither16(x: torch.Tensor, seed: int = 0) -> torch.Tensor:
@@ -488,6 +489,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             r = _img(regen, "regen")
             if d.shape[0] != r.shape[0]:
                 raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, base {r.shape[0]}")
+            c_stats = HM.compute_clip_hdr_stats(d, r)
             frames, first = [], ""
             with torch.no_grad():
                 for i in range(d.shape[0]):
@@ -502,11 +504,14 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                         highlight_color_purity=float(highlight_color_purity),
                         radius=int(radius),
                         guide_eps=float(guide_eps),
+                        clip_stats=c_stats,
                     )
                     frames.append(o)
                     first = first or rep
             out = torch.cat(frames).contiguous()
-            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
+            neg_cnt = int((out < 0.0).sum())
+            gt10_pct = float((out > 10.0).any(dim=-1).float().mean()) * 100.0
+            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}, >10x={gt10_pct:.2f} %, neg={neg_cnt}"
         else:
             out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
             if mode != "full_gain":
@@ -528,10 +533,10 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             report += "\ndither: TPDF +/-1 half-float step"
         try:
             from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
-            _put_hdr("latest", out)
+            _put_hdr("latest", out[:1])
             uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
             if uid:
-                _put_hdr(f"node:{uid}", out)
+                _put_hdr(f"node:{uid}", out[:1])
         except Exception:
             pass
         return io.NodeOutput(out, report, ui={"text": [report]})

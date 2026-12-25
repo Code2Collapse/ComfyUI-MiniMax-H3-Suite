@@ -32,7 +32,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import h3_geometry as geo  # noqa: E402
 
-AUDIO_MODES = ("keep", "regenerate", "follow mask")
+AUDIO_MODES = ("keep", "regenerate", "follow mask", "regenerate_if_silent")
 SIZE_POLICIES = ("refuse", "pad right/bottom (recorded)")
 
 
@@ -170,6 +170,12 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
         video_mask = torch.ones((1, 1, T, lh, lw), device=video.device)
     if audio_mode == "keep":
         audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
+    elif audio_mode == "regenerate_if_silent":
+        if audio is None:
+            audio_mask = torch.ones((1, 1, 2, ticks), device=a.device)
+            notes.append("audio_mode='regenerate_if_silent' with no audio wired -> audio unlocked (noise_mask=1) so silence never fights lip-sync")
+        else:
+            audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
     elif audio_mode == "regenerate":
         audio_mask = torch.ones((1, 1, 2, ticks), device=a.device)
     else:

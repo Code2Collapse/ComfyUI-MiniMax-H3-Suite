@@ -73,6 +73,14 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
                                 tooltip="Wire the 'handles' output of the Frame Handles node that padded these frames "
                                         "(before the model). This node then REMOVES exactly those frames and that "
                                         "sound instead of padding; the widgets above are ignored."),
+                io.Combo.Input("pad_style", options=["repeat (hold frame)", "reflect (motion-safe)"],
+                               default="repeat (hold frame)", optional=True,
+                               tooltip="How added head/tail handles are synthesized. reflect (motion-safe): mirrors "
+                                       "real frames (f_k..f_1 before f_0) so MiniMax H3's causal 3D VAE enters frame 0 "
+                                       "already in live motion instead of a static freeze on f00..f04!"),
+                io.Mask.Input("mask", optional=True,
+                              tooltip="Optional per-frame mask padded/trimmed in 100% lockstep with images so masks "
+                                      "never shift out of sync with handled clips."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="The padded / trimmed IMAGE batch (or, with undo_handles, the "
@@ -84,6 +92,7 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
                                                    "added/trimmed per side, grid mode, fps."),
                 io.String.Output("handles", tooltip="What was padded (JSON). Wire it to undo_handles of a second "
                                                     "Frame Handles after the model to trim the clip back."),
+                io.Mask.Output("mask", tooltip="The matching padded / trimmed MASK batch (or empty 1x1 mask when unwired)."),
             ],
         )
 
@@ -97,18 +106,31 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
         fps=float(FPS),
         audio=None,
         undo_handles=None,
+        pad_style="repeat (hold frame)",
+        mask=None,
     ):
         if images.ndim == 3:
             images = images.unsqueeze(0)
+        pstyle = "reflect" if str(pad_style).startswith("reflect") else "repeat"
+        m_in = None
+        if mask is not None:
+            m_in = mask.unsqueeze(0) if mask.ndim == 2 else mask
+            if m_in.shape[0] == 1 and images.shape[0] > 1:
+                m_in = m_in.expand(images.shape[0], -1, -1)
         if undo_handles:
             rec = parse_handles_record(undo_handles)
             out_images, out_audio, note = undo_frame_handles(images, audio, rec)
             n_in, n_out = int(images.shape[0]), int(out_images.shape[0])
             head_removed = max(0, int(rec["head_pad"]))
+            tail_removed = max(0, n_in - n_out - head_removed)
+            if m_in is not None:
+                out_mask = apply_frame_padding(m_in, head_pad=-head_removed, tail_pad=-tail_removed)
+            else:
+                out_mask = torch.zeros((n_out, 1, 1), dtype=torch.float32)
             done = handles_record(original_frames=n_in, final_frames=n_out, head_pad=-head_removed,
                                   tail_pad=-(n_in - n_out - head_removed), fps=float(rec.get("fps") or fps),
                                   padding_mode="undo")
-            return io.NodeOutput(out_images, out_audio, int(out_images.shape[0]), note, json.dumps(done))
+            return io.NodeOutput(out_images, out_audio, int(out_images.shape[0]), note, json.dumps(done), out_mask)
         original = int(images.shape[0])
         target, head_pad, tail_pad, policy = plan_frame_handles(
             original,
@@ -116,7 +138,11 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
             padding_mode=padding_mode,
             handle_side=handle_side,
         )
-        out_images = apply_frame_padding(images, head_pad=head_pad, tail_pad=tail_pad)
+        out_images = apply_frame_padding(images, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle)
+        if m_in is not None:
+            out_mask = apply_frame_padding(m_in, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle)
+        else:
+            out_mask = torch.zeros((int(out_images.shape[0]), 1, 1), dtype=torch.float32)
         out_audio = sync_audio_to_frame_change(
             audio,
             head_pad=head_pad,
@@ -130,8 +156,8 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
             tail_pad=tail_pad,
             padding_mode=padding_mode,
             fps=float(fps),
-            policy_note=policy,
+            policy_note=f"{policy} ({pstyle})",
         )
         rec = handles_record(original_frames=original, final_frames=int(out_images.shape[0]), head_pad=head_pad,
                              tail_pad=tail_pad, fps=float(fps), padding_mode=padding_mode)
-        return io.NodeOutput(out_images, out_audio, int(out_images.shape[0]), report, json.dumps(rec))
+        return io.NodeOutput(out_images, out_audio, int(out_images.shape[0]), report, json.dumps(rec), out_mask)
