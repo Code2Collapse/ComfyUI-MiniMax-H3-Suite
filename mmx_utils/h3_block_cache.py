@@ -92,9 +92,9 @@ class H3BlockCache:
     @staticmethod
     def _stream_key(transformer_options: dict) -> tuple:
         uuids = transformer_options.get("uuids")
-        if not uuids:
-            return ("default",)
-        return tuple(str(value) for value in uuids)
+        win = getattr(transformer_options.get("minimax_h3_layout"), "window", None)
+        base = ("default",) if not uuids else tuple(str(value) for value in uuids)
+        return base if win is None else (base, win)
 
     @staticmethod
     def _sigma(transformer_options: dict) -> float | None:

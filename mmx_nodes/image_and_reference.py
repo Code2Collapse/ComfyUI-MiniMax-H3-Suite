@@ -450,8 +450,9 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
         # reference numbering stays stable: a prompt saying "<Picture 2>" or
         # "<Video 1>" keeps its exact meaning whether or not guide_video_0 / keyframes are wired.
         vid_cut = 0
-        while vid_cut < len(ref_items) and ref_items[vid_cut].get("type") in ("image", "video"):
-            vid_cut += 1
+        for ri, r_item in enumerate(ref_items):
+            if r_item.get("type") in ("image", "video"):
+                vid_cut = ri + 1
         encoder_items = (
             ref_items[:vid_cut]
             + guide_ctx_items

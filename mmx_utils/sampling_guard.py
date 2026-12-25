@@ -156,12 +156,26 @@ def _merged_wrappers(to: dict, patcher_wrappers: dict | None) -> dict:
 
 def duckyshell_fbc_active(to: dict, wrappers: dict) -> bool:
     for wtype in ("diffusion_model", "outer_sample"):
-        if any(str(k).startswith(DUCKYSHELL_FBC_WRAPPER_PREFIX) for k in (wrappers.get(wtype) or {})):
+        for k, fns in (wrappers.get(wtype) or {}).items():
+            if not str(k).startswith(DUCKYSHELL_FBC_WRAPPER_PREFIX):
+                continue
+            # Ignore our own Suite FBC module so H3 First-Block Cache never self-conflicts!
+            fn_list = fns if isinstance(fns, (list, tuple)) else [fns]
+            if any(
+                "mmx_nodes" in str(getattr(f, "__module__", ""))
+                or "mmx_utils" in str(getattr(f, "__module__", ""))
+                for f in fn_list
+            ):
+                continue
             return True
     # fallback when only the transformer_options were copied: its block patches
-    return any(DUCKYSHELL_FBC_PATCH_QUALNAME == str(getattr(fn, "__qualname__", ""))
-               and "firstblockcache" in str(getattr(fn, "__module__", "")).lower().replace("-", "").replace("_", "")
-               for fn in _dit_replacements(to).values())
+    return any(
+        DUCKYSHELL_FBC_PATCH_QUALNAME == str(getattr(fn, "__qualname__", ""))
+        and "firstblockcache" in str(getattr(fn, "__module__", "")).lower().replace("-", "").replace("_", "")
+        and "mmx_nodes" not in str(getattr(fn, "__module__", ""))
+        and "mmx_utils" not in str(getattr(fn, "__module__", ""))
+        for fn in _dit_replacements(to).values()
+    )
 
 
 def _check_duckyshell_fbc(model_options: dict, to: dict, wrappers: dict) -> None:
@@ -312,19 +326,21 @@ def check_protected_layers(
     model_options: dict,
     *,
     total_blocks: int,
+    object_patches: dict | None = None,
 ) -> None:
     """P10 — ensure protected DiT blocks and FinalLayer paths are not hijacked."""
     if total_blocks < 1:
         raise ValueError("MiniMax H3 protected-layer check: total_blocks must be >= 1")
 
     to = model_options.get("transformer_options") or {}
-    dit = _dit_replacements(to if isinstance(to, dict) else {})
+    to_dict = to if isinstance(to, dict) else {}
+    dit = _dit_replacements(to_dict)
 
     protected_indices = {0, total_blocks - 1} | {
         i for i in PROTECTED_UNION_BLOCK_INDICES if i < total_blocks
     }
 
-    for key in dit:
+    for key, patch_fn in dit.items():
         if not isinstance(key, tuple) or len(key) != 2:
             continue
         kind, idx = key
@@ -339,9 +355,20 @@ def check_protected_layers(
             continue
         if idx not in protected_indices:
             continue
-        # Block cache is allowed on 0 and last when CACHE_KEY present
-        if CACHE_KEY in (to if isinstance(to, dict) else {}):
-            if idx in (0, total_blocks - 1):
+        # Block cache is allowed on 0 and last when CACHE_KEY present; Suite FBC owns all blocks legitimately.
+        if FIRST_BLOCK_CACHE_KEY in to_dict:
+            continue
+        if CACHE_KEY in to_dict and idx in (0, total_blocks - 1):
+            continue
+        # Exempt Fun / Mask-Aware ControlNet patches on Union injection blocks (10, 20, 30, 40).
+        if idx in PROTECTED_UNION_BLOCK_INDICES:
+            owner = getattr(patch_fn, "__self__", None)
+            oname = type(owner).__name__ if owner is not None else type(patch_fn).__name__
+            if (
+                "control" in oname.lower()
+                or "control" in str(getattr(patch_fn, "__qualname__", "")).lower()
+                or "control" in str(getattr(patch_fn, "__module__", "")).lower()
+            ):
                 continue
         raise ValueError(
             f"MiniMax H3: protected DiT block index {idx} has a patches_replace entry {key!r}. "
@@ -349,9 +376,11 @@ def check_protected_layers(
             "except by the official Block Cache T8 first/last hooks."
         )
 
-    object_patches = model_options.get("object_patches") or model_options.get("model_patches") or {}
-    if isinstance(object_patches, dict):
-        for path in object_patches:
+    op = object_patches if isinstance(object_patches, dict) else (
+        model_options.get("object_patches") or model_options.get("model_patches") or {}
+    )
+    if isinstance(op, dict):
+        for path in op:
             low = str(path).lower()
             for frag in FINAL_LAYER_PATH_FRAGMENTS:
                 if frag in low:

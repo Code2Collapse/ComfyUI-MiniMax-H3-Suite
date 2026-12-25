@@ -35,7 +35,10 @@ def apply(cond, picture, picture_dict, start_percent: float, end_percent: float)
         tags = d.get("minimax_token_tags")
         if ptags is not None and tags is not None:
             nd["minimax_token_tags"] = torch.cat([ptags, tags])
-        out.append([torch.cat([picture.to(c.device, c.dtype), c], dim=1), nd])
+        pic = picture.to(c.device, c.dtype)
+        if pic.shape[0] == 1 and c.shape[0] > 1:
+            pic = pic.expand(c.shape[0], -1, -1)
+        out.append([torch.cat([pic, c], dim=1), nd])
         if start_percent > 0.0:
             out.append([c, {**d, "start_percent": 0.0, "end_percent": start_percent}])
         if end_percent < 1.0:

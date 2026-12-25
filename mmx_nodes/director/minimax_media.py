@@ -1374,7 +1374,7 @@ def compress_image(tensor: torch.Tensor, crf: int) -> torch.Tensor:
         return tensor
     N, H, W, C = tensor.shape
     h, w = (H // 2) * 2, (W // 2) * 2
-    frames = (tensor[:, :h, :w, :] * 255.0).byte().cpu().numpy()
+    frames = (tensor[:, :h, :w, :].clamp(0.0, 1.0) * 255.0).byte().cpu().numpy()
     try:
         buf = _io.BytesIO()
         container = av.open(buf, mode="w", format="mp4")

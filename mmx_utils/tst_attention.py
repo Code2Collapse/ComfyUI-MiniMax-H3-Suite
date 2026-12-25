@@ -89,11 +89,12 @@ def attention_override(state: dict, inner=None):
         v0 = s - frames * rows
         kt = _unwrap(k)
         tension, gamma = [], []
+        q_scaled = qt.clone() if state["tau"] != 0.0 else qt
         for i in range(qt.shape[0]):                        # every batch row by its own frames (L9.447: only row 0 was)
             ti = spectral_tension(qt[i:i + 1], kt[i:i + 1], v0, frames, rows)
             gi = torch.exp(ti * (state["tau"] * lw * sw))
             if state["tau"] != 0.0:
-                qt[i, :, v0:].mul_(gi.to(qt.dtype)[:, None, None])
+                q_scaled[i, :, v0:] = q_scaled[i, :, v0:] * gi.to(qt.dtype)[:, None, None]
             tension.append(ti)
             gamma.append(gi)
         tension, gamma = torch.cat(tension), torch.cat(gamma)
@@ -104,7 +105,7 @@ def attention_override(state: dict, inner=None):
         st["gmin"] = float(g.min()) if st["gmin"] is None else min(st["gmin"], float(g.min()))
         st["gmax"] = float(g.max()) if st["gmax"] is None else max(st["gmax"], float(g.max()))
         st["tsum"] += float(tension.detach().float().mean())
-        return dispatch(func, q, k, v, heads, mask, **kwargs)
+        return dispatch(func, q_scaled if state["tau"] != 0.0 else q, k, v, heads, mask, **kwargs)
 
     return override
 
@@ -112,7 +113,7 @@ def attention_override(state: dict, inner=None):
 def forward_wrapper(state, executor, x, timestep, context, transformer_options, *args, **kwargs):
     """DIFFUSION_MODEL wrapper: resets the layer counter and reads the video shape of this forward."""
     if state["calls_this_forward"] > 0:
-        state["layers"] = state["calls_this_forward"]
+        state["layers"] = max(int(state["layers"]), int(state["calls_this_forward"]))
     state["calls_this_forward"] = 0
     video = x[0] if isinstance(x, (list, tuple)) else x
     if isinstance(video, torch.Tensor) and video.ndim == 5:

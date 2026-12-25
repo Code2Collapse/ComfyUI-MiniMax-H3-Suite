@@ -103,12 +103,7 @@ class MiniMaxH3_KeystoneContextGuard(io.ComfyNode):
         ks_img = _resize_short_edge(keystone_frame_0, int(keystone_short_edge))
         ks_lat = vae.encode(ks_img)  # [1, C, (1), H_l, W_l]
 
-        # Append Keystone into positive minimax_refs cleanly (without clobbering existing refs!)
-        existing_refs = []
-        if isinstance(positive, list) and positive and isinstance(positive[0], (list, tuple)) and len(positive[0]) > 1:
-            meta = positive[0][1]
-            if isinstance(meta, dict) and isinstance(meta.get("minimax_refs"), list):
-                existing_refs = list(meta["minimax_refs"])
+        # Append Keystone into EACH conditioning entry's minimax_refs cleanly (without clobbering per-entry refs!)
         ks_ref = {
             "kind": "image",
             "latent_h": int(ks_lat.shape[-2]),
@@ -116,7 +111,15 @@ class MiniMaxH3_KeystoneContextGuard(io.ComfyNode):
             "latent": ks_lat,
             "keystone": True,
         }
-        new_pos = node_helpers.conditioning_set_values(positive, {"minimax_refs": existing_refs + [ks_ref]})
+        new_pos = []
+        for entry in positive:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], dict):
+                nd = dict(entry[1])
+                existing_refs = list(nd["minimax_refs"]) if isinstance(nd.get("minimax_refs"), list) else []
+                nd["minimax_refs"] = existing_refs + [dict(ks_ref)]
+                new_pos.append([entry[0], nd])
+            else:
+                new_pos.append(entry)
 
         # Compute per-channel Keystone latent statistics [1, C, 1, ...]
         ks_f = ks_lat.detach().float()

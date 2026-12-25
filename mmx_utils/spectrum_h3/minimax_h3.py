@@ -126,15 +126,23 @@ def _resolve_layout(inner: Any, context: torch.Tensor, video_x: torch.Tensor, au
     signature = (int(context.shape[1]), latent_t, latent_h, latent_w, int(audio_x.shape[-1]))
     layout = payload.get("layout")
     if layout is None or tuple(getattr(layout, "signature", ())) != signature:
+        import inspect
+        pl_kwargs: dict[str, Any] = {
+            "keyframes": payload.get("keyframes"),
+            "refs": payload.get("refs"),
+        }
+        try:
+            if "frame_count" in inspect.signature(module.PackedLayout).parameters:
+                pl_kwargs["frame_count"] = payload.get("frame_count")
+        except (TypeError, ValueError):
+            pass
         layout = module.PackedLayout(
             signature[0],
             signature[1],
             signature[2],
             signature[3],
             signature[4],
-            keyframes=payload.get("keyframes"),
-            refs=payload.get("refs"),
-            frame_count=payload.get("frame_count"),
+            **pl_kwargs,
         )
     return layout
 
@@ -190,6 +198,7 @@ class _OutputState:
     shift_a: float
     original_video_shape: tuple[int, int, int]
     padded_video_shape: tuple[int, int, int]
+    sample_sigmas: torch.Tensor | None = None
 
 
 def _prepare_output_state(
@@ -315,6 +324,7 @@ def _prepare_output_state(
         shift_a=shift_a,
         original_video_shape=tuple(int(v) for v in video_x.shape[-3:]),
         padded_video_shape=(padded_t, padded_h, padded_w),
+        sample_sigmas=transformer_options.get("sample_sigmas"),
     )
 
 
@@ -449,12 +459,27 @@ def _execute_forecast(
         raise RuntimeError("forecasted MiniMax H3 target feature has an invalid compact shape")
     audio_segment = (0, audio_rows, state.audio_timestep_row)
     video_segment = (audio_rows, audio_rows + video_rows, state.video_timestep_row)
-    video_projected, audio_projected = inner.final_layer(
-        compact,
-        state.t_emb,
-        video_segment,
-        audio_segment,
-    )
+    import inspect
+    if len(inspect.signature(inner.final_layer.forward).parameters) >= 7:
+        pdd_grid = getattr(module, "pdd_grid")
+        pdd_steps = int(getattr(inner.final_layer, "pdd_steps", 1))
+        grids = (pdd_grid(pdd_steps, state.shift_v), pdd_grid(pdd_steps, state.shift_a))
+        video_projected, audio_projected = inner.final_layer(
+            compact,
+            state.t_emb,
+            video_segment,
+            audio_segment,
+            state.sigma_v,
+            state.sample_sigmas,
+            grids,
+        )
+    else:
+        video_projected, audio_projected = inner.final_layer(
+            compact,
+            state.t_emb,
+            video_segment,
+            audio_segment,
+        )
     latent_t, latent_h, latent_w = state.padded_video_shape
     video_out = module.unpatchify_video(
         video_projected,

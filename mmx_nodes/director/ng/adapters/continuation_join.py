@@ -36,23 +36,28 @@ def compensate(source, known, future):
         return future
     height, width = known.shape[:2]
     size = (max(1, width // 2), max(1, height // 2))
-    source = (source.detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    known = (known.detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    head = (future[:length].detach().float().cpu().numpy() * 255).round().clip(0, 255).astype(np.uint8)
-    residual = source.astype(np.float32) - known.astype(np.float32)
-    known_gray = cv2.resize(cv2.cvtColor(known, cv2.COLOR_RGB2GRAY), size)
+    src_f = source.detach().float().cpu().numpy()
+    kn_f = known.detach().float().cpu().numpy()
+    hd_f = future[:length].detach().float().cpu().numpy().copy()
+    is_hdr = bool(src_f.max() > 1.0 or kn_f.max() > 1.0 or hd_f.max() > 1.0 or
+                  src_f.min() < 0.0 or kn_f.min() < 0.0 or hd_f.min() < 0.0)
+    residual = src_f - kn_f
+    known_u8 = (np.clip(kn_f, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    known_gray = cv2.resize(cv2.cvtColor(known_u8, cv2.COLOR_RGB2GRAY), size)
     grid_x, grid_y = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
-    for index, image in enumerate(head):
+    for index in range(length):
         _c2c_interrupt_check()  # L9.525 Stop button
-        gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), size)
+        img_u8 = (np.clip(hd_f[index], 0.0, 1.0) * 255.0).round().astype(np.uint8)
+        gray = cv2.resize(cv2.cvtColor(img_u8, cv2.COLOR_RGB2GRAY), size)
         flow = cv2.calcOpticalFlowFarneback(gray, known_gray, None, .5, 3, 21, 3, 5, 1.2, 0)
         flow = cv2.resize(flow, (width, height))
         flow *= np.array([width / size[0], height / size[1]], dtype=np.float32)
         correction = cv2.remap(residual, grid_x + flow[:, :, 0], grid_y + flow[:, :, 1], cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_REFLECT_101)
         strength = .5 + .5 * math.cos(math.pi * index / length)
-        head[index] = np.clip(np.rint(image.astype(float) + strength * correction), 0, 255).astype(np.uint8)
-    future[:length].copy_(torch.from_numpy(head).to(device=future.device, dtype=future.dtype).div_(255))
+        blended = hd_f[index] + strength * correction
+        hd_f[index] = blended if is_hdr else np.clip(blended, 0.0, 1.0)
+    future[:length].copy_(torch.from_numpy(hd_f).to(device=future.device, dtype=future.dtype))
     return future
 
 

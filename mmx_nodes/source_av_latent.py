@@ -46,7 +46,7 @@ def _encode_audio(audio_vae, audio):
     1/40 s ticks first: core's encode centre-crops it otherwise and the kept sound sat up to 12.5 ms early (Z5)."""
     import comfy.audio  # noqa: WPS433
     sr = int(audio["sample_rate"])
-    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 44100))
+    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
     wave = audio["waveform"] if vae_sr == sr else comfy.audio.resample(audio["waveform"], sr, vae_sr)
     wave, _ = geo.pad_waveform_to_audio_hop(wave, vae_sr)
     return audio_vae.encode(wave.movedim(1, -1))

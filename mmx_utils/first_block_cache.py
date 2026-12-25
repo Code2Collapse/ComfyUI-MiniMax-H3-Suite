@@ -296,17 +296,21 @@ class FirstBlockCache:
         Falls back to cond_or_uncond, which older builds provide. Falling all
         the way back to a single shared key is the case that silently never
         caches, so it is reported rather than hidden.
+        Includes layout.window so tiled/windowed passes never collide.
         """
         uuids = transformer_options.get("uuids")
+        win = getattr(transformer_options.get("minimax_h3_layout"), "window", None)
         if uuids:
-            return tuple(str(u) for u in uuids)
+            base = tuple(str(u) for u in uuids)
+            return base if win is None else (base, win)
         cond = transformer_options.get("cond_or_uncond")
         if cond is not None:
             try:
-                return ("cu",) + tuple(int(c) for c in cond)
+                base = ("cu",) + tuple(int(c) for c in cond)
             except TypeError:
-                return ("cu", str(cond))
-        return ("shared",)
+                base = ("cu", str(cond))
+            return base if win is None else (base, win)
+        return ("shared",) if win is None else (("shared",), win)
 
     def begin_call(self, x, timestep, transformer_options, payload=None) -> None:
         """Start one model call. Detects a new sampling run and clears state."""

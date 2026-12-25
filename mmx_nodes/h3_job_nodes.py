@@ -524,14 +524,14 @@ class MiniMaxH3_JobController(io.ComfyNode):
             status = f"job {j.m['name']}: {why}" + (f" ({note})" if note else "")
             b = _blocked()
             return io.NodeOutput(b, b, b, b, b, json.dumps({"job": j.m["name"], "state": j.state, "idle": True}),
-                                 status, b, b, b)
+                                 status, b, b, b, b)
         sid = int(seg["id"])
         ok, why = j.context_ok(sid)
         if not ok:
             j.hold_for_review(sid, why)
             b = _blocked()
             return io.NodeOutput(b, b, b, b, b, json.dumps({"job": j.m["name"], "state": j.state, "idle": True}),
-                                 f"job {j.m['name']}: {why}", b, b, b)
+                                 f"job {j.m['name']}: {why}", b, b, b, b)
         p = j.plan_of(sid)
         policy = "new seed" if seg["attempts"] else "first"
         seed = j.seed_for(sid, "new seed")
@@ -682,6 +682,8 @@ def _write_png16(path: str, frame: torch.Tensor) -> None:
 def _read_png16(path: str) -> torch.Tensor:
     import cv2
     arr = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if arr is None:
+        raise RuntimeError(f"H3 Job: could not read PNG frame {path!r}")
     rgb = arr[..., ::-1].astype(np.float32) / (65535.0 if arr.dtype == np.uint16 else 255.0)
     return torch.from_numpy(np.ascontiguousarray(rgb))
 

@@ -46,7 +46,7 @@ def describe_samples(samples: Any) -> str:
     """One-line description of what was received instead of an H3 AV latent."""
     if samples is None:
         return "missing samples (None)"
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         members = list(samples.unbind())
         shapes = [tuple(m.shape) for m in members]
         return f"NestedTensor with {len(members)} stream(s), shapes {shapes}"
@@ -64,7 +64,7 @@ def is_h3_av_latent(samples: Any) -> bool:
     """True when *samples* looks like a MiniMax H3 joint video+audio latent."""
     if samples is None:
         return False
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         members = list(samples.unbind())
         if len(members) != 2:
             return False
@@ -101,7 +101,7 @@ def refuse_unless_h3_av_latent(samples: Any) -> None:
 def unpack_av_samples(samples: Any) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (video, audio) tensors from either NestedTensor API."""
     refuse_unless_h3_av_latent(samples)
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         video, audio = samples.unbind()
         return video, audio
     return samples.tensors[0], samples.tensors[1]

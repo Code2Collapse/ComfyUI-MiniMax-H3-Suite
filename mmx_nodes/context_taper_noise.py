@@ -58,7 +58,7 @@ def _streams(latent):
                          "Latent's output, or an H3 sampler's output.")
     if isinstance(samples, (list, tuple)):
         return list(samples), list
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         return list(samples.unbind()), type(samples)
     raise ValueError(f"unsupported latent payload {type(samples).__name__}")
 

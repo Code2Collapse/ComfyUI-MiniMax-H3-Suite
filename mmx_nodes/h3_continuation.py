@@ -553,13 +553,13 @@ def _commit(s: hs.Session, seg: dict, samples, images, audio, approval, colour_m
         wav = audio["waveform"][0] if audio["waveform"].ndim == 3 else audio["waveform"]
         origin = int(round(hs.audio_origin_seconds(seg) * sr))
         lo, hi = hs.samples_at(a, sr) - origin, hs.samples_at(b, sr) - origin
-        piece = wav[..., max(0, lo):max(0, hi)]
+        piece = wav[..., max(0, lo):max(0, hi)].cpu()
         want = hs.samples_at(b, sr) - hs.samples_at(a, sr)
         if lo < 0:
             piece = torch.cat([torch.zeros(piece.shape[0], -lo, dtype=piece.dtype), piece], dim=-1)
         if piece.shape[-1] < want:
             piece = torch.cat([piece, torch.zeros(piece.shape[0], want - piece.shape[-1], dtype=piece.dtype)], -1)
-        piece = piece[..., :want].cpu()
+        piece = piece[..., :want]
         new_audio = {"waveform": piece[None], "sample_rate": sr}
         s.state["sample_rate"] = sr
         seg["audio_samples_end"] = hs.samples_at(b, sr)

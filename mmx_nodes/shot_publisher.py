@@ -124,6 +124,7 @@ class MiniMaxH3_ShotPublisher(io.ComfyNode):
             node_id="MiniMaxH3_ShotPublisher",
             display_name="H3 Shot Publisher",
             category="MiniMax H3/Media",
+            is_output_node=True,
             description=(
                 "Publishes rendered media into <output>/<publish_root>/<show>/<seq>/<shot>/<task>/v###/ with a "
                 "reserved version, a stage, optional required QC, verified checksums and a manifest. Never "
@@ -181,7 +182,10 @@ class MiniMaxH3_ShotPublisher(io.ComfyNode):
             raise ValueError(f"{WHO}: stage {stage!r} - one of {', '.join(STAGES)}")
         fields = {k: _check_name(k, v) for k, v in (("show", show), ("seq", seq), ("shot", shot), ("task", task))}
         src, files = resolve_media(media_path)
-        qcs = qc_summary(json.loads(qc) if str(qc or "").strip() else None)
+        try:
+            qcs = qc_summary(json.loads(qc) if str(qc or "").strip() else None)
+        except ValueError as exc:
+            raise ValueError(f"{WHO}: qc is not valid JSON ({exc}) - nothing was published.") from exc
         checks = [f"[x] media: {len(files)} file(s) at {src}"]
         if require_qc == "pass":
             if qcs["verdict"] != "pass":

@@ -61,7 +61,7 @@ def _streams(latent, what):
         raise ValueError(f"{what}: expected a LATENT")
     if isinstance(s, torch.Tensor):          # a plain tensor has unbind() too: it would split the batch axis
         raise ValueError(f"{what}: this is a single-stream latent, not an H3 video + audio latent.")
-    if hasattr(s, "unbind"):
+    if getattr(s, "is_nested", False) and hasattr(s, "unbind"):
         parts = list(s.unbind())
     elif isinstance(s, (list, tuple)):
         parts = list(s)
@@ -84,7 +84,8 @@ def existing_masks(latent):
     m = latent.get("noise_mask")
     if m is None or isinstance(m, torch.Tensor):
         return None, None            # none, or a plain single-tensor mask (core Set Latent Noise Mask): not an AV mask
-    parts = list(m.unbind()) if hasattr(m, "unbind") else list(m) if isinstance(m, (list, tuple)) else None
+    parts = (list(m.unbind()) if getattr(m, "is_nested", False) and hasattr(m, "unbind")
+             else list(m) if isinstance(m, (list, tuple)) else None)
     if parts is None:
         return None, None
     return (parts[0] if parts else None), (parts[1] if len(parts) > 1 else None)

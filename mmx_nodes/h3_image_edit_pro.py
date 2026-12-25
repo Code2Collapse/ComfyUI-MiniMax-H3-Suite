@@ -454,6 +454,8 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
             elif idx == 1:
                 r2s = float(max(0.0, min(1.0, ref2_strength)))
                 if r2s <= 0.01:
+                    if len(vision_images) > 1:
+                        vision_images.pop(1)
                     continue
                 z_ref = z if r2s >= 0.99 else (z * r2s + _blur_latent_on_manifold(z, factor=8) * (1.0 - r2s))
                 refs.append({"kind": "image", "latent_h": z_ref.shape[-2], "latent_w": z_ref.shape[-1], "latent": z_ref})
@@ -481,7 +483,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         # Prepare initial latent
         if source_latent is None:
             latent_t = torch.zeros(
-                [1, 32, out_h // 16, out_w // 16],
+                [1, 24, 1, out_h // 16, out_w // 16],
                 device=comfy.model_management.intermediate_device(),
             )
         elif denoise < 0.999:

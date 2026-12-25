@@ -651,6 +651,25 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     fallback = prev_attn if prev_attn is not None else inner_attn
                     return fallback(func, *a, **kw) if fallback is not None else func(*a, **kw)
                 tplan, id_lw_tgt, m_log = entry
+                if cou is not None and len(cou) > 1 and any(c != 0 for c in cou):
+                    # Split mixed CFG batches so only conditional entries (c == 0) receive TARA redistribution.
+                    n_chunk = int(q_t.shape[0]) // len(cou)
+                    if n_chunk * len(cou) == int(q_t.shape[0]):
+                        parts = []
+                        fallback = inner_attn
+                        for ci, cv in enumerate(cou):
+                            sl = slice(ci * n_chunk, (ci + 1) * n_chunk)
+                            sub = (q_t[sl], k_t[sl], v_t[sl]) + tuple(a[3:])
+                            sub_kw = dict(kw, transformer_options=dict(topts, cond_or_uncond=[cv]))
+                            if cv == 0:
+                                o_c = tara_redistribute_attention(q_t[sl], k_t[sl], v_t[sl], tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                                if not bool(kw.get("skip_output_reshape")):
+                                    bc, hc, sc, dc = o_c.shape
+                                    o_c = o_c.transpose(1, 2).reshape(bc, sc, hc * dc)
+                                parts.append(o_c)
+                            else:
+                                parts.append(fallback(func, *sub, **sub_kw) if fallback is not None else func(*sub, **sub_kw))
+                        return torch.cat(parts, dim=0)
                 out = tara_redistribute_attention(q_t, k_t, v_t, tplan, mass_log=m_log, id_logw=id_lw_tgt)
                 if bool(kw.get("skip_output_reshape")):
                     return out

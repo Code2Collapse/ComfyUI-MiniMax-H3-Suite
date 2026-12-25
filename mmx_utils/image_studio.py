@@ -215,7 +215,9 @@ def resize_image(image: torch.Tensor, width: int, height: int, fit_mode: str) ->
     pad_t = (height - new_h) // 2
     pad_b = height - new_h - pad_t
     padded = F.pad(resized, (pad_l, pad_r, pad_t, pad_b), mode="replicate")
-    return padded.movedim(1, -1).clamp(0.0, 1.0)
+    is_hdr = bool(samples.numel() and (float(samples.max()) > 1.001 or float(samples.min()) < -0.001))
+    out = padded.movedim(1, -1)
+    return out if is_hdr else out.clamp(0.0, 1.0)
 
 
 def normalize_prompt(
@@ -232,8 +234,8 @@ def normalize_prompt(
     preserve_strength = float(max(0.0, min(1.0, preserve_strength)))
     if preserve_strength >= 0.8:
         preserve = (
-            "Preserve unmentioned source traits. Requested changes take priority over "
-            "identity, pose, composition, and geometry preservation."
+            "Strongly preserve identity, pose, composition, perspective, lighting, and object geometry; "
+            "modify only what the edit explicitly requests."
         )
     elif preserve_strength >= 0.5:
         preserve = (
@@ -241,7 +243,10 @@ def normalize_prompt(
             "unless the edit requires a change."
         )
     else:
-        preserve = "Keep the source recognizable while applying the requested changes."
+        preserve = (
+            "Requested changes take priority over strict identity, pose, and composition preservation; "
+            "keep unmentioned traits loosely recognizable."
+        )
 
     still = (
         "Create one finished still image, not a collage, split screen, sequence, or "
@@ -256,7 +261,7 @@ def normalize_prompt(
             f"Target edit: {prompt}"
         )
     if preserve_strength >= 0.8:
-        primary_rule = "Preserve only the unmentioned identity and appearance traits of <Picture 1>."
+        primary_rule = "Strictly preserve all unmentioned identity, pose, lighting, and appearance traits of <Picture 1>."
     elif preserve_strength >= 0.5:
         primary_rule = "Keep the unmentioned identity traits of <Picture 1> recognizable."
     else:
@@ -730,4 +735,9 @@ def detail_tone_lock(
     refined_low = _blur(refined, detail_radius)
     tone_locked = refined + float(tone_lock) * (source_low - refined_low)
     output = source + float(refinement_strength) * (tone_locked - source)
-    return output.clamp(0.0, 1.0).movedim(1, -1).clone()
+    is_hdr = bool(
+        (source.numel() and (float(source.max()) > 1.001 or float(source.min()) < -0.001))
+        or (refined.numel() and (float(refined.max()) > 1.001 or float(refined.min()) < -0.001))
+    )
+    out = output if is_hdr else output.clamp(0.0, 1.0)
+    return out.movedim(1, -1).clone()

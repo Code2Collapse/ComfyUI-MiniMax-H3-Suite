@@ -289,8 +289,8 @@ def _FrugalLoRAClass():
             up, down, alpha = self.weights[0], self.weights[1], self.weights[2]
             rank = down.shape[0]
             scale = (alpha / rank if alpha is not None else 1.0) * getattr(self, "multiplier", 1.0)
-            down = down.to(dtype=x.dtype)
-            up = up.to(dtype=x.dtype)
+            down = down.to(device=x.device, dtype=x.dtype)
+            up = up.to(device=x.device, dtype=x.dtype)
             return base_out.add_(F.linear(F.linear(x, down), up), alpha=scale)
 
     return FrugalLoRA
@@ -317,7 +317,14 @@ def _apply_bypass_lora(new_model, lora, modules, strength):
         n += 1
     injections = manager.create_injections(new_model.model)
     if manager.get_hook_count() > 0:
-        new_model.set_injections("bypass_lora", injections)
+        existing = getattr(new_model, "injections", None) or {}
+        key = "bypass_lora"
+        if key in existing:
+            idx = 2
+            while f"bypass_lora_{idx}" in existing:
+                idx += 1
+            key = f"bypass_lora_{idx}"
+        new_model.set_injections(key, injections)
     return n
 
 
@@ -437,8 +444,9 @@ def _add_dbg_wrapper(new_model, dm, tag, mode):
 def stash_turbo_step_contract(model) -> Any:
     """Attach turbo step contract to transformer_options; return cloned model."""
     new_model = model.clone()
-    to = new_model.model_options.setdefault("transformer_options", {})
+    to = new_model.model_options.get("transformer_options", {}).copy()
     to[TURBO_STEP_CONTRACT_KEY] = TURBO_STEP_CONTRACT
+    new_model.model_options["transformer_options"] = to
     return new_model
 
 

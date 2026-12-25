@@ -112,6 +112,8 @@ class MiniMaxH3_MaskPrep(io.ComfyNode):
 
         def _work(dev):
             m = mask.to(dev)
+            if m.ndim == 2:
+                m = m.unsqueeze(0)
             lat = pixel_mask_to_h3_latent(
                 m,
                 width=int(width),

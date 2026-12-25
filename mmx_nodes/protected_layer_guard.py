@@ -42,7 +42,8 @@ class MiniMaxH3_ProtectedLayerGuard(io.ComfyNode):
     def execute(cls, model) -> io.NodeOutput:
         total = infer_total_blocks(model)
         opts = model.model_options if hasattr(model, "model_options") else {}
-        check_protected_layers(opts, total_blocks=total)
+        op = getattr(model, "object_patches", None)
+        check_protected_layers(opts, total_blocks=total, object_patches=op)
         report = (
             f"H3 protected layers OK — {total} DiT blocks; no illegal patches on "
             "block 0, last block, Union blocks, or FinalLayer paths."

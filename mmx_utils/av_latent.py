@@ -18,7 +18,7 @@ class NestedLike(Protocol):
 def assert_nested_samples(samples: Any) -> list[torch.Tensor]:
     if samples is None:
         raise ValueError('LATENT is missing "samples". Feed a MiniMax H3 AV latent.')
-    if not hasattr(samples, "unbind"):
+    if not (getattr(samples, "is_nested", False) and hasattr(samples, "unbind")):
         raise ValueError(
             "Expected a MiniMax H3 joint AV latent (NestedTensor). Feed the LATENT output "
             "of MiniMaxH3ReferenceToVideo / EmptyMiniMaxH3LatentAV."

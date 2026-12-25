@@ -43,6 +43,13 @@ def _latent_shapes(model) -> Any:
 
 
 def _model_sampling(model):
+    if hasattr(model, "get_model_object"):
+        try:
+            ms = model.get_model_object("model_sampling")
+            if ms is not None:
+                return ms
+        except Exception:  # noqa: BLE001
+            pass
     for chain in (
         ("inner_model", "inner_model", "model_sampling"),
         ("inner_model", "model_sampling"),
@@ -101,6 +108,8 @@ def turbo_sampler(
     if native_av_schedule(model):
         for i in trange(len(sigmas) - 1, disable=disable):
             sv, sv_n = float(sigmas[i]), float(sigmas[i + 1])
+            if sv <= 1e-8:
+                continue
             denoised = model(x, sigmas[i] * s_in, **extra_args)
             d = (x - denoised) / sigmas[i]
             x = x + (sv_n - sv) * d

@@ -118,7 +118,7 @@ def encode_tail_audio(audio_vae, audio, seconds: float):
 def streams_from_latent(latent):
     """Unpack an H3 AV latent into its contained streams."""
     samples = latent["samples"]
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         parts = list(samples.unbind())
     elif isinstance(samples, (tuple, list)):
         parts = list(samples)

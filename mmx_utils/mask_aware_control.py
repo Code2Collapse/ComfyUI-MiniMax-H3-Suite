@@ -385,8 +385,14 @@ def crop_by_boxes(frames: torch.Tensor, boxes: list[dict], out_w: int, out_h: in
     for i in range(n):
         _c2c_interrupt_check()  # L9.525 Stop button
         b = boxes[min(i, len(boxes) - 1)]
-        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
-        piece = frames[i:i + 1, :, y:y + h, x:x + w]
+        H, W = int(frames.shape[-2]), int(frames.shape[-1])
+        x0 = max(0, min(int(round(b["x"])), W - 1))
+        y0 = max(0, min(int(round(b["y"])), H - 1))
+        x1 = max(x0 + 1, min(int(round(b["x"] + b["width"])), W))
+        y1 = max(y0 + 1, min(int(round(b["y"] + b["height"])), H))
+        piece = frames[i:i + 1, :, y0:y1, x0:x1]
+        if piece.dtype != torch.float32:
+            piece = piece.float()
         outs.append(comfy.utils.common_upscale(piece, out_w, out_h, mode, "disabled"))
     return torch.cat(outs, dim=0)
 

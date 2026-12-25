@@ -62,13 +62,15 @@ def sobel_gradients(gray: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, tor
 
 
 def non_max_suppression(mag: torch.Tensor, ang: torch.Tensor) -> torch.Tensor:
-    """Thin edges via 4-direction NMS."""
+    """Thin edges via bidirectional 4-direction NMS with replicate padding (no wrap-around border edges)."""
     b, _, h, w = mag.shape
+    pad = F.pad(mag, (1, 1, 1, 1), mode="replicate")
     out = torch.zeros_like(mag)
-    ang = ang % (torch.pi)
+    ang = ang % torch.pi
     for dy, dx in ((0, 1), (1, 1), (1, 0), (-1, 1)):
-        shifted = torch.roll(mag, shifts=(dy, dx), dims=(2, 3))
-        keep = mag >= shifted
+        p1 = pad[:, :, 1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+        p2 = pad[:, :, 1 - dy : 1 - dy + h, 1 - dx : 1 - dx + w]
+        keep = (mag >= p1) & (mag >= p2)
         if dy == 0 and dx == 1:
             mask = (ang < torch.pi / 8) | (ang >= 7 * torch.pi / 8)
         elif dy == 1 and dx == 1:
@@ -90,13 +92,14 @@ def hysteresis_threshold(
     strong = mag >= high
     weak = (mag >= low) & ~strong
     out = strong.float()
+    b, _, h, w = mag.shape
     for _ in range(max_iters):
-        prev = out.clone()
-        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
-            nbr = torch.roll(out, shifts=(dy, dx), dims=(2, 3))
-            out = torch.where(weak & (nbr > 0), torch.ones_like(out), out)
-        if torch.equal(out, prev):
+        # 8-neighbour dilation with zero padding prevents opposite-border wrap-around artifacts.
+        nbr = F.max_pool2d(F.pad(out, (1, 1, 1, 1), value=0.0), kernel_size=3, stride=1)
+        nxt = torch.where(weak & (nbr > 0.0), torch.ones_like(out), out)
+        if torch.equal(nxt, out):
             break
+        out = nxt
     return out
 
 
@@ -111,9 +114,16 @@ def canny_torch(
     if images.ndim == 3:
         images = images.unsqueeze(0)
     gray = rgb_to_gray_nchw(images)
+    # Robust p99.5 normalization for HDR plates so a single specular spike never crushes scene edges to 0.
     blurred = gaussian_blur_gray(gray, blur_sigma)
     mag, ang, _ = sobel_gradients(blurred)
-    mag = mag / (mag.amax(dim=(2, 3), keepdim=True).clamp_min(1e-6))
+    flat = mag.reshape(mag.shape[0], -1)
+    if flat.shape[1] > 0:
+        stride = max(1, flat.shape[1] // 65536)
+        norm = torch.quantile(flat[:, ::stride], 0.995, dim=1).clamp_min(1e-6).view(-1, 1, 1, 1)
+    else:
+        norm = mag.amax(dim=(2, 3), keepdim=True).clamp_min(1e-6)
+    mag = (mag / norm).clamp(0.0, 1.0)
     thin = non_max_suppression(mag, ang)
     edges = hysteresis_threshold(thin, float(low_threshold), float(high_threshold))
     edges = edges[:, 0].clamp(0, 1)

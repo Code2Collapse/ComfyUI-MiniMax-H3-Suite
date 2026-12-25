@@ -333,6 +333,8 @@ class MiniMaxH3_MaskToLatentSpace(io.ComfyNode):
     def execute(cls, masks, compression, spatial_method, temporal_method, grow_spatial,
                 grow_temporal, grow_tokens=0, coverage_threshold=0.05,
                 vae=None, protect_mask=None, protect_threshold=0.15, protect_strength=1.0) -> io.NodeOutput:
+        if masks.ndim == 2:
+            masks = masks.unsqueeze(0)
         spatial, groups, _, token = _resolve_geometry(compression, vae)
         out = None
         device = model_management.get_torch_device() if model_management is not None else torch.device("cpu")

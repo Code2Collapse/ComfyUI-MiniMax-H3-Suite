@@ -244,7 +244,7 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
         self._gate = None
         self._gate_key = None
         sigmas = transformer_options.get("sigmas")
-        sigma = float(sigmas[0]) if sigmas is not None else float(timestep.flatten()[0]) / 1000.0
+        sigma = float(torch.as_tensor(sigmas).flatten()[0].item()) if sigmas is not None else float(timestep.flatten()[0]) / 1000.0
         self._sched = schedule_scale(
             self.schedule, sigma, self.sigma_start, self.sigma_end, shift=self.shift_video
         )
