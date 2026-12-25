@@ -263,13 +263,17 @@ def bias_correct(rgb: torch.Tensor, pts: list, strength: float = 1.0) -> torch.T
 
 # -------------------------------------------------------------------------------------------- tonemap / clip masks
 def tonemap_preview(lin: torch.Tensor, exposure_ev: float = 0.0, shoulder: float = 0.5) -> torch.Tensor:
-    """Display-only sRGB preview: exposure, then a soft shoulder that rolls highlights off above the knee
-    (knee = 1 - shoulder; shoulder 0 = hard clip at white)."""
+    """Display-only sRGB preview: exposure, then a filmic highlight roll-off strictly above knee
+    (keeping shadows and 0..0.75 midtones punchy and contrast-faithful instead of greying out 0 EV;
+    shoulder 0 = hard clip at white, 0.5 = filmic knee at 0.75 rolling super-whites smoothly to 1.0)."""
     x = lin[..., :3].float().clamp_min(0.0) * (2.0 ** float(exposure_ev))
-    knee = max(1e-3, 1.0 - float(shoulder))
-    if knee < 1.0:
+    sh = max(0.0, min(1.0, float(shoulder)))
+    knee = max(0.50, 1.0 - 0.50 * sh)
+    if sh > 1e-4 and knee < 1.0:
         span = 1.0 - knee
-        x = torch.where(x > knee, knee + span * (1.0 - torch.exp(-(x - knee) / span)), x)
+        # Rational filmic roll-off (smooth C1 at knee, preserves super-white gradient separation better than exp)
+        over = (x - knee).clamp_min(0.0)
+        x = torch.where(x > knee, knee + span * (over / (over + span)), x)
     return linear_to_srgb(x)
 
 
@@ -375,25 +379,31 @@ def dual_end_creative_hdr_32bit(
     else:
         hdr_hi = hdr_in
 
-    # Step 1: Clean H3 VAE lifted-black fog & dark chroma noise cleanly in true 32-bit linear light
+    # Step 1: Clean H3 VAE lifted-black fog ONLY where HDR draft exceeds base plate's dark floor
+    # (never crushes real shadow detail on dark/night scenes!).
+    base_lin = srgb_to_linear(base_s)
+    y_base = luma709(base_lin)
     bfc = float(min(max(black_floor_clean, 0.0), 1.0))
     if bfc > 1e-4:
-        # Measure per-frame dark floor in the darkest 1% of pixels (never exceeding 0.008 linear)
         y_h = luma709(hdr_hi)
         flat_y = y_h.reshape(y_h.shape[0], -1)
-        p01 = torch.quantile(flat_y[:, ::max(1, flat_y.shape[1] // 65536)], 0.01, dim=1)
-        ped = (p01 * (0.65 * bfc)).clamp(0.0, 0.008)[:, None, None, None]
-        # Smooth pedestal subtraction active ONLY in dark zone (< 0.06 linear) so midtones & whites stay untouched!
-        dark_w = torch.clamp(1.0 - y_h / 0.06, 0.0, 1.0)[..., None]
+        flat_b = y_base.reshape(y_base.shape[0], -1)
+        stride = max(1, flat_y.shape[1] // 65536)
+        p01_h = torch.quantile(flat_y[:, ::stride], 0.01, dim=1)
+        p01_b = torch.quantile(flat_b[:, ::stride], 0.01, dim=1)
+        # Subtract only excess lifted fog above the source plate's dark floor!
+        excess_fog = (p01_h - p01_b).clamp(0.0, 0.008)
+        ped = (excess_fog * (0.85 * bfc))[:, None, None, None]
+        dark_w = torch.clamp(1.0 - y_h / 0.05, 0.0, 1.0)[..., None]
         hdr_clean = (hdr_hi - ped * dark_w).clamp_min(0.0)
-        # Mild neutral-chroma cleanup strictly in ultra-dark shadows (< 0.012 linear) to kill VAE green/magenta shadow cast
+        # Mild neutral-chroma cleanup strictly in ultra-dark shadows (< 0.010 linear)
         y_c = luma709(hdr_clean)[..., None]
-        chroma_w = torch.clamp(1.0 - y_c / 0.012, 0.0, 1.0) * (0.65 * bfc)
+        chroma_w = torch.clamp(1.0 - y_c / 0.010, 0.0, 1.0) * (0.50 * bfc)
         hdr_clean = hdr_clean * (1.0 - chroma_w) + y_c * chroma_w
     else:
         hdr_clean = hdr_hi
 
-    # Step 2: Shadow depth & Creative Highlight Headroom + Color Purity (pure 32-bit scene-linear!)
+    # Step 2: Shadow depth & Creative Highlight Headroom + Color Purity (pure 32-bit scene-linear, ZERO clamp!)
     sd = float(min(max(shadow_depth, 0.5), 2.0))
     if abs(sd - 1.0) > 1e-4:
         y_c = luma709(hdr_clean).clamp_min(1e-7)
@@ -403,7 +413,7 @@ def dual_end_creative_hdr_32bit(
 
     hh = float(highlight_headroom_stops)
     if abs(hh) > 1e-4:
-        # Smooth C1 headroom expansion strictly above 1.0x white: y' = y * (y ^ alpha) for y > 1.0
+        # Smooth C1 headroom expansion strictly above 1.0x white (unclamped 32-bit float!)
         y_c = luma709(hdr_clean).clamp_min(1e-7)
         above = (y_c > 1.0)
         scale_hi = torch.where(above, torch.pow(y_c.clamp_min(1.0), hh * 0.25), torch.ones_like(y_c))
@@ -416,38 +426,57 @@ def dual_end_creative_hdr_32bit(
         hi_w = torch.clamp((y_c - 1.0) / 2.0, 0.0, 1.0) * (0.35 * hcp)
         hdr_clean = (y_c + (hdr_clean - y_c) * (1.0 + hi_w)).clamp_min(0.0)
 
-    # Step 3: Sharp midtone guided anchor + C2 Hermite dual-end transition into 32-bit whites & 32-bit blacks!
-    base_lin = srgb_to_linear(base_s)
-    y_base = luma709(base_lin)
+    # Step 3: Sharp midtone preservation + guided luminance-only inverse-tonemap exposure transfer +
+    # chroma-safe dual-end 32-bit transition (ZERO VAE blur, ZERO hue shift on midtones, ZERO blue-screen bleed!)
     max_s = base_s.amax(dim=-1)
+    y_srgb = luma709(base_s)
     y_hdr = luma709(hdr_clean)
 
-    # Guided smooth midtone continuity ratio (keeps sharp plate texture, aligns gentle midtone exposure)
+    # Guided luminance-only midtone exposure ratio (keeps 100% sharp plate texture AND exact plate chromaticity
+    # while adopting the H3 HDR LoRA's true scene-linear inverse-tonemap exposure on tonemapped SDR inputs!).
+    # Regularised floor (0.04) prevents dark/saturated chroma-key screens (e.g. pure blue Y=0.072) from blowing up gain.
+    h_lo, w_lo = max(16, hdr_in.shape[1]), max(16, hdr_in.shape[2])
+    y_h_lo = torch.nn.functional.interpolate(y_hdr[:, None], size=(h_lo, w_lo), mode="area")
+    y_b_lo = torch.nn.functional.interpolate(y_base[:, None], size=(h_lo, w_lo), mode="area")
+    mid_gain_lo = ((y_h_lo + 0.04) / (y_b_lo + 0.04)).clamp(0.35, 2.50)
+    guide = torch.log2(y_base.clamp_min(1e-4))[:, None]
+    mid_gain_y = guided_upsample(mid_gain_lo, guide, max(int(radius), 6), max(float(guide_eps), 2e-3)).clamp(0.35, 2.50)
+    # Only apply midtone exposure follow where base plate is genuinely midtone (not pure saturated chroma-key blue!)
+    sat_key_guard = torch.clamp((y_srgb - 0.12) / 0.12, 0.0, 1.0)[:, None]
+    eff_mid_gain = 1.0 + sat_key_guard * (mid_gain_y - 1.0)
+    base_matched = (base_lin * eff_mid_gain.permute(0, 2, 3, 1)).clamp_min(0.0)
+
+    # Preserve crisp high-frequency micro-texture from base_lin everywhere base_lin is unclipped (< 0.97 sRGB),
+    # grafting sharp edge detail onto the 32-bit HDR luminance so recovered flames/highlights stay razor-sharp!
     hdr_bchw = hdr_clean.permute(0, 3, 1, 2)
     base_bchw = base_lin.permute(0, 3, 1, 2)
-    h_lo, w_lo = hdr_in.shape[1], hdr_in.shape[2]
-    d_base = torch.nn.functional.interpolate(base_bchw, size=(h_lo, w_lo), mode="area")
-    d_hdr = torch.nn.functional.interpolate(hdr_bchw, size=(h_lo, w_lo), mode="area")
-    mid_gain_lo = (d_hdr / d_base.clamp_min(0.02)).clamp(0.5, 2.0)
-    guide = torch.log2(y_base.clamp_min(1e-4))[:, None]
-    mid_gain_hi = guided_upsample(mid_gain_lo, guide, int(radius), float(guide_eps)).clamp(0.5, 2.0)
-    mid_sharp = (base_bchw * mid_gain_hi).permute(0, 2, 3, 1).clamp_min(0.0)
+    r_det = max(1, min(int(radius), 6))
+    base_lp = _box(base_bchw, r_det).clamp_min(1e-4)
+    unclipped_tex = torch.clamp((0.97 - max_s) / 0.12, 0.0, 1.0)[:, None, :, :]
+    hf_ratio = (base_bchw / base_lp).clamp(0.55, 1.80)
+    hf_transfer = 1.0 + unclipped_tex * (hf_ratio - 1.0)
+    hdr_sharp = (hdr_bchw * hf_transfer).permute(0, 2, 3, 1).clamp_min(0.0)
 
-    # Smooth C2 Hermite masks for blown whites AND crushed blacks
+    # Smooth C2 Hermite masks for blown whites AND crushed blacks.
+    # luma_ok gates out dark saturated chroma-key screens (pure blue sRGB luma = 0.072 -> 0.0) while passing 100%
+    # of real luminous highlights (red neon/fire luma >= 0.213, yellow/orange fire >= 0.45, white sun = 1.0 -> 1.0!).
     def _smoothstep(t):
         t = t.clamp(0.0, 1.0)
         return t * t * (3.0 - 2.0 * t)
 
     wk = float(min(max(white_knee, 0.5), 0.99))
     bk = float(min(max(black_knee, 0.002), 0.25))
-    w_white = torch.maximum(
+    luma_ok = _smoothstep((y_srgb - 0.12) / 0.10)
+    w_white = luma_ok * torch.maximum(
         _smoothstep((max_s - wk) / max(1.0 - wk, 0.02)),
-        _smoothstep((y_hdr - 1.0) / 1.0),
+        _smoothstep((y_hdr - 1.05) / 0.95),
     )
     w_black = _smoothstep((bk - y_base) / max(bk, 1e-4))
     w_hdr = torch.maximum(w_white, w_black)[..., None]
 
-    out = (mid_sharp * (1.0 - w_hdr) + hdr_clean * w_hdr).clamp_min(0.0).float().contiguous()
+    # Sharp plate midtones (with luminance-only guided exposure continuity & zero hue shift) smoothly joining
+    # detail-sharpened unclamped 32-bit hdr_sharp in blown highlights (>white_knee / >1.05x) and crushed blacks (<black_knee).
+    out = (base_matched * (1.0 - w_hdr) + hdr_sharp * w_hdr).clamp_min(0.0).float().contiguous()
     w_pct = float((w_white > 0.1).float().mean()) * 100.0
     b_pct = float((w_black > 0.1).float().mean()) * 100.0
     rep = (
