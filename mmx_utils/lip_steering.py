@@ -79,12 +79,12 @@ def parse_lip_signals(
     ap_t = torch.zeros(lt, dtype=torch.float32)
     vel_t = torch.zeros(lt, dtype=torch.float32)
     cl_t = torch.zeros(lt, dtype=torch.bool)
-    # Use H3's exact (1, 4, 4, 4, 4) pixel-frame grouping whenever pixel count matches 17k+5 -> 5k+2 latent grid
-    # (uniform k*n/lt shifts lip timing by up to 3-4 frames!).
-    use_h3_grid = n >= 5 and (n - 5) % 17 == 0 and (n - 5) // 17 * 5 + 2 == lt
-    if use_h3_grid:
-        from .h3_grid import h3_pixel_frame_groups
-        groups = h3_pixel_frame_groups(n)
+    # Use H3's exact (1, 4, 4, 4, 4) pixel-frame grouping whenever h3_pixel_frame_groups(n) matches lt
+    # (works for non-17k+5 lengths too, avoiding 3-4 frame lip shift!).
+    from .h3_grid import h3_pixel_frame_groups
+    h3_groups = h3_pixel_frame_groups(n)
+    if len(h3_groups) == lt:
+        groups = h3_groups
     else:
         groups = [
             (min(int(round(k * n / lt)), n - 1), max(min(int(round(k * n / lt)), n - 1) + 1, min(int(round((k + 1) * n / lt)), n)))
@@ -95,7 +95,7 @@ def parse_lip_signals(
         s1 = max(s0 + 1, min(int(s1), n))
         ap_t[k] = ap_arr[s0:s1].max()
         vel_t[k] = vel_arr[s0:s1].max()
-        cl_t[k] = bool(cl_arr[s0:s1].all().item())
+        cl_t[k] = bool(cl_arr[s0:s1].any().item())
     return ap_t, vel_t, cl_t
 
 
@@ -115,15 +115,24 @@ def fit_expression_mask(
     elif m.ndim == 3:
         m = m[None, None]
     elif m.ndim == 4:
-        m = m[:, :1].unsqueeze(1) if m.shape[1] != lt else m.unsqueeze(1)
+        if m.shape[1] == 1:
+            m = m[:, 0][None, None]
+        elif m.shape[-1] == 1:
+            m = m[..., 0][None, None]
+        elif m.shape[0] == 1:
+            m = m[:, None]
+        else:
+            m = m[:1].unsqueeze(1)
     elif m.ndim == 5:
         m = m[:1, :1]
     else:
         return None
     t_in = int(m.shape[2])
-    if t_in != lt and t_in >= 5 and (t_in - 5) % 17 == 0 and (t_in - 5) // 17 * 5 + 2 == lt:
+    if t_in != lt:
         from .h3_grid import h3_pixel_frame_groups
-        m = torch.stack([m[:, :, a:b].amax(dim=2) for a, b in h3_pixel_frame_groups(t_in)], dim=2)
+        h3_g = h3_pixel_frame_groups(t_in)
+        if len(h3_g) == lt:
+            m = torch.stack([m[:, :, a:b].amax(dim=2) for a, b in h3_g], dim=2)
     if tuple(m.shape[2:]) != (lt, lh, lw):
         m = F.interpolate(m, size=(lt, lh, lw), mode="trilinear", align_corners=False)
     return m.clamp(0.0, 1.0).to(dtype=dtype)
@@ -238,7 +247,7 @@ def apply_closed_lip_lock(
         quiet_idx = torch.topk(energy, k=k_quiet, largest=False).indices
         ref = closed_frames[:, :, quiet_idx].mean(dim=2, keepdim=True)
     else:
-        ref = _spatial_lowpass(closed_frames)
+        ref = closed_frames
     cl_mask = cl.view(1, 1, -1, 1, 1).to(dtype=torch.float32)
     alpha = min(0.65, max(0.0, lock * 0.50))
     # Pull spurious open-cavity excursions on closed frames toward the quietest sealed-lip anchor
@@ -284,7 +293,7 @@ def make_lip_steering_hook(
     lip_flow_steer: float = 0.0,
     closed_lip_lock: float = 0.0,
     live_lip_qc: bool = False,
-    start_percent: float = 0.05,
+    start_percent: float = 0.0,
     end_percent: float = 0.80,
     pack_fn: Callable[..., tuple[torch.Tensor, list]],
     unpack_fn: Callable[..., list[torch.Tensor]],

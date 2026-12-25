@@ -254,7 +254,7 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
         up = _upscale_size(*(size or (bw, bh)), upscale_megapixels, divisible_by)
         if up is not None:
             size = up
-            img_method, mask_method = "bicubic", "nearest-exact"
+            img_method, mask_method = "bicubic", "bilinear"
 
     report = _debug_summary(binary, boxes, p["crop_scale"],
                             f"{sel} (full frame)" if full_frame else ("given boxes" if fixed is not None else sel),
@@ -328,7 +328,7 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
 
 _UPSCALE_MEGAPIXELS = io.Float.Input(
     "upscale_megapixels", default=0.0, min=-16.0, max=16.0, step=0.05,
-    tooltip="Upscale the cropped images/masks to this many megapixels, on the divisible_by grid, using bicubic for images and nearest exact for masks. Set to 0.0 to disable. (Use a negative value to allow scaling down as well as up.)",
+    tooltip="Upscale the cropped images/masks to this many megapixels, on the divisible_by grid, using bicubic for images and bilinear for masks. Set to 0.0 to disable. (Use a negative value to allow scaling down as well as up.)",
     extra_dict={"c2c_section": "Output"})
 
 _OUTPUTS = [

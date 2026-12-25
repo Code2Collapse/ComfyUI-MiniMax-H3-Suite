@@ -316,10 +316,10 @@ def parse_lip_motion_curve(lip_motion_json: str | None, latent_t: int) -> torch.
         pooled = t_arr.max().unsqueeze(0)
     else:
         pooled = torch.zeros(lt, dtype=torch.float32)
-        use_h3_grid = n >= 5 and (n - 5) % 17 == 0 and (n - 5) // 17 * 5 + 2 == lt
-        if use_h3_grid:
-            from .h3_grid import h3_pixel_frame_groups
-            groups = h3_pixel_frame_groups(n)
+        from .h3_grid import h3_pixel_frame_groups
+        h3_groups = h3_pixel_frame_groups(n)
+        if len(h3_groups) == lt:
+            groups = h3_groups
         else:
             groups = [
                 (min(int(round(k * n / lt)), n - 1), max(min(int(round(k * n / lt)), n - 1) + 1, min(int(round((k + 1) * n / lt)), n)))
@@ -385,8 +385,14 @@ def crop_by_boxes(frames: torch.Tensor, boxes: list[dict], out_w: int, out_h: in
     for i in range(n):
         _c2c_interrupt_check()  # L9.525 Stop button
         b = boxes[min(i, len(boxes) - 1)]
-        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
-        piece = frames[i:i + 1, :, y:y + h, x:x + w]
+        H, W = int(frames.shape[-2]), int(frames.shape[-1])
+        x0 = max(0, min(int(round(b["x"])), W - 1))
+        y0 = max(0, min(int(round(b["y"])), H - 1))
+        x1 = max(x0 + 1, min(int(round(b["x"] + b["width"])), W))
+        y1 = max(y0 + 1, min(int(round(b["y"] + b["height"])), H))
+        piece = frames[i:i + 1, :, y0:y1, x0:x1]
+        if piece.dtype != torch.float32:
+            piece = piece.float()
         outs.append(comfy.utils.common_upscale(piece, out_w, out_h, mode, "disabled"))
     return torch.cat(outs, dim=0)
 

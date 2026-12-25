@@ -52,6 +52,11 @@ def assert_hdr_not_clamped(before: torch.Tensor, after: torch.Tensor, *, tag: st
             f"WARNING: HDR peak dropped {peak_before:.4g} -> {peak_after:.4g} — "
             "check OCIO view is invertible and no torch.clamp was applied."
         )
+    if peak_before >= 0.90 and peak_after <= 1.0 + 1e-4:
+        return (
+            f"WARNING: input peak {peak_before:.4g} failed to expand above 1.0 (output peak {peak_after:.4g}) — "
+            "check to_scene OCIO view/transfer is HDR."
+        )
     return (
         f"HDR audit OK — peak {peak_after:.4g} (input {peak_before:.4g}), "
         "no clamp above 1.0 on scene-linear path."

@@ -98,6 +98,10 @@ class MiniMaxH3_MicroDetailLock(io.ComfyNode):
                     "protect_mask", optional=True,
                     tooltip="Optional protection mask (1 = keep original pixels bit-exact).",
                 ),
+                io.Combo.Input(
+                    "input_space", options=["auto", "srgb_0_1", "linear_hdr"], default="auto", optional=True,
+                    tooltip="Color space of input images. 'auto' detects linear HDR (>1.0 or <0.0) vs sRGB [0,1].",
+                ),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="32-bit float sharpened & temporally HF-locked IMAGE batch."),
@@ -122,6 +126,7 @@ class MiniMaxH3_MicroDetailLock(io.ComfyNode):
         hf_donor_mix: float = 0.45,
         mask=None,
         protect_mask=None,
+        input_space: str = "auto",
     ) -> io.NodeOutput:
         dev = images.device
         if _mm is not None:
@@ -132,7 +137,7 @@ class MiniMaxH3_MicroDetailLock(io.ComfyNode):
 
         def _work(d):
             return process_micro_detail_lock(
-                images.to(d),
+                images,
                 fine_radius=int(fine_radius),
                 mid_radius=int(mid_radius),
                 fine_boost=float(fine_boost),
@@ -147,6 +152,8 @@ class MiniMaxH3_MicroDetailLock(io.ComfyNode):
                 mask_bhw=mask,
                 protect_mask_bhw=protect_mask,
                 check_interrupt=_c2c_check_interrupt,
+                work_device=d,
+                input_space=str(input_space or "auto"),
             )
 
         out, stats = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_MicroDetailLock")

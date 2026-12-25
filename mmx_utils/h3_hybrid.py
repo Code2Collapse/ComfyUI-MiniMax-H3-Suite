@@ -183,16 +183,7 @@ def svd_lora_from_residual(
     h32 = H.float()
     h_norm = float((h32 * h32).sum().item())
     if h32.numel() == 0 or h_norm <= 0.0:
-        return None if edge is not None else LoraFactors(
-            up=torch.zeros(H.shape, dtype=torch.bfloat16),
-            down=torch.zeros(H.shape, dtype=torch.bfloat16),
-            alpha=0.0,
-            captured=1.0,
-            k=0,
-            n_above_edge=0,
-            rank_capped=False,
-            energy_above_edge=0.0,
-        )
+        return None
 
     u, s, v = torch.svd_lowrank(h32, q=q, niter=niter)
 

@@ -108,12 +108,13 @@ def _warn(notes: list[str], who: str) -> None:
 
 def _lock_lat(lat: dict, anchor_latent: torch.Tensor, strength: float, who: str) -> dict:
     video, za = lat["samples"].unbind()
-    vmask = lat["noise_mask"].unbind()[0]
+    vmask, amask = lat["noise_mask"].unbind()
     try:
         video, vmask = R.lock_anchor_latent(video, vmask, anchor_latent, strength)
     except R.RemakeError as exc:
         raise _err(who, exc) from exc
-    return _nested(video, za, vmask)
+    return {"samples": comfy.nested_tensor.NestedTensor((video, za)),
+            "noise_mask": comfy.nested_tensor.NestedTensor((vmask, amask))}
 
 
 _MID_PIN_NOTE = ("lock_anchor_frame: the pin is not at frame 0, so it is NOT written into latent frame 0 (that would "
@@ -216,9 +217,23 @@ def _condition(positive, blocks: list[dict], keyframes: list[dict]):
     return node_helpers.conditioning_set_values(positive, values)
 
 
-def _nested(video, za, vmask):
+def _nested(video, za, vmask, lock_audio: bool = True):
+    amask = torch.zeros_like(za) if lock_audio else torch.ones_like(za)
     return {"samples": comfy.nested_tensor.NestedTensor((video, za)),
-            "noise_mask": comfy.nested_tensor.NestedTensor((vmask, torch.zeros_like(za)))}
+            "noise_mask": comfy.nested_tensor.NestedTensor((vmask, amask))}
+
+
+_SILENT_AUDIO_MODES = ("regenerate_when_silent", "lock_silence (legacy)")
+
+
+def _silent_audio_input():
+    return io.Combo.Input(
+        "silent_audio_mode", options=list(_SILENT_AUDIO_MODES), default=_SILENT_AUDIO_MODES[1], optional=True,
+        tooltip="What to do with H3's audio stream when no audio is wired (common in audio-free VFX plates). "
+                "lock_silence (legacy, default): locks silence with mask=0 for backwards compatibility. "
+                "regenerate_when_silent: sets audio noise_mask=1 when audio is unwired so locked digital "
+                "silence never suppresses lip opening.",
+    )
 
 
 def _apply_prefix(vae, video: torch.Tensor, vmask: torch.Tensor, px: torch.Tensor):
@@ -365,6 +380,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                                        "cover-cropped onto 832x480 / 1280x736 and ref_1 stretched onto it. A source "
                                        "already on its canvas is used as is in both modes."),
                 _tail_pad_input(),                      # L9.588 (appended last, optional)
+                _silent_audio_input(),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The encoded prompt with the source (<Video 1>), the "
@@ -383,7 +399,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
 
     @classmethod
     def _build_pass(cls, clip, vae, audio_vae, source_pass, prompt, refs, pin_list, nf, se, audio_pass, note,
-                    ref_se=0, legacy=True):
+                    ref_se=0, legacy=True, lock_audio: bool = True):
         h, w = int(source_pass.shape[1]), int(source_pass.shape[2])
         # Encode small VAE/Audio latents BEFORE loading 64 GB Qwen3-VL 32B text encoder to avoid VRAM OOM!
         _free_vram_for_next_stage(16.0)
@@ -398,23 +414,25 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
         positive = _text(clip, nf, len(refs), prompt)
         positive = _condition(positive, blocks, keyframes)
         video = torch.zeros(1, 24, R.target_latent_t(nf), h // 16, w // 16)
+        aud_desc = "held clean" if audio_pass is not None else ("silence (locked)" if lock_audio else "regenerative (audio-free lip-sync safe)")
         report = (f"H3 Remake Conditioning: {nf} frames on {w}x{h} ({note}); {len(refs)} picture(s); "
-                  f"pins {pin_list or 'none'}; soundtrack {'held clean' if audio_pass is not None else 'silence'}.")
+                  f"pins {pin_list or 'none'}; soundtrack {aud_desc}.")
         warn = R.ref_edge_notes(ref_se, min(w, h), [min(int(r.shape[1]), int(r.shape[2])) for r in refs])
         if warn:                                    # L9.588: text only; ref_short_edge 0 = the old report
             _warn(warn, "H3 Remake Conditioning")
             report += " " + "; ".join(warn) + "."
-        return positive, _nested(video, za, torch.ones_like(video)), report
+        return positive, _nested(video, za, torch.ones_like(video), lock_audio=lock_audio), report
 
     @classmethod
     def execute(cls, clip, vae, audio_vae, source, prompt, ref_1, pins, frames, short_edge, audio=None, ref_2=None,
                 ref_3=None, ref_4=None, keyframe_mode=R.KEYFRAME_MODES[0], stage1_latent=None,
                 stage2_method="bilinear", lock_anchor_frame=False, anchor_lock_strength=1.0,
                 backward_audio_mode="reversed", ref_short_edge=0, canvas_mode=R.CANVAS_MODES[0],
-                tail_pad="repeat") -> io.NodeOutput:
+                tail_pad="repeat", silent_audio_mode=_SILENT_AUDIO_MODES[1]) -> io.NodeOutput:
         who = "H3 Remake Conditioning"
         _need_comfy(who)
         lock, lock_s, rse = bool(lock_anchor_frame), float(anchor_lock_strength), int(ref_short_edge)
+        lock_aud = (audio is not None) or (str(silent_audio_mode) == _SILENT_AUDIO_MODES[1])
         if backward_audio_mode not in R.BACKWARD_AUDIO_MODES:
             raise ValueError(f"{who}: unknown backward_audio_mode {backward_audio_mode!r}.")
         nf, se = int(frames), int(short_edge)
@@ -451,11 +469,11 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
             if int(source.shape[0]) != nf:
                 raise ValueError(f"{who}: the source has {int(source.shape[0])} frames, {nf} needed.")
             pos, lat, rep = cls._build_pass(clip, vae, audio_vae, source, prompt, refs, pin_list, nf, se, audio, note,
-                                            rse, legacy)
+                                            rse, legacy, lock_audio=lock_aud)
             if stage1_latent is not None:
                 video, za, vmask = lat["samples"].unbind()[0], lat["samples"].unbind()[1], lat["noise_mask"].unbind()[0]
                 video, stage_note = _stage2_video(who, stage1_latent, video, str(stage2_method))
-                lat = _nested(video, za, vmask)
+                lat = _nested(video, za, vmask, lock_audio=lock_aud)
                 rep += " " + stage_note
             # L9.532 fix: the anchor lock runs AFTER the stage-2 swap, which replaces the whole video latent and
             # would otherwise overwrite the locked frame 0 while the report still claimed "Anchor locked".
@@ -517,7 +535,7 @@ class MiniMaxH3_RemakeConditioning(io.ComfyNode):
                         p_pins.append(p - af)
             pos, lat, rep = cls._build_pass(
                 clip, vae, audio_vae, p_src, prompt, refs, [], p_nf, se, p_aud,
-                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)", rse, legacy,
+                f"{note}; bidirectional {pass_name} (anchor {af} -> frame 0)", rse, legacy, lock_audio=lock_aud,
             )
             # Re-attach keyframes mapped to this pass's frame indices (anchor at frame 0)
             keyframes = []
@@ -889,6 +907,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                                  tooltip="True: automatically scan the window and snap anchor_frame to the exact matching video frame (fixes off-by-N handle offsets like F77 vs F69!). "
                                          "False (default): use anchor_frame as given, and warn in report if another frame matches much closer."),
                 _tail_pad_input(),                      # L9.588 (appended last, optional)
+                _silent_audio_input(),
             ],
             outputs=[io.Conditioning.Output(display_name="positive", is_output_list=True,
                                             tooltip="The prompt (written for the mode when empty) with the window "
@@ -915,7 +934,7 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
     @classmethod
     def _build_pass(cls, clip, vae, audio_vae, win_pass, anchor_raw, how_anchor, mode, prompt, subject, se,
                     mask_pass, references, context_images, audio_pass, bboxes, af_pass, hold_outside_mask,
-                    who, extra_report=None, lock=False, lock_s=1.0, ref_se=0, pin_anchor=True):
+                    who, extra_report=None, lock=False, lock_s=1.0, ref_se=0, pin_anchor=True, lock_audio: bool = True):
         nf = int(win_pass.shape[0])
         wh, ww = int(win_pass.shape[1]), int(win_pass.shape[2])
         cw, ch = R.framing_canvas(wh, ww, R.resolve_short_edge(wh, ww, se))      # L9.569: se 0 = native
@@ -1008,15 +1027,18 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
         if warn:                                    # L9.588: text only; ref_short_edge 0 = the old report
             _warn(warn, who)
             notes += warn
+        aud_desc = "held clean" if audio_pass is not None else ("silence (locked)" if lock_audio else "regenerative (audio-free lip-sync safe)")
         notes.append(f"{len(pics)} picture(s); mode {mode}; mask "
                      + (f"coverage {float(edit.mean()):.1%}" if mask_pass is not None else "none (whole window)")
-                     + f"; soundtrack {'held clean' if audio_pass is not None else 'silence'}")
+                     + f"; soundtrack {aud_desc}")
         rep_dict = {"node": who, "mode": mode, "frames": nf, "canvas": [cw, ch], "window": [ww, wh],
                     "pinned": [int(af_pass)] if do_pin else [], "prefix_frames": k,
                     "pictures": len(pics), "notes": notes}
         if extra_report:
             rep_dict.update(extra_report)
-        return (positive, _nested(video, za, vmask), source.clamp(0, 1), edit,
+        is_hdr = bool(float(source.max()) > 1.001 or float(source.min()) < -0.001)
+        plate_out = source if is_hdr else source.clamp(0, 1)
+        return (positive, _nested(video, za, vmask, lock_audio=lock_audio), plate_out, edit,
                 R.full_boxes(nf, ww, wh), json.dumps(rep_dict, indent=1))
 
     @classmethod
@@ -1024,11 +1046,13 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                 short_edge=480, mask=None, references=None, context_images=None, audio=None, bboxes=None,
                 anchor_frame=0, hold_outside_mask=False, keyframe_mode=R.KEYFRAME_MODES[0], lock_anchor_frame=False,
                 anchor_lock_strength=1.0, backward_audio_mode="reversed", ref_short_edge=0, pin_anchor=True,
-                auto_match_anchor_frame=False, tail_pad="repeat") -> io.NodeOutput:
+                auto_match_anchor_frame=False, tail_pad="repeat",
+                silent_audio_mode=_SILENT_AUDIO_MODES[1]) -> io.NodeOutput:
         who = "H3 Remake Replace"
         _need_comfy(who)
+        lock_aud = (audio is not None) or (str(silent_audio_mode) == _SILENT_AUDIO_MODES[1])
         lk = {"lock": bool(lock_anchor_frame), "lock_s": float(anchor_lock_strength),
-              "ref_se": int(ref_short_edge), "pin_anchor": bool(pin_anchor)}
+              "ref_se": int(ref_short_edge), "pin_anchor": bool(pin_anchor), "lock_audio": lock_aud}
         if backward_audio_mode not in R.BACKWARD_AUDIO_MODES:
             raise ValueError(f"{who}: unknown backward_audio_mode {backward_audio_mode!r}.")
         window = window if window.ndim == 4 else window[None]
@@ -1182,11 +1206,11 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                     anchor_x = out_img[k:k + 1].permute(0, 3, 1, 2).float()
                     anchor_lo = _F.avg_pool2d(_F.pad(anchor_x, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
                     anchor_hi_std = (anchor_x - anchor_lo).std(dim=(2, 3), keepdim=True).clamp(min=1e-4)
-                    # Motion-safe high-frequency energy matching (zero static-pixel double-exposure ghosting!)
-                    for d in (-3, -2, -1, 1, 2, 3):
+                    # Motion-safe high-frequency energy matching with smooth ±5-frame taper (zero sharpness pop!)
+                    for d in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5):
                         idx = k + d
                         if 0 <= idx < n_f:
-                            w = dm_val * (1.0 - abs(d) / 4.0)
+                            w = dm_val * (1.0 - abs(d) / 6.0)
                             fx = out_img[idx:idx + 1].permute(0, 3, 1, 2).float()
                             flo = _F.avg_pool2d(_F.pad(fx, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
                             fhi = fx - flo

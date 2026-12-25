@@ -46,7 +46,7 @@ def describe_samples(samples: Any) -> str:
     """One-line description of what was received instead of an H3 AV latent."""
     if samples is None:
         return "missing samples (None)"
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         members = list(samples.unbind())
         shapes = [tuple(m.shape) for m in members]
         return f"NestedTensor with {len(members)} stream(s), shapes {shapes}"
@@ -64,7 +64,7 @@ def is_h3_av_latent(samples: Any) -> bool:
     """True when *samples* looks like a MiniMax H3 joint video+audio latent."""
     if samples is None:
         return False
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         members = list(samples.unbind())
         if len(members) != 2:
             return False
@@ -101,7 +101,7 @@ def refuse_unless_h3_av_latent(samples: Any) -> None:
 def unpack_av_samples(samples: Any) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (video, audio) tensors from either NestedTensor API."""
     refuse_unless_h3_av_latent(samples)
-    if hasattr(samples, "unbind"):
+    if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
         video, audio = samples.unbind()
         return video, audio
     return samples.tensors[0], samples.tensors[1]
@@ -483,25 +483,17 @@ def merge_spatial_tile(
     the overlap (linear = the original behaviour)."""
     out = chunk.clone()
     region = out[:, :, :, r0:r0 + tr, c0:c0 + tc].clone()
+    # Single separable 2D blend weight (w_y * w_x) avoids double-blending / hard step in the overlap corner.
+    w_x = torch.ones((tc,), device=region.device, dtype=region.dtype)
+    w_y = torch.ones((tr,), device=region.device, dtype=region.dtype)
     if cj > 0 and ovw > 0:
-        right = blend_ramp(ovw, blend, device=region.device, dtype=region.dtype)
-        region[:, :, :, :, :ovw] = (
-            region[:, :, :, :, :ovw] * (1.0 - right).view(1, 1, 1, 1, ovw)
-            + tile_v[:, :, :, :, :ovw] * right.view(1, 1, 1, 1, ovw)
-        )
+        ov_c = min(ovw, tc)
+        w_x[:ov_c] = blend_ramp(ov_c, blend, device=region.device, dtype=region.dtype)
     if ri > 0 and ovh > 0:
-        bottom = blend_ramp(ovh, blend, device=region.device, dtype=region.dtype)
-        region[:, :, :, :ovh, :] = (
-            region[:, :, :, :ovh, :] * (1.0 - bottom).view(1, 1, 1, ovh, 1)
-            + tile_v[:, :, :, :ovh, :] * bottom.view(1, 1, 1, ovh, 1)
-        )
-    band = torch.zeros((1, 1, 1, tr, tc), dtype=torch.bool, device=region.device)
-    if cj > 0 and ovw > 0:
-        band[:, :, :, :, :ovw] = True
-    if ri > 0 and ovh > 0:
-        band[:, :, :, :ovh, :] = True
-    region = torch.where(band, region, tile_v)
-    out[:, :, :, r0:r0 + tr, c0:c0 + tc] = region
+        ov_r = min(ovh, tr)
+        w_y[:ov_r] = blend_ramp(ov_r, blend, device=region.device, dtype=region.dtype)
+    w2d = (w_y.view(1, 1, 1, tr, 1) * w_x.view(1, 1, 1, 1, tc)).clamp(0.0, 1.0)
+    out[:, :, :, r0:r0 + tr, c0:c0 + tc] = region * (1.0 - w2d) + tile_v * w2d
     return out
 
 
@@ -533,7 +525,7 @@ def trim_keyframe(kf: dict, f0: int, f1: int) -> dict | None:
 
         rt = audio_latent.shape[-1]
         a_start = max(0, math.ceil((f0 - idx) * FRAME_RESCALE))
-        a_end = min(rt, math.floor((f1 - idx) / FRAME_RESCALE))
+        a_end = min(rt, math.floor((f1 - idx) * FRAME_RESCALE))
         if a_end > a_start:
             out["audio_latent"] = audio_latent[..., a_start:a_end].contiguous()
             if "resolved_frame_index" not in out:
@@ -549,7 +541,21 @@ def motion_keyframes(
 ) -> list[dict]:
     n = next((g for g in (56, 39, 22, 5) if g <= n_frames), 0)
     steps = steps_for_frames(n) if n else None
-    if not steps or steps > prev_tokens or (prev_tokens - steps) % 5 != 0:
+    if not steps:
+        return []
+    avail = int(prev_video.shape[2]) - int(prev_tokens)
+    if avail > 0:
+        start = int(prev_tokens)
+        count = min(steps, avail)
+        return [
+            {
+                "resolved_frame_index": frames_for_tokens(start + k) - f0,
+                "latent": prev_video[:, :, start + k:start + k + 1].contiguous(),
+            }
+            for k in range(count)
+            if frames_for_tokens(start + k) - f0 >= 0
+        ]
+    if steps > prev_tokens or (prev_tokens - steps) % 5 != 0:
         return []
     start = prev_tokens - steps
     return [
@@ -558,6 +564,7 @@ def motion_keyframes(
             "latent": prev_video[:, :, start + k:start + k + 1].contiguous(),
         }
         for k in range(steps)
+        if frames_for_tokens(start + k) - f0 >= 0
     ]
 
 

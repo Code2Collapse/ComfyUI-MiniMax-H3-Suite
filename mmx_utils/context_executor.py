@@ -191,7 +191,7 @@ class H3ContextWindows:
                 kfs = local_keyframes(keyframes, frames_before(s), frames_before(e))
                 p["keyframes"] = kfs
                 p["cond_video_latents"] = [k["latent"] for k in kfs if k.get("latent") is not None] + \
-                    [r["latent"] for r in (refs or ()) if "latent" in r]
+                    [r["latent"] for r in (refs or ()) if r.get("latent") is not None]
                 p["cond_audio_latents"] = [k["audio_latent"] for k in kfs if k.get("audio_latent") is not None] + \
                     [r["audio_latent"] for r in (refs or ()) if r.get("audio_latent") is not None]
                 p["layout"] = self._factory()(text_len, e - s, Hp, Wp, a1 - a0, keyframes=kfs, refs=refs)
@@ -250,7 +250,11 @@ class H3ContextWindows:
         At = int(audio.shape[-1])
         controls = control_patches(c, "H3 Context Window Sampling", "time windows")
         sigmas = opts.get("sigmas")
-        sigma = float(sigmas.flatten()[0]) if sigmas is not None else float(t.flatten()[0]) / 1000.0
+        if sigmas is not None:
+            sigma = float(sigmas.flatten()[0])
+        else:
+            raw_t = float(t.flatten()[0])
+            sigma = raw_t / 1000.0 if raw_t > 1.5 else raw_t
         hints = []
         for patch in controls:
             active = patch.sigma_end <= sigma <= patch.sigma_start
@@ -265,6 +269,11 @@ class H3ContextWindows:
         try:
             for (s, e), (a0, a1), p, vw, aw in zip(plan["windows"], plan["audio"], plan["payloads"], plan["vw"],
                                                    plan["aw"]):
+                try:
+                    import comfy.model_management as _mm
+                    _mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
                 c_w = dict(c)
                 c_w["minimax_payload"] = p
                 if vmask is not None and vmask.ndim == 5 and vmask.shape[2] == T:

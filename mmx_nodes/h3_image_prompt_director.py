@@ -266,8 +266,14 @@ def _audit_and_clamp_enhanced(
             else:
                 kept.append(cl)
         if dropped_terms:
+            joined = " ".join(kept).strip()
+            # Safety guard: never allow aggressive regex filtering to wipe > 70% of the prompt.
+            if len(src_text) > 0 and len(joined) < 0.30 * len(src_text):
+                notes.append(f"kept {tag} text (filter would have wiped >70% of prompt)")
+                return src_text
             notes.append(f"dropped {tag} clause(s) containing: {', '.join(sorted(set(dropped_terms))[:6])}")
-        return " ".join(kept).strip()
+            return joined
+        return src_text
 
     if not is_t2i and lock_lighting:
         text = _drop_hallucinated_clauses(text, _HALLUCINATED_LIGHTING_RE, "hallucinated lighting")
@@ -418,12 +424,16 @@ class MiniMaxH3_ImagePromptDirector(io.ComfyNode):
         if not is_t2i and raw_inst:
             raw_inst = re.sub(r"<\s*image\s*(\d+)\s*>", r"<Picture \1>", raw_inst, flags=re.IGNORECASE)
 
+        # Auto-release contradictory preservation locks when the task explicitly modifies that axis.
+        eff_lock_lighting = lock_lighting_and_color and not task_mode.startswith("Relight")
+        eff_lock_pose = lock_pose_and_camera and not task_mode.startswith("Pose / Camera")
+        eff_lock_background = lock_background_and_framing and not task_mode.startswith("Object Removal")
         locks = _build_preservation_locks(
             is_t2i=is_t2i,
-            lock_lighting=lock_lighting_and_color,
+            lock_lighting=eff_lock_lighting,
             lock_identity=lock_identity_and_eyes,
-            lock_pose=lock_pose_and_camera,
-            lock_background=lock_background_and_framing,
+            lock_pose=eff_lock_pose,
+            lock_background=eff_lock_background,
             lock_wardrobe=lock_wardrobe_and_hair,
             keep_facial_hair=keep_facial_hair_drape,
         )
@@ -455,9 +465,9 @@ class MiniMaxH3_ImagePromptDirector(io.ComfyNode):
             user_instruction=raw_inst,
             is_t2i=is_t2i,
             has_pic2=has_pic2,
-            lock_lighting=lock_lighting_and_color,
-            lock_pose=lock_pose_and_camera,
-            lock_background=lock_background_and_framing,
+            lock_lighting=eff_lock_lighting,
+            lock_pose=eff_lock_pose,
+            lock_background=eff_lock_background,
         )
 
         # Assemble final high-obedience prompt

@@ -86,6 +86,8 @@ def pixel_mask_to_h3_latent(
     x = mask.float()
     if x.ndim == 2:
         x = x.unsqueeze(0)
+    elif x.ndim == 4:
+        x = x[:, 0] if x.shape[1] == 1 else x[..., 0]
     if x.shape[0] < fc:
         pad = x[-1:].expand(fc - x.shape[0], -1, -1)
         x = torch.cat([x, pad], dim=0)
@@ -101,8 +103,8 @@ def pixel_mask_to_h3_latent(
         x = _dilate(x, spatial_dilate)
 
     vae_factor = 16
-    lat_h = max(1, height // vae_factor)
-    lat_w = max(1, width // vae_factor)
+    lat_h = max(1, (int(height) + vae_factor - 1) // vae_factor if int(height) % vae_factor else int(height) // vae_factor)
+    lat_w = max(1, (int(width) + vae_factor - 1) // vae_factor if int(width) % vae_factor else int(width) // vae_factor)
     # off the 16 px grid the VAE encodes the CENTRE-cropped frame; pooling from the top-left edge put masked pixels
     # into kept cells (measured: up to 182 cells on 1922x1081). Crop the mask exactly like the frame.
     x = vae_centre_crop(x, vae_factor)

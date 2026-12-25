@@ -95,7 +95,7 @@ def merge_per_frame_video_mask(
 ) -> tuple[dict, str]:
     """Multiply per-frame strength into existing noise_mask video side; preserve audio."""
     prev = av_latent.get("noise_mask")
-    if prev is not None and hasattr(prev, "unbind"):
+    if prev is not None and getattr(prev, "is_nested", False) and hasattr(prev, "unbind"):
         pm = list(prev.unbind())
         base = pm[0].to(vmask.device, torch.float32)
         vmask = _combine(base, vmask)

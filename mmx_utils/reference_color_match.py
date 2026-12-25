@@ -65,46 +65,32 @@ def _mean_std_correct(
     return out
 
 
-def _cdf_match_channel(
-    src: torch.Tensor,
-    ref: torch.Tensor,
-    src_mask: torch.Tensor,
-    ref_mask: torch.Tensor,
-    bins: int = _HIST_BINS,
-) -> torch.Tensor:
-    sel_s = src_mask > 0.5
+def _cdf_lut_1d(ref: torch.Tensor, src: torch.Tensor, ref_mask: torch.Tensor, src_mask: torch.Tensor, bins: int) -> tuple[float, float, torch.Tensor]:
+    """Compute vectorized 1D histogram-match LUT (lo, hi, lut[bins]) for one Oklab channel."""
     sel_r = ref_mask > 0.5
-    if not sel_s.any() or not sel_r.any():
-        return src
-    vs = src[sel_s]
-    vr = ref[sel_r]
-    lo = min(float(vs.min()), float(vr.min()))
-    hi = max(float(vs.max()), float(vr.max()))
-    if hi - lo < 1e-8:
-        return src
-    edges = torch.linspace(lo, hi, bins + 1, device=src.device)
+    sel_s = src_mask > 0.5
+    if not sel_r.any() or not sel_s.any():
+        return 0.0, 1.0, torch.linspace(0.0, 1.0, bins, device=src.device)
+    vr = ref[sel_r].float()
+    vs = src[sel_s].float()
+    lo = float(torch.minimum(vr.min(), vs.min()).item())
+    hi = float(torch.maximum(vr.max(), vs.max()).item())
+    if hi - lo < 1e-6:
+        return lo, hi, torch.full((bins,), float(vr.mean().item()), device=src.device)
+    hr = torch.histc(vr, bins=bins, min=lo, max=hi)
+    hs = torch.histc(vs, bins=bins, min=lo, max=hi)
+    cdf_r = torch.cumsum(hr / hr.sum().clamp_min(1e-8), dim=0)
+    cdf_s = torch.cumsum(hs / hs.sum().clamp_min(1e-8), dim=0)
+    # Vectorized searchsorted inversion of ref CDF (zero Python loop!)
+    idx = torch.clamp(torch.searchsorted(cdf_r, cdf_s), 0, bins - 1)
+    lut = lo + (idx.float() + 0.5) / float(bins) * (hi - lo)
+    return lo, hi, lut
 
-    def _cdf(vals, sel):
-        hist = torch.histc(vals, bins=bins, min=lo, max=hi)
-        hist = hist / hist.sum().clamp_min(1.0)
-        return torch.cumsum(hist, dim=0)
 
-    cdf_r = _cdf(vr, sel_r)
-    cdf_s = _cdf(vs, sel_s)
-    # Map source bin centres through ref CDF
-    bin_idx = torch.clamp(
-        ((src - lo) / (hi - lo + 1e-8) * bins).long(),
-        0,
-        bins - 1,
-    )
-    mapped = torch.zeros_like(src)
-    for b in range(bins):
-        target_cdf = cdf_s[b]
-        # invert ref cdf at target
-        idx = (cdf_r - target_cdf).abs().argmin()
-        centre = lo + (idx.float() + 0.5) / bins * (hi - lo)
-        mapped = torch.where(bin_idx == b, centre, mapped)
-    return mapped
+def _apply_lut_1d(src: torch.Tensor, lo: float, hi: float, lut: torch.Tensor) -> torch.Tensor:
+    bins = int(lut.shape[0])
+    bin_idx = torch.clamp(((src - lo) / (hi - lo + 1e-8) * bins).long(), 0, bins - 1)
+    return lut[bin_idx]
 
 
 def _temporal_median_stack(stack: list[torch.Tensor], i: int, window: int) -> torch.Tensor:
@@ -136,11 +122,12 @@ def reference_color_match_frames(
         ref_nchw = F.interpolate(ref_nchw, size=(h, w), mode="bilinear", align_corners=False)
         ref = ref_nchw.squeeze(0).permute(1, 2, 0).to(reference.dtype)
 
-    ref_mask = (
-        torch.ones(h, w, device=images.device)
-        if reference_mask is None
-        else reference_mask[0].to(images.device).clamp(0, 1)
-    )
+    if reference_mask is None:
+        ref_mask = torch.ones(h, w, device=images.device)
+    elif reference_mask.ndim == 2:
+        ref_mask = reference_mask.to(images.device).clamp(0, 1)
+    else:
+        ref_mask = reference_mask[0].to(images.device).clamp(0, 1)
     if ref_mask.shape[0] != h or ref_mask.shape[1] != w:
         ref_mask = F.interpolate(
             ref_mask.unsqueeze(0).unsqueeze(0).float(),
@@ -149,7 +136,7 @@ def reference_color_match_frames(
             align_corners=False,
         )[0, 0]
 
-    em = edit_mask
+    em = edit_mask.unsqueeze(0) if edit_mask.ndim == 2 else edit_mask
     if em.shape[0] == 1:
         em = em.expand(n, -1, -1)
     elif em.shape[0] < n:
@@ -167,7 +154,10 @@ def reference_color_match_frames(
     chans = (0, 1, 2) if match_lightness else (1, 2)
     ref_mean, ref_std = _masked_stats(ref_lab, ref_mask, chans)
 
-    corrections: list[torch.Tensor] = []
+    # Temporally smooth compact per-frame statistics (6 floats/frame) or 1D LUTs (256 floats/ch),
+    # NEVER full-resolution 2D spatial deltas (which ghost moving subjects and spike 4K RAM)!
+    src_stats_list: list[tuple[torch.Tensor, torch.Tensor]] = []
+    lut_list: list[dict[int, tuple[float, float, torch.Tensor]]] = []
     per_frame: list[dict[str, Any]] = []
 
     for i in range(n):
@@ -178,74 +168,57 @@ def reference_color_match_frames(
         lab = linear_srgb_to_oklab(lin)
         edit_sel = em_i > 0.5
         src_mean, src_std = _masked_stats(lab, em_i, chans)
-
+        src_stats_list.append((src_mean.detach().cpu(), src_std.detach().cpu()))
         if mode == "histogram":
-            corrected = lab.clone()
+            luts = {}
             for ch in chans:
-                corrected[..., ch] = _cdf_match_channel(
-                    lab[..., ch], ref_lab[..., ch], em_i, ref_mask, _HIST_BINS,
-                )
+                lo_c, hi_c, lut_c = _cdf_lut_1d(ref_lab[..., ch], lab[..., ch], ref_mask, em_i, _HIST_BINS)
+                luts[ch] = (lo_c, hi_c, lut_c.detach().cpu())
+            lut_list.append(luts)
+            a_shift = float((_apply_lut_1d(lab[..., 1], luts[1][0], luts[1][1], luts[1][2].to(cd)) - lab[..., 1])[edit_sel].mean().item()) if (1 in chans and edit_sel.any()) else 0.0
         else:
-            corrected = _mean_std_correct(lab, ref_mean, ref_std, src_mean, src_std, chans)
-
-        delta = corrected - lab
-        corrections.append(delta.cpu() if streaming else delta)
-
-        a_shift = float(delta[..., 1][edit_sel].mean().item()) if edit_sel.any() else 0.0
+            corr_probe = _mean_std_correct(lab, ref_mean, ref_std, src_mean, src_std, chans)
+            a_shift = float((corr_probe[..., 1] - lab[..., 1])[edit_sel].mean().item()) if edit_sel.any() else 0.0
         per_frame.append(
             {
                 "frame": i,
                 "oklab_a_shift_applied": round(a_shift, 5),
-                "red_note": f"removed a red shift of {a_shift:+.4f} in Oklab a",
+                "red_note": f"removed a red shift of {-a_shift:+.4f} in Oklab a (applied {a_shift:+.4f})",
             }
         )
 
+    means_all = [s[0] for s in src_stats_list]
+    stds_all = [s[1] for s in src_stats_list]
     out = images.clone()
     for i in range(n):
         _c2c_interrupt_check()  # L9.525 Stop button
-        delta_sm = _temporal_median_stack(corrections, i, temporal_smooth)
-        if streaming:
-            delta_sm = delta_sm.to(cd)
-            alpha = em[i].to(cd).clamp(0.0, 1.0)
-            src_frame = images[i].to(cd)
-            lab = linear_srgb_to_oklab(srgb_to_linear(src_frame[..., :3]))
-            lab_corr = lab + delta_sm * float(strength)
-            rgb_lin = oklab_to_linear_srgb(lab_corr)
-            rgb = linear_to_srgb(rgb_lin)
-            m = alpha.unsqueeze(-1)
-            blended = src_frame[..., :3].float() * (1.0 - m) + rgb.to(out_dtype).float() * m
-            blended = torch.where(m > 0, blended, images[i, ..., :3].float().to(cd))
-            if out.shape[-1] > 3:
-                frame_out = torch.cat([blended.to(out_dtype), src_frame[..., 3:]], dim=-1)
-            else:
-                frame_out = blended.to(out_dtype)
-            out[i] = frame_out.to(out_dev, out_dtype)
-            continue
-        # The weight IS the mask: PlateRestore's restore_mask says how much of
-        # each pixel is generated, so correcting by exactly that fraction
-        # corrects the generated part and nothing else.
-        #
-        # This used to blur the mask by 12 px (a feather CENTRED on the edge,
-        # so subject pixels near their own boundary got half a correction -
-        # a constant 17% of the red left behind on every frame) and then reset
-        # everything outside the hard mask to the original, which chopped off
-        # the outer half of that feather and left a hard edge anyway. A hard
-        # input mask now gives a hard edge; soften it upstream, which is what
-        # restore_mask already is.
-        alpha = em[i].clamp(0.0, 1.0)
-        lab = linear_srgb_to_oklab(srgb_to_linear(out[i, ..., :3]))
-        lab_corr = lab + delta_sm * float(strength)
+        src_frame = images[i].to(cd) if streaming else out[i]
+        alpha = (em[i].to(cd) if streaming else em[i]).clamp(0.0, 1.0)
+        lab = linear_srgb_to_oklab(srgb_to_linear(src_frame[..., :3]))
+        if mode == "histogram":
+            lo_w, hi_w = centred_window(i, n, temporal_smooth)
+            corrected = lab.clone()
+            for ch in chans:
+                lo_s = sum(lut_list[k][ch][0] for k in range(lo_w, hi_w)) / float(hi_w - lo_w)
+                hi_s = sum(lut_list[k][ch][1] for k in range(lo_w, hi_w)) / float(hi_w - lo_w)
+                lut_s = torch.stack([lut_list[k][ch][2] for k in range(lo_w, hi_w)], dim=0).median(dim=0).values.to(cd)
+                corrected[..., ch] = _apply_lut_1d(lab[..., ch], lo_s, hi_s, lut_s)
+        else:
+            sm_mean = _temporal_median_stack(means_all, i, temporal_smooth).to(cd)
+            sm_std = _temporal_median_stack(stds_all, i, temporal_smooth).to(cd)
+            corrected = _mean_std_correct(lab, ref_mean, ref_std, sm_mean, sm_std, chans)
+        lab_corr = lab + (corrected - lab) * float(strength)
         rgb_lin = oklab_to_linear_srgb(lab_corr)
         rgb = linear_to_srgb(rgb_lin)
         m = alpha.unsqueeze(-1)
-        blended = out[i, ..., :3].float() * (1.0 - m) + rgb.to(out.dtype).float() * m
-        # Pure plate (alpha 0) stays bit-exact - not recomputed through the
-        # colour round trip, which is exact only to float precision.
-        blended = torch.where(m > 0, blended, images[i, ..., :3].float())
+        blended = src_frame[..., :3].float() * (1.0 - m) + rgb.to(out_dtype).float() * m
+        base_orig = images[i, ..., :3].float().to(cd) if streaming else images[i, ..., :3].float()
+        blended = torch.where(m > 0, blended, base_orig)
         if out.shape[-1] > 3:
-            out[i] = torch.cat([blended.to(out.dtype), out[i, ..., 3:]], dim=-1)
+            frame_out = torch.cat([blended.to(out_dtype), src_frame[..., 3:]], dim=-1)
         else:
-            out[i] = blended.to(out.dtype)
+            frame_out = blended.to(out_dtype)
+        out[i] = frame_out.to(out_dev, out_dtype) if streaming else frame_out
 
     summary = (
         f"frames={n} mode={mode} strength={strength:g} "

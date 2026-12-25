@@ -415,6 +415,12 @@ def detail_match_frames(
         _c2c_interrupt_check()  # L9.525 Stop button
         b = boxes[i]
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        img_h, img_w = int(original_images.shape[1]), int(original_images.shape[2])
+        x0 = max(0, min(img_w - 1, x))
+        y0 = max(0, min(img_h - 1, y))
+        x1 = max(x0 + 1, min(img_w, x + w))
+        y1 = max(y0 + 1, min(img_h, y + h))
+        x, y, w, h = x0, y0, x1 - x0, y1 - y0
         plate_crop = original_images[i, y : y + h, x : x + w, :]
         gen_crop = _resize_hwc(cropped_images[i], h, w)
         if streaming:
@@ -475,8 +481,7 @@ def detail_match_frames(
         _c2c_interrupt_check()  # L9.525 Stop button
         gains_sm = _median_temporal(per_frame_gains, i) if per_frame_gains else ctx["gains"]
         if streaming:
-            b = boxes[i]
-            x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+            x, y, w, h = ctx["x"], ctx["y"], ctx["w"], ctx["h"]
             working = _resize_hwc(cropped_images[i], h, w).to(cd)
             em = (
                 torch.ones(h, w, device=cd, dtype=torch.float32)
@@ -522,9 +527,14 @@ def detail_match_frames(
             }
         )
 
+    if per_frame:
+        l0_sorted = sorted(f["gains"][0] for f in per_frame)
+        med_l0 = l0_sorted[len(l0_sorted) // 2]
+    else:
+        med_l0 = 1.0
     summary = (
         f"frames={n} sharpen={sharpen:g} max_gain={max_gain:g} grain={grain:g} "
-        f"median_gains_L0={per_frame[0]['gains'][0] if per_frame else 1.0}"
+        f"median_gains_L0={med_l0}"
     )
     report: dict[str, Any] = {"frames": per_frame, "summary": summary}
     return out, report

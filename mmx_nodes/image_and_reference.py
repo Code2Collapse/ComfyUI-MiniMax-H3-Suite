@@ -18,6 +18,7 @@ explained rather than crashing the pack's import.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -230,6 +231,20 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                             "lower timestep label. It can only weaken, never boost. A later H3 Split Upscale with "
                             "temporal anchors overrides it on chunks after the first and warns.",
                     extra_dict={"c2c_section": "References"}),
+                # appended last (aligned-guide CLIP context for pure denoise=1.0 FFP / HeadSwap / FaceMotion / GNM):
+                # leaving guide_video_0 unconnected is 100% byte-identical to saved workflows!
+                io.Image.Input(
+                    "guide_video_0", optional=True,
+                    tooltip="Aligned-guide CLIP context video (<Video 1> in Qwen ONLY — no duplicate sidecar "
+                            "video reference latent). Pair with H3 Multi Guide (guide_0 + until_step_0) for pure "
+                            "denoise=1.0 VFX Edit FFP, Head Swap, and GNM Face Motion without needing BFSNodes.",
+                    extra_dict={"c2c_section": "References"}),
+                io.Float.Input(
+                    "clip_video_fps", default=4.0, min=0.5, max=24.0, step=0.5,
+                    optional=True,
+                    tooltip="Sampling rate (fps) sent to Qwen3-VL CLIP for guide_video_0 only (default 4.0 fps "
+                            "captures fast lip/expression beats cleanly without extra DiT tokens).",
+                    extra_dict={"c2c_section": "References"}),
             ],
             outputs=[
                 io.Conditioning.Output(
@@ -252,7 +267,8 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 first_frame=None, last_frame=None, ref_image_size="match",
                 ref_images=None, ref_videos=None, ref_video_audios=None,
                 ref_audios=None, ref_video_fit=REF_VIDEO_FITS[0],
-                image_batches=IMAGE_BATCHES[0], reference_strength=1.0) -> io.NodeOutput:
+                image_batches=IMAGE_BATCHES[0], reference_strength=1.0,
+                guide_video_0=None, clip_video_fps=4.0) -> io.NodeOutput:
         if _IMPORT_ERROR is not None:
             raise RuntimeError(
                 "H3 Image + Reference to Video needs ComfyUI's built-in MiniMax "
@@ -389,10 +405,60 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
 
         check_reference_order(ref_items, ref_blocks)
 
+        # Optional CLIP-only aligned guide video (<Video N> in Qwen vision context, zero sidecar DiT latent!).
+        # Inserted right after existing video refs so <Picture 1..M> and <Video 1..n_videos> keep exact numbering!
+        guide_ctx_items: list[dict] = []
+        guide_ctx_note = ""
+        if guide_video_0 is not None:
+            _c2c_interrupt_check()
+            g_vid = guide_video_0.unsqueeze(0) if guide_video_0.ndim == 3 else guide_video_0
+            if int(g_vid.shape[0]) == 0:
+                guide_ctx_note = "guide_video_0 empty — skipped"
+            else:
+                g_n = min(int(g_vid.shape[0]), int(frame_count))
+                g_n = snap_to_latent_grid(g_n) if g_n >= 5 else g_n
+                gh, gw = int(g_vid.shape[1]), int(g_vid.shape[2])
+                gcw, gch = adapt_canvas(gw, gh)
+                if gw * gh < gcw * gch:
+                    gcw, gch = canvas_size(gw, gh, 1.0)
+                raw_fps = 2.0 if clip_video_fps is None else float(clip_video_fps)
+                if math.isnan(raw_fps) or math.isinf(raw_fps):
+                    raw_fps = 2.0
+                eff_fps = min(24.0, max(0.5, raw_fps))
+                g_idx = sorted({
+                    round(i * 24.0 / eff_fps)
+                    for i in range(max(1, int((g_n / 24.0 * eff_fps) + 0.9999)))
+                    if round(i * 24.0 / eff_fps) < g_n
+                })
+                if not g_idx:
+                    g_idx = [0]
+                capped_note = ""
+                if len(g_idx) > 64:
+                    step_i = (len(g_idx) - 1) / 63.0
+                    g_idx = [g_idx[int(round(k * step_i))] for k in range(64)]
+                    capped_note = " (capped at 64)"
+                g_sel = _resize(g_vid[g_idx], gcw, gch, "disabled")
+                g_ts = [idx_i / 24.0 for idx_i in g_idx]
+                guide_ctx_items.append({"type": "video", "data": g_sel, "timestamps": g_ts})
+                guide_vid_label = f"<Video {n_videos + 1}>"
+                guide_ctx_note = (
+                    f"guide_video_0 (CLIP-only {guide_vid_label}): {len(g_idx)} frames @ {eff_fps:g} fps{capped_note} "
+                    f"({gcw}x{gch}, 0 sidecar video latents — pair with H3 Multi Guide)"
+                )
+
         # Keyframe images go into the vision context AFTER the references, so
-        # reference numbering stays stable: a prompt saying "<Picture 2>" must
-        # keep meaning the second ref_image whether or not a keyframe is wired.
-        encoder_items = ref_items + [{"type": "image", "data": im} for im in images]
+        # reference numbering stays stable: a prompt saying "<Picture 2>" or
+        # "<Video 1>" keeps its exact meaning whether or not guide_video_0 / keyframes are wired.
+        vid_cut = 0
+        for ri, r_item in enumerate(ref_items):
+            if r_item.get("type") in ("image", "video"):
+                vid_cut = ri + 1
+        encoder_items = (
+            ref_items[:vid_cut]
+            + guide_ctx_items
+            + ref_items[vid_cut:]
+            + [{"type": "image", "data": im} for im in images]
+        )
         tokens = clip.tokenize(prompt, minimax_ref_items=encoder_items)
         cond = clip.encode_from_tokens_scheduled(tokens)
 
@@ -422,6 +488,8 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
             report += "\n\nGeometry (A16):\n  " + "\n  ".join(geo_notes)
         if batch_notes:
             report += "\n\nReference batches:\n  " + "\n  ".join(batch_notes)
+        if guide_ctx_note:
+            report += "\n\nAligned-guide CLIP context:\n  " + guide_ctx_note
         if visual_aug is not None:
             report += "\n\nReference strength (L9.468, experimental):\n  " + reference_strength_note(
                 reference_strength, visual_aug, len(keyframes))

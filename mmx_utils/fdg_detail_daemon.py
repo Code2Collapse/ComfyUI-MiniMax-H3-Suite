@@ -105,12 +105,15 @@ def apply_fdg_step(
     levels: int = 2,
     apg_parallel_weight: float = 0.25,
     apg_norm_threshold: float = 0.0,
+    x_input: torch.Tensor | None = None,
+    sigma_v: float = 0.0,
 ) -> torch.Tensor:
     """Compute FDG + APG guided denoised prediction from (cond_pred, uncond_pred).
 
     Splits ``diff = cond - uncond`` into spatial low-frequency (macro iridescence, exposure, lighting)
     and high-frequency (feather barbules, fur strands, skin pores), applying separate guidance scales
     and optional APG projection on the low-frequency band to prevent saturation burn.
+    When ``x_input`` and ``sigma_v > 0`` are provided, APG runs in flow-matching velocity space.
     """
     c = cond_pred.float()
     u = uncond_pred.float()
@@ -119,11 +122,22 @@ def apply_fdg_step(
 
     # Apply APG specifically on the low-frequency band (where saturation burn originates)
     if abs(float(apg_parallel_weight) - 1.0) > 1e-6 or float(apg_norm_threshold) > 1e-6:
-        diff_low = apply_apg_projection(
-            diff_low, c,
-            parallel_weight=float(apg_parallel_weight),
-            norm_threshold=float(apg_norm_threshold),
-        )
+        if x_input is not None and sigma_v > 1e-6 and x_input.shape == c.shape:
+            inv_s = 1.0 / float(sigma_v)
+            v_cond = (x_input.float() - c) * inv_s
+            v_diff_low = -diff_low * inv_s
+            v_proj = apply_apg_projection(
+                v_diff_low, v_cond,
+                parallel_weight=float(apg_parallel_weight),
+                norm_threshold=float(apg_norm_threshold),
+            )
+            diff_low = -v_proj * float(sigma_v)
+        else:
+            diff_low = apply_apg_projection(
+                diff_low, c,
+                parallel_weight=float(apg_parallel_weight),
+                norm_threshold=float(apg_norm_threshold),
+            )
 
     guided = u + float(guidance_scale_low) * diff_low + float(guidance_scale_high) * diff_high
     return guided.to(dtype=cond_pred.dtype)
@@ -186,9 +200,10 @@ def make_fdg_post_cfg_hook(
         denoised = args["denoised"]
         model = args.get("model")
         sigma = args.get("sigma")
-        sigma_v = float(sigma[0].item()) if isinstance(sigma, torch.Tensor) else float(sigma or 0.0)
+        sigma_v = float(sigma.flatten()[0].item()) if isinstance(sigma, torch.Tensor) else float(sigma or 0.0)
         prog = _step_progress(model, sigma_v)
-        if prog < float(start_percent) or prog > float(end_percent):
+        p0, p1 = float(start_percent), float(end_percent)
+        if prog < p0 or prog > p1:
             return denoised
 
         shapes = getattr(model, "latent_shapes", None)
@@ -208,24 +223,35 @@ def make_fdg_post_cfg_hook(
         )
 
         out_vid = den_vid
+        span = max(1e-4, p1 - p0)
+        u = max(0.0, min(1.0, (prog - p0) / span))
         if has_real_uncond:
             cond_vid, _ = split_video(args["cond_denoised"], shapes, unpack_fn, pack_fn)
             uncond_vid, _ = split_video(args["uncond_denoised"], shapes, unpack_fn, pack_fn)
-            out_vid = apply_fdg_step(
+            x_in_vid = None
+            if args.get("input") is not None:
+                try:
+                    x_in_vid, _ = split_video(args["input"], shapes, unpack_fn, pack_fn)
+                except Exception:  # noqa: BLE001
+                    x_in_vid = None
+            fdg_vid = apply_fdg_step(
                 cond_vid, uncond_vid,
                 guidance_scale_high=guidance_scale_high,
                 guidance_scale_low=guidance_scale_low,
                 levels=levels,
                 apg_parallel_weight=apg_parallel_weight,
                 apg_norm_threshold=apg_norm_threshold,
+                x_input=x_in_vid,
+                sigma_v=sigma_v,
             )
+            # Smooth fade back to args["denoised"] over the final 10% of the active window
+            fade = 1.0 if u < 0.9 else max(0.0, (1.0 - u) / 0.1)
+            out_vid = den_vid if fade <= 0.0 else (den_vid.float() * (1.0 - fade) + fdg_vid.float() * fade).to(den_vid.dtype)
 
         if float(self_hf_boost) > 1e-6:
             # Smooth raised-cosine ramp across [start_percent, end_percent] peaking in mid-late detail synthesis
-            span = max(1e-4, float(end_percent) - float(start_percent))
-            u = max(0.0, min(1.0, (prog - float(start_percent)) / span))
             bell = math.sin(math.pi * u) ** 2
-            out_vid = apply_self_hf_boost(out_vid, strength=float(self_hf_boost) * bell, levels=1)
+            out_vid = apply_self_hf_boost(out_vid, strength=float(self_hf_boost) * bell, levels=levels)
 
         return write_den(out_vid)
 

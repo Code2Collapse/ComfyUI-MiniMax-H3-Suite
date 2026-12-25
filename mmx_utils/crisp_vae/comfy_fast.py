@@ -238,19 +238,21 @@ class MiniMaxH3CrispVideoVAE(minimax_vae.MiniMaxH3VideoVAE):
         self.decoder = CrispNonCausalViT3DDecoder(patch_size=self.vae_ratio, patch_size_t=self.vae_ratio_t,
                                                   in_channels=24, out_channels=3, operations=operations, **cfg)
 
-    def decode_noncausal(self, z, output_buffer=None):
+    def decode_noncausal(self, z, output_buffer=None, clamp_output=True):
         if output_buffer is None:
             output_buffer = torch.empty(self.decode_output_shape(z.shape), dtype=torch.float32,
                                         device=model_management.intermediate_device())
         still = z.shape[2] == 1
         if still:
             z = z.repeat(1, 1, self.decoder.block, 1, 1)
+        def _fin(p):
+            return self._finalize_pixels(p) if clamp_output else (p.float() * 0.5 + 0.5)
         for i in range(z.shape[0]):
             for f0, part in self.decoder.iter_decode(self.post_quant_conv(z[i:i + 1]), only_first_frame=still):
                 if still:
-                    output_buffer[i:i + 1].copy_(self._finalize_pixels(part[:, :, :1]))
+                    output_buffer[i:i + 1].copy_(_fin(part[:, :, :1]))
                     break
-                output_buffer[i:i + 1, :, f0:f0 + part.shape[2]].copy_(self._finalize_pixels(part))
+                output_buffer[i:i + 1, :, f0:f0 + part.shape[2]].copy_(_fin(part))
         return output_buffer
 
 

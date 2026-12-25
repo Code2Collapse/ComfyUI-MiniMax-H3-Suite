@@ -27,6 +27,33 @@ except Exception:  # noqa: BLE001
     _mm = None
 
 
+_UPSAMPLER_CACHE: dict = {}
+
+
+def _get_cached_upsampler(path: Path, dev: torch.device):
+    key = (str(path), path.stat().st_mtime)
+    if key not in _UPSAMPLER_CACHE:
+        _UPSAMPLER_CACHE.clear()
+        gc.collect()
+        _UPSAMPLER_CACHE[key] = load_taomate_upscaler(path, device="cpu")
+    model = _UPSAMPLER_CACHE[key]
+    return model.to(device=dev)
+
+
+def _default_refvsr_dir() -> str:
+    fallback = "/mnt/data/comfyui-models/minimax-refvsr"
+    try:
+        import folder_paths
+        mroot = getattr(folder_paths, "models_dir", "") or ""
+        if mroot:
+            cand = Path(mroot) / "minimax-refvsr"
+            if cand.is_dir():
+                return str(cand)
+    except Exception:  # noqa: BLE001
+        pass
+    return fallback
+
+
 class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -65,8 +92,8 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
                     tooltip="Target pixel height when resolution_mode = exact_width_height.",
                 ),
                 io.String.Input(
-                    "weights_dir", default="/mnt/data/comfyui-models/minimax-refvsr",
-                    tooltip="Directory containing TaoLiveAIGC/TaoMate-RefVSR upsampler.safetensors.",
+                    "weights_dir", default="",
+                    tooltip="Directory containing TaoLiveAIGC/TaoMate-RefVSR upsampler.safetensors (empty = auto-discover).",
                     extra_dict={"c2c_section": "Weights"},
                 ),
             ],
@@ -87,8 +114,10 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
         target_edge: int = 1440,
         target_width: int = 2048,
         target_height: int = 2048,
-        weights_dir: str = "/mnt/data/comfyui-models/minimax-refvsr",
+        weights_dir: str = "",
     ) -> io.NodeOutput:
+        if _mm is not None:
+            _mm.throw_exception_if_processing_interrupted()
         lat = samples["samples"]
         is_nested = bool(getattr(lat, "is_nested", False))
         if is_nested:
@@ -111,12 +140,12 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
             target_height=int(target_height),
         )
 
-        upsampler_path = discover_refvsr_file("upsampler.safetensors", weights_dir)
+        upsampler_path = discover_refvsr_file("upsampler.safetensors", weights_dir or _default_refvsr_dir())
         dev = _mm.get_torch_device() if _mm is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if _mm is not None and dev.type == "cuda":
             _mm.free_memory(4 * 1024 ** 3, dev)
 
-        model = load_taomate_upscaler(upsampler_path, device=dev)
+        model = _get_cached_upsampler(upsampler_path, dev)
         try:
             with torch.inference_mode():
                 x = vid.to(device=dev, dtype=torch.float32)
@@ -125,12 +154,15 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
                 up = up.to(device=vid.device, dtype=vid.dtype)
         finally:
             model.to("cpu")
-            del model
-            gc.collect()
             if dev.type == "cuda":
                 torch.cuda.empty_cache()
 
         out_dict = dict(samples)
+        if "mmx_geometry" in out_dict:
+            geom = dict(out_dict["mmx_geometry"])
+            geom["encoded_px"] = [out_lw * 16, out_lh * 16]
+            geom["latent"] = [int(lt), int(out_lh), int(out_lw)]
+            out_dict["mmx_geometry"] = geom
         if is_nested and parts is not None:
             from comfy.nested_tensor import NestedTensor
             parts[0] = up
@@ -191,8 +223,8 @@ class MiniMaxH3_TaoMateAdapter(io.ComfyNode):
                             "0.6-0.85 = subtler detail preservation).",
                 ),
                 io.String.Input(
-                    "weights_dir", default="/mnt/data/comfyui-models/minimax-refvsr",
-                    tooltip="Directory containing TaoLiveAIGC/TaoMate-RefVSR adapter.safetensors.",
+                    "weights_dir", default="",
+                    tooltip="Directory containing TaoLiveAIGC/TaoMate-RefVSR adapter.safetensors (empty = auto-discover).",
                     extra_dict={"c2c_section": "Weights"},
                 ),
             ],
@@ -207,15 +239,20 @@ class MiniMaxH3_TaoMateAdapter(io.ComfyNode):
         cls,
         model,
         strength: float = 1.0,
-        weights_dir: str = "/mnt/data/comfyui-models/minimax-refvsr",
+        weights_dir: str = "",
     ) -> io.NodeOutput:
         s = float(strength)
         if abs(s) <= 1e-6:
             return io.NodeOutput(model, "TaoMate-RefVSR Adapter bypassed (strength=0).")
-        adapter_path = discover_refvsr_file("adapter.safetensors", weights_dir)
+        adapter_path = discover_refvsr_file("adapter.safetensors", weights_dir or _default_refvsr_dir())
         patches = build_taomate_lora_patches(adapter_path, dtype=torch.bfloat16, rank_alpha=128.0)
         patched = model.clone()
         loaded_keys = patched.add_patches(patches, s)
+        if len(loaded_keys) == 0:
+            raise ValueError(
+                f"TaoMate-RefVSR Adapter matched 0/{len(patches)} projections in this model — "
+                "ensure a MiniMax-H3 Ref2VA model is connected."
+            )
         report = (
             f"TaoMate-RefVSR Adapter patched: {len(loaded_keys)}/{len(patches)} H3 projections "
             f"(rank=128, strength={s:.2f}, file={adapter_path.name})."

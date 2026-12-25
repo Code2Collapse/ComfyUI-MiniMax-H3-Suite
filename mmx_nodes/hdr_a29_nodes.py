@@ -185,10 +185,10 @@ class MiniMaxH3_HDRLogDecode(io.ComfyNode):
         lin = HM.decode(_img(image), encoding).contiguous()
         try:
             from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
-            _put_hdr("latest", lin)
+            _put_hdr("latest", lin[:1])
             uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
             if uid:
-                _put_hdr(f"node:{uid}", lin)
+                _put_hdr(f"node:{uid}", lin[:1])
         except Exception:
             pass
         return io.NodeOutput(lin, ui={"text": [f"{encoding} -> linear: {_stats(lin)} (not clamped)"]})
@@ -214,6 +214,11 @@ class MiniMaxH3_HDRBiasCorrect(io.ComfyNode):
                                         "VAE ADDS, negative = it darkens). '#' starts a comment. Flat outside the table."),
                 io.Float.Input("strength", default=1.0, min=0.0, max=2.0, step=0.01,
                                tooltip="1 = apply the table as written, 0 = off."),
+                io.Combo.Input("bias_preset",
+                               options=["custom_table", "real_video_vae (recommended)", "synthetic_1frame_fp32 (legacy)"],
+                               default="custom_table", optional=True,
+                               tooltip="custom_table: use `table` above (backwards compatible). "
+                                       "real_video_vae: removes +0.42 EV lifted shadow fog measured on real 22-frame H3 Video VAE."),
             ],
             outputs=[io.Image.Output("image", tooltip="Scene-linear HDR, each pixel scaled by 2^(-bias(luma) x "
                                                       "strength); colour ratios unchanged, not clamped."),
@@ -222,9 +227,14 @@ class MiniMaxH3_HDRBiasCorrect(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, image, table=HM.DEFAULT_BIAS_TABLE, strength=1.0) -> io.NodeOutput:
+    def execute(cls, image, table=HM.DEFAULT_BIAS_TABLE, strength=1.0, bias_preset="custom_table") -> io.NodeOutput:
         lin = _img(image)
-        pts = HM.parse_bias_table(table)
+        eff_table = table
+        if bias_preset == "real_video_vae (recommended)":
+            eff_table = HM.MEASURED_H3_VIDEO_VAE_BIAS_TABLE
+        elif bias_preset == "synthetic_1frame_fp32 (legacy)":
+            eff_table = HM.DEFAULT_BIAS_TABLE
+        pts = HM.parse_bias_table(eff_table)
         out = HM.bias_correct(lin, pts, strength).contiguous()
         gain = HM.luma709(out).clamp_min(1e-8) / HM.luma709(lin).clamp_min(1e-8)
         valid = HM.luma709(lin) > 1e-6
@@ -386,7 +396,8 @@ def _dither_chunk(x, tri):
     # below the smallest normal half the noise is larger than the value (it could flip the sign of light) and at
     # the top it could push past HALF_MAX: those values are left undithered (L9.543 LOW fix)
     keep = (x.abs() < HALF_MIN_NORMAL) | ((y.abs() > HALF_MAX) & (x.abs() <= HALF_MAX))
-    return torch.where(keep, x, y)
+    res = torch.where(keep, x, y)
+    return torch.where(x >= 0, res.clamp_min(0.0), res)
 
 
 def tpdf_dither16(x: torch.Tensor, seed: int = 0) -> torch.Tensor:
@@ -488,6 +499,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             r = _img(regen, "regen")
             if d.shape[0] != r.shape[0]:
                 raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, base {r.shape[0]}")
+            c_stats = HM.compute_clip_hdr_stats(d, r)
             frames, first = [], ""
             with torch.no_grad():
                 for i in range(d.shape[0]):
@@ -502,11 +514,14 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                         highlight_color_purity=float(highlight_color_purity),
                         radius=int(radius),
                         guide_eps=float(guide_eps),
+                        clip_stats=c_stats,
                     )
                     frames.append(o)
                     first = first or rep
             out = torch.cat(frames).contiguous()
-            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
+            neg_cnt = int((out < 0.0).sum())
+            gt10_pct = float((out > 10.0).any(dim=-1).float().mean()) * 100.0
+            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}, >10x={gt10_pct:.2f} %, neg={neg_cnt}"
         else:
             out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
             if mode != "full_gain":
@@ -528,10 +543,10 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             report += "\ndither: TPDF +/-1 half-float step"
         try:
             from mmx_utils.hdr_tonemap_preview import put_cache as _put_hdr
-            _put_hdr("latest", out)
+            _put_hdr("latest", out[:1])
             uid = getattr(getattr(cls, "hidden", None), "unique_id", None)
             if uid:
-                _put_hdr(f"node:{uid}", out)
+                _put_hdr(f"node:{uid}", out[:1])
         except Exception:
             pass
         return io.NodeOutput(out, report, ui={"text": [report]})
@@ -623,7 +638,8 @@ class MiniMaxH3_HDRTonemapPreview(io.ComfyNode):
         lin = _img(image)
         out = HM.tonemap_preview(lin, exposure_ev, shoulder).contiguous()
         n = out.shape[0]
-        idx = sorted({round(i * (n - 1) / max(1, PREVIEW_MAX_FRAMES - 1)) for i in range(min(n, PREVIEW_MAX_FRAMES))})
+        k = min(n, PREVIEW_MAX_FRAMES)
+        idx = sorted({round(i * (n - 1) / max(1, k - 1)) for i in range(k)})
         # L9.594: the scene-linear first frame for the HDR viewer's {type: "node_cache", key} source
         # (POST /c2c/hdr/tonemap_preview); the key travels in the UI message as hdr_cache_key.
         # Same keys as Neon's Log Decode / Gain Map Join: "latest" and "node:<unique_id>".
@@ -896,6 +912,9 @@ class MiniMaxH3_HDRSaveHDR10(io.ComfyNode):
                                tooltip="Brightness of diffuse white (1.0); 203 = BT.2408 reference white."),
                 io.Int.Input("master_display_nits", default=1000, min=100, max=10000,
                              tooltip="Peak of the mastering display written in the HDR10 metadata."),
+                io.Combo.Input("source_gamut", options=["rec709", "rec2020", "acescg"], default="rec709",
+                               optional=True,
+                               tooltip="Primaries of input images. Pick rec2020 if wired after HDR Gamut Convert -> rec2020 to avoid double conversion."),
             ],
             outputs=[io.String.Output("report", tooltip="Text: written .mp4 path, frames, size, fps, CRF, paper white, "
                                                         "MaxCLL / MaxFALL, % clipped above 10000 nits, % out-of-gamut "
@@ -905,8 +924,11 @@ class MiniMaxH3_HDRSaveHDR10(io.ComfyNode):
 
     @classmethod
     def execute(cls, images, filename_prefix="hdr/hdr10/h3_hdr10", fps=24.0, crf=12, paper_white_nits=203.0,
-                master_display_nits=1000) -> io.NodeOutput:
-        report = save_hdr10(images, filename_prefix, fps, crf, paper_white_nits, master_display_nits)
+                master_display_nits=1000, source_gamut="rec709") -> io.NodeOutput:
+        src = images
+        if source_gamut and source_gamut != "rec709":
+            src = HM.gamut_convert(_img(images), source_gamut, "rec709")
+        report = save_hdr10(src, filename_prefix, fps, crf, paper_white_nits, master_display_nits)
         return io.NodeOutput(report, ui={"text": [report]})
 
 

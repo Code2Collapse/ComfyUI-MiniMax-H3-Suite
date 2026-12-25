@@ -18,6 +18,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from comfy_api.latest import io, ui
@@ -96,6 +97,15 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
                 io.BoundingBox.Input("bboxes", optional=True, force_input=True,
                                      tooltip="Optional crop boxes (Subject Crop) when the masks are crop-sized: the "
                                              "placement is then also given in original-plate pixels."),
+                # VFX-Supervisor audio-free Google GNM v4.0 Lip-Sync QC (Nuke 50/50 Merge + Guide Lines + LipLMD + OpenXR-68)
+                io.Boolean.Input("gnm_lipsync_qc", default=False, optional=True,
+                                 tooltip="Run Google GNM v4.0 audio-free lip-sync QC (LipLMD, Mouth Aperture & Velocity, "
+                                         "68-channel OpenXR jaw/seal/funnel correlations, bilabial contact) and output "
+                                         "a Nuke-style 50/50 Merge + Plate Hairlines + Cyan/Magenta lip contour overlay "
+                                         "in drift_heatmap."),
+                io.String.Input("gnm_models_dir", default="", optional=True,
+                                tooltip="Directory containing Google GNM v4.0 (gnm_head.npz + tflite/gmr_head). "
+                                        "Empty = auto-resolve via ComfyUI models/gnm/v4_0 (with /mnt/data fallback)."),
             ],
             outputs=[
                 io.String.Output("drift_per_frame", tooltip="JSON {\"drift_px\": [...]}: mean flow magnitude in "
@@ -114,7 +124,8 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
 
     @classmethod
     def execute(cls, original, edited, edit_mask, threshold_px=2.0, source_subject_mask=None,
-                output_subject_mask=None, bboxes=None) -> io.NodeOutput:
+                output_subject_mask=None, bboxes=None, gnm_lipsync_qc=False,
+                gnm_models_dir="") -> io.NodeOutput:
         dev = original.device
         if mm is not None:
             try:
@@ -168,6 +179,23 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
             placement = subject_placement(source_subject_mask.cpu(), output_subject_mask.cpu(), plate_scale=scale)
             report = report + "\n" + placement_report(placement)
             placement_json = json.dumps(placement, separators=(",", ":"))
+        if bool(gnm_lipsync_qc):
+            from mmx_utils.gnm_v4_lip_proxy import default_gnm_dir, evaluate_gnm_lipsync_qc
+
+            pl_np = original[..., :3].detach().float().cpu().numpy()
+            ed_np = edited[..., :3].detach().float().cpu().numpy()
+            merge_np, lip_metrics, lip_rep = evaluate_gnm_lipsync_qc(
+                pl_np, ed_np, gnm_dir=str(gnm_models_dir or default_gnm_dir())
+            )
+            heatmap = torch.from_numpy(np.ascontiguousarray(merge_np)).to(original.device, original.dtype)
+            heatmap_ui = ui.PreviewImage(heatmap[:1], cls=cls).as_dict()
+            report = report + "\n" + lip_rep
+            if placement_json:
+                merged_p = json.loads(placement_json)
+                merged_p["gnm_lipsync_qc"] = lip_metrics
+                placement_json = json.dumps(merged_p, separators=(",", ":"))
+            else:
+                placement_json = json.dumps({"gnm_lipsync_qc": lip_metrics}, separators=(",", ":"))
         return io.NodeOutput(
             drift_per_frame_json(result.drift_per_frame),
             heatmap,

@@ -361,7 +361,9 @@ def apply_color(img, transform) -> np.ndarray:
     g, b = transform
     a = _np(img)
     out = a.copy()
-    out[..., :3] = np.clip(a[..., :3] * g + b, 0, 1)
+    is_hdr = bool(a.size and (float(a[..., :3].max()) > 1.001 or float(a[..., :3].min()) < -0.001))
+    res = a[..., :3] * g + b
+    out[..., :3] = res if is_hdr else np.clip(res, 0, 1)
     return out
 
 
@@ -380,15 +382,17 @@ def _deflicker_frame(prev, cur, nxt, amount, radius, lo, hi):
     residual = cur - med
     coarse = _box_blur(residual, radius)
     still = np.clip((hi - np.abs(coarse).max(2, keepdims=True)) / (hi - lo), 0, 1)
-    return np.clip(cur - amount * still * (residual - coarse), 0, 1)
+    out = cur - amount * still * (residual - coarse)
+    is_hdr = bool(cur.size and (float(cur.max()) > 1.001 or float(cur.min()) < -0.001))
+    return out if is_hdr else np.clip(out, 0, 1)
 
 
 def deflicker(frames, amount: float = 0.9, radius: int | None = None, lo: float = 4 / 255, hi: float = 8 / 255):
     """Remove fine temporal boil where nothing moves. Boil is random, so it averages out over the box; a coherent coarse
     residual is something moving faster than its own width (an ear, a glasses arm), which a 3-frame median would erase
     and ghost - the filter fades out between ``lo`` and ``hi`` of coarse residual. ``frames``: an iterable of H x W x 3
-    float arrays 0..1; yields arrays in order. The first and last frames pass through. ``radius`` defaults to 8 px at
-    704 rows and scales with height."""
+    float arrays 0..1 (HDR preserved unclamped); yields arrays in order. The first and last frames pass through.
+    ``radius`` defaults to 8 px at 704 rows and scales with height."""
     prev = cur = None
     for nxt in frames:
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -396,10 +400,12 @@ def deflicker(frames, amount: float = 0.9, radius: int | None = None, lo: float 
         if radius is None:
             radius = max(2, round(nxt.shape[0] * 8 / 704))
         if cur is not None:
-            yield np.clip(cur, 0, 1) if prev is None else _deflicker_frame(prev, cur, nxt, amount, radius, lo, hi)
+            is_hdr = bool(cur.size and (float(cur.max()) > 1.001 or float(cur.min()) < -0.001))
+            yield (cur if is_hdr else np.clip(cur, 0, 1)) if prev is None else _deflicker_frame(prev, cur, nxt, amount, radius, lo, hi)
         prev, cur = cur, nxt
     if cur is not None:
-        yield np.clip(cur, 0, 1)
+        is_hdr = bool(cur.size and (float(cur.max()) > 1.001 or float(cur.min()) < -0.001))
+        yield cur if is_hdr else np.clip(cur, 0, 1)
 
 
 # ── QC ────────────────────────────────────────────────────────────────────────────────────────────────────────

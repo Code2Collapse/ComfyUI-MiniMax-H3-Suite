@@ -146,7 +146,7 @@ class MiniMaxH3_TemporalDepth(io.ComfyNode):
                 depth_plate, note = run_depth_backend(
                     backend,
                     images[:b].to(device),
-                    passthrough_hints=passthrough_hints.to(device) if passthrough_hints is not None else None,
+                    passthrough_hints=passthrough_hints[:b].to(device) if passthrough_hints is not None else None,
                     allow_download=bool(allow_download),
                 )
             except DepthBackendUnavailableError as exc:

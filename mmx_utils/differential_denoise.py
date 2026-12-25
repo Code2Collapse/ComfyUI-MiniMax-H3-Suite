@@ -115,9 +115,18 @@ def _align_motion_lock_mask(ml: torch.Tensor, base: torch.Tensor) -> torch.Tenso
         elif ml.ndim == 3:
             ml = ml[None, None]
         elif ml.ndim == 4:
-            ml = ml[:, :1].unsqueeze(1) if ml.shape[1] != t_dst else ml.unsqueeze(1)
+            # Handle [T, 1, H, W] pixel-frame mask batch (most common from ComfyUI LoadVideo/Mask nodes)
+            if ml.shape[1] == 1:
+                ml = ml.permute(1, 0, 2, 3).unsqueeze(0)
+            elif ml.shape[0] == 1 and (ml.shape[1] == t_dst or ml.shape[1] > 4):
+                ml = ml.unsqueeze(1)
+            elif ml.shape[0] == int(base.shape[0]) and ml.shape[1] == t_dst:
+                ml = ml.unsqueeze(1)
+            else:
+                ml = ml[:, :1].permute(1, 0, 2, 3).unsqueeze(0)
         elif ml.ndim == 5:
-            ml = ml[:1, :1]
+            b_keep = int(base.shape[0]) if ml.shape[0] == int(base.shape[0]) else 1
+            ml = ml[:b_keep, :1]
         t_src = int(ml.shape[2])
         if t_src != t_dst:
             if t_src == 1:
@@ -143,6 +152,8 @@ def _align_motion_lock_mask(ml: torch.Tensor, base: torch.Tensor) -> torch.Tenso
             ml = ml[None, None]
         elif ml.ndim == 3:
             ml = ml.unsqueeze(1)
+        elif ml.ndim == 5:
+            ml = ml[:, :1].amax(dim=2)
         if tuple(ml.shape[2:]) != tuple(base.shape[2:]):
             ml = torch.nn.functional.interpolate(ml, size=tuple(base.shape[2:]), mode="bilinear", align_corners=False)
         # L9.650: reconcile the batch/frame count too (a mismatched T raised inside the denoise-mask fn).
@@ -157,6 +168,10 @@ def _align_motion_lock_mask(ml: torch.Tensor, base: torch.Tensor) -> torch.Tenso
     elif base.ndim == 3:
         if ml.ndim == 2:
             ml = ml[None]
+        elif ml.ndim == 4:
+            ml = ml[:, 0] if ml.shape[1] == 1 else (ml[0] if ml.shape[0] == 1 else ml[:, 0])
+        elif ml.ndim == 5:
+            ml = ml[0, 0]
         if tuple(ml.shape) != tuple(base.shape):
             t_src, t_dst = int(ml.shape[0]), int(base.shape[0])
             if t_src != t_dst:
@@ -194,7 +209,7 @@ def dual_clock_step_mask(
     temporal frame groups), applies standard ``soft_step_mask`` to the audio mask,
     and repacks back to ``[B, 1, N_video + N_audio]``.
     """
-    bias = float(min(max(motion_lock_bias, 0.0), 0.85))
+    bias = float(min(max(motion_lock_bias, 0.0), 0.98))
     if motion_lock_mask is None or bias <= 1e-6:
         return soft_step_mask(mask, threshold, softness, strength)
 

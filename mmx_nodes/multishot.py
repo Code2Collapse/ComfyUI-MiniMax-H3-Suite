@@ -565,8 +565,8 @@ def _release_encoder(clip, _mm):
     except Exception as exc:  # noqa: BLE001 - reported, not hidden
         log.warning("[H3 Multishot] could not free the text encoder before sampling: %s", exc)
     try:
-        _dev = _mm.get_torch_device()
-        _mm.free_memory(_mm.get_total_memory(_dev) * 0.9, _dev)
+        # Don't call free_memory(total * 0.9) here — that evicts the resident DiT between shots.
+        # unload_clip() above already releases the text encoder.
         _mm.soft_empty_cache()
     except Exception as exc:  # noqa: BLE001 - reported, not hidden
         log.warning("[H3 Multishot] could not free VRAM before sampling: %s", exc)

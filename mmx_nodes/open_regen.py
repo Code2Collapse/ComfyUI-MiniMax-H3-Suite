@@ -190,12 +190,9 @@ class CurveState:
         self.model_table = model_table  # model's own curve; "recorded": t from the time embedder
         self.t = None
         self.warned = False
-        self._device_tables = {}
 
     def table_on(self, device):
-        if device not in self._device_tables:
-            self._device_tables[device] = self.table.to(device)
-        return self._device_tables[device]
+        return self.table.to(device)
 
     def coords(self, adaln_input):
         device = adaln_input.device
@@ -233,14 +230,11 @@ def _curve_linear(linear, weight, state, strength):
         coords = state.coords(args[0] if args else kwargs["input"])
         if coords is None:
             return out
-        w = self._open_h3_weights.get(coords.device)
-        if w is None:
-            w = self._open_h3_weights[coords.device] = weight.to(coords.device, torch.float32)
+        w = weight.to(coords.device, torch.float32)
         return out + (coords @ w.t() * strength).to(out.dtype)
 
     wrapped = _subclass(linear, "OpenH3SharpCurveLinear", {"forward": forward})
     own.append(wrapped.__class__)
-    object.__setattr__(wrapped, "_open_h3_weights", {})
     return wrapped
 
 
@@ -402,6 +396,7 @@ class MiniMaxH3_OpenRegenLoRA(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · LoRA (refiner + Turbo + Sharp)",
             category=CATEGORY,
+            is_deprecated=True,
             description=("Applies NVIDIA's merged Open-H3-Regenerate-2K LoRA (refiner + LightX2V FL2VA Turbo + LMS "
                          "Sharp, Diffusers keys converted to ComfyUI's H3 keys) and LMS Sharp's 50 AdaLN curve "
                          "branches to an H3 FL2VA model. Then BlockSparseAttention, then the sampler. " + ATTRIBUTION),
@@ -451,8 +446,12 @@ class MiniMaxH3_OpenRegenLoRA(io.ComfyNode):
                 lora_dtype=D9_LORA_DTYPE_DEFAULT, speed_lora="none", speed_strength=1.0, sharp_lora="none",
                 sharp_strength=1.0) -> io.NodeOutput:
         dtype = torch.bfloat16 if lora_dtype == "bf16" else torch.float32
-        m, report = apply_lora_recipe(model, lora_name, float(strength), dtype, speed_lora, float(speed_strength),
-                                      sharp_lora, float(sharp_strength))
+        sp_lora = speed_lora or "none"
+        sh_lora = sharp_lora or "none"
+        sp_s = 1.0 if speed_strength is None else float(speed_strength)
+        sh_s = 1.0 if sharp_strength is None else float(sharp_strength)
+        m, report = apply_lora_recipe(model, lora_name, float(strength), dtype, sp_lora, sp_s,
+                                      sh_lora, sh_s)
         if curve_name != NO_CURVE and float(curve_strength) != 0:
             if any("IC recipe" in line for line in report):
                 report.append("WARNING: Sharp curve branches are on with the IC LoRA; the IC recipe uses LMS Sharp "
@@ -476,6 +475,7 @@ class MiniMaxH3_OpenRegenSigmas(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Sigmas",
             category=CATEGORY,
+            is_deprecated=True,
             description=("The refine's Euler sigmas (CFG 1): 3 steps 0.909375 / 0.857 / 0.667 (NVIDIA release), 2 steps "
                          "0.7 / 0.494, or the shift-6 grid from start_sigma. Explicit sigmas make the model's sigma "
                          "shift irrelevant. " + ATTRIBUTION),
@@ -548,6 +548,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
         else:
             idx = core.resample_indices(n_in, fps)
             how = "nearest, rounded"
+        if int(max_frames) > 0:
+            idx = idx[:int(max_frames)]
         images = images[idx]
         notes.append(f"fps map {fps:g} -> 24: {n_in} source frames -> {len(idx)} frames ({how})")
     else:
@@ -560,6 +562,7 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     src_h, src_w = int(images.shape[1]), int(images.shape[2])
     width, height = core.draft_size(str(size).split()[0], src_w, src_h)
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, width, height)
+    is_hdr = bool(images.numel() and (float(images.max()) > 1.01 or float(images.min()) < -1e-3))
     out = []
     for start in range(0, count, chunk):
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -567,7 +570,10 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
         if (sw, sh) != (src_w, src_h):
             part = F.interpolate(part, size=(sh, sw), mode="bilinear", align_corners=False,
                                  antialias=sw < src_w or sh < src_h)
-        out.append(part[:, :, y0:y0 + height, x0:x0 + width].clamp(0, 1).movedim(1, -1))
+        cropped = part[:, :, y0:y0 + height, x0:x0 + width]
+        if not is_hdr:
+            cropped = cropped.clamp(0, 1)
+        out.append(cropped.movedim(1, -1))
     frames = torch.cat(out)
     padded = core.align_frame_count(count)
     if padded > count:
@@ -586,6 +592,7 @@ class MiniMaxH3_OpenRegenPrepareDraft(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Prepare Draft",
             category=CATEGORY,
+            is_deprecated=True,
             description=("Resamples the draft to 24 fps, cuts it to max_frames, cover-scales (bilinear) and centre-crops "
                          "it to 768p / 576p (or keeps it on a 32 px grid) and holds the last frame up to H3's 17k+5 "
                          "frames (121 -> 124 = 37 latent steps). Wire frame_count to Save Refined Latent and Finish "
@@ -662,6 +669,7 @@ class MiniMaxH3_OpenRegenFinish(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Finish Frames",
             category=CATEGORY,
+            is_deprecated=True,
             description=("Keeps the real frames (drops the 17k+5 padding), crops the latent-grid overhang (1088 -> 1080, "
                          "2176 -> 2160 rows; columns for portrait) and cuts the soundtrack to frame_count / 24 s from "
                          "t = 0. Then Create Video at 24 fps. " + ATTRIBUTION),
@@ -733,6 +741,7 @@ class MiniMaxH3_OpenRegenUpscale(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Latent Upscale",
             category=CATEGORY,
+            is_deprecated=True,
             description=("The trained H3 3D latent upscaler (the Suite's engine) straight onto the regenerate target "
                          "grid, no decode / re-encode. 4K runs two passes (to 2K, then 4K) so each stays within the "
                          "trained range. width / height = the KEPT size (1080 for a 1088-row grid, 2160 for 2176). "
@@ -886,14 +895,19 @@ def refine_latent(latent, audio_mode, audio_vae=None, audio=None, reference_late
     sound = sound.to(video.device, torch.float32)
     if sound.ndim == 3:
         sound = sound.unsqueeze(0)
+    b_vid = int(video.shape[0])
+    if sound.shape[0] == 1 and b_vid > 1:
+        sound = sound.expand(b_vid, -1, -1, -1)
+    elif sound.shape[0] > b_vid:
+        sound = sound[:b_vid]
     if sound.shape[-1] < audio_t:
         sound = torch.cat([sound, sound[..., -1:].expand(*sound.shape[:-1], audio_t - sound.shape[-1])], dim=-1)
     sound = sound[..., :audio_t].contiguous()
     result = {k: v for k, v in latent.items() if k not in ("samples", "noise_mask")}
     result["samples"] = _nested((video, sound))
-    # the layout MiniMaxH3_SetAVNoiseMask writes: video [1,1,T,h,w] = 1 (re-noised), audio [1,1,2,ticks] = 0 (pinned)
-    result["noise_mask"] = _nested((torch.ones((1, 1) + tuple(video.shape[2:]), device=video.device),
-                                    torch.zeros((1, 1) + tuple(sound.shape[2:]), device=video.device)))
+    # the layout MiniMaxH3_SetAVNoiseMask writes: video [B,1,T,h,w] = 1 (re-noised), audio [B,1,2,ticks] = 0 (pinned)
+    result["noise_mask"] = _nested((torch.ones((b_vid, 1) + tuple(video.shape[2:]), device=video.device),
+                                    torch.zeros((b_vid, 1) + tuple(sound.shape[2:]), device=video.device)))
     notes.append("noise mask: video 1 (regenerated), audio 0 (held clean)")
     return result, frames, "\n".join(notes)
 
@@ -906,6 +920,7 @@ class MiniMaxH3_OpenRegenRefineLatent(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Refine Latent",
             category=CATEGORY,
+            is_deprecated=True,
             description=("H3 audio + video latent for the refine: the upscaled video is re-noised by the sampler (start "
                          "sigma 0.909 or 0.8), the audio stream is masked out and stays clean. The output soundtrack is "
                          "not affected - give Finish Frames the draft's audio. " + ATTRIBUTION),
@@ -948,6 +963,11 @@ class MiniMaxH3_OpenRegenRefineLatent(io.ComfyNode):
 _FAST_VAE: dict = {}
 
 
+def clear_fast_vae() -> None:
+    _FAST_VAE.clear()
+    gc.collect()
+
+
 def _decoder_class():
     from mmx_utils.fast_h3_vae.lean import LeanNonCausalViTDecoder
 
@@ -983,6 +1003,7 @@ def load_fast_vae(path, builder=None):
         try:
             model.load_state_dict(sd, strict=True)
         except RuntimeError as exc:
+            _FAST_VAE.clear()
             raise ValueError(f"{os.path.basename(path)} is not NVIDIA's fast H3 VAE decoder (24 layers, non-causal): "
                              f"pick fast_h3_vae_noncausal_24l.safetensors (models/vae). Load error: "
                              f"{str(exc).splitlines()[0]}") from None
@@ -999,7 +1020,7 @@ def _native_decode(vae, video, why):
     return images.reshape(-1, *images.shape[-3:]) if images.ndim == 5 else images
 
 
-def fast_decode(samples, model, keep_loaded=False, vae=None, device=None):
+def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_output=True):
     """(images [B*F, 16H, 16W, 3], report)."""
     what = "H3 Open Regen Fast VAE Decode"
     mm = _mm()
@@ -1028,7 +1049,10 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None):
             for b in range(B):
                 def sink(f, pixels, base=b * frames):         # pixels [1, 3, n, H, W], ImageNet-normalized
                     mm.throw_exception_if_processing_interrupted()
-                    part = (pixels.float() * std + mean).clamp_(0, 1)[0].permute(1, 2, 3, 0)
+                    part_f = pixels.float() * std + mean
+                    if clamp_output:
+                        part_f = part_f.clamp_(0, 1)
+                    part = part_f[0].permute(1, 2, 3, 0)
                     out[base + f:base + f + part.shape[0]].copy_(part)
                 model(z[b:b + 1].to(device, torch.float32).transpose(1, 2), sink=sink)
     except torch.OutOfMemoryError:
@@ -1038,7 +1062,7 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None):
                                "back to the core decoder automatically") from None
         oom = True
     finally:
-        if not keep_loaded:
+        if not keep_loaded or oom:
             model.to(mm.unet_offload_device())
         mm.soft_empty_cache()
     if oom:
@@ -1061,6 +1085,7 @@ class MiniMaxH3_OpenRegenFastVAEDecode(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Fast VAE Decode",
             category=CATEGORY,
+            is_deprecated=True,
             description=("NVIDIA's fast H3 VAE decoder (StreamRender-H3): the released decoder pruned to 24 layers and "
                          "distilled, whole 5-latent blocks with window attention, no tiling (plain PyTorch SDPA). "
                          "Slightly lossy (the quality figure is not verified here). VRAM grows with the clip (~26 KB per "
@@ -1191,6 +1216,7 @@ class MiniMaxH3_OpenRegenSaveLatent(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenSaveLatent",
             display_name="DEPR · H3 Open Regen · Save Refined Latent",
             category=CATEGORY,
+            is_deprecated=True,
             description=(f"Saves the refined latent (+ frame count and soundtrack) to output/{LATENT_DIR}/ and passes it "
                          "on. Put it between the sampler and the decoder: the file is written before decoding starts, "
                          "so a failed decode never costs the refine - run Load Refined Latent -> Fast VAE Decode -> "
@@ -1228,6 +1254,7 @@ class MiniMaxH3_OpenRegenLoadLatent(io.ComfyNode):
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             display_name="DEPR · H3 Open Regen · Load Refined Latent",
             category=CATEGORY,
+            is_deprecated=True,
             description=(f"Loads a latent saved by Save Refined Latent (or by upstream Open-H3 Regenerate) from "
                          f"output/{LATENT_DIR}/, with its frame count and soundtrack (silence when none was stored). "
                          + ATTRIBUTION),

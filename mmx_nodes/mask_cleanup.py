@@ -105,6 +105,8 @@ class MiniMaxH3_MaskCleanup(io.ComfyNode):
 
     @classmethod
     def execute(cls, masks, threshold, method, edge_grow) -> io.NodeOutput:
+        if masks.ndim == 2:
+            masks = masks.unsqueeze(0)
         n_frames = masks.shape[0]
         if method["method"] == "shrink_grow":
             keep, removed = _open_reconstruct(masks, threshold, method["shrink"], method["min_frames"])

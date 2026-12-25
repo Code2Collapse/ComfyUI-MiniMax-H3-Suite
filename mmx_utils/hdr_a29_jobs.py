@@ -420,6 +420,8 @@ def register_routes() -> bool:
                                   "(on another machine, open ComfyUI through an SSH tunnel)."}, status=403)
 
     async def list_jobs(request):
+        if (denied := _deny(request)) is not None:
+            return denied
         return web.json_response({"jobs": [j.summary() for j in reversed(jobs())]})
 
     async def job_log(request):

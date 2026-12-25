@@ -170,8 +170,12 @@ def rewrite_layout(layout, refs, tgt_h, tgt_w, mode="ref_videos"):
         if ppf > 0 and n_rows > 0 and n_rows % ppf == 0:
             lt = n_rows // ppf
             fl = first_video_flow.permute(3, 0, 1, 2).unsqueeze(0).float()  # [1, 2, T_ref, gh_r, gw_r]
+            gh_r, gw_r = int(fl.shape[-2]), int(fl.shape[-1])
             if tuple(fl.shape[2:]) != (lt, gh, gw):
                 fl = torch.nn.functional.interpolate(fl, size=(lt, gh, gw), mode="trilinear", align_corners=False)
+                # Scale flow vectors from ref-patch units into target-patch units.
+                fl[:, 0] = fl[:, 0] * (float(gh) / max(1.0, float(gh_r)))
+                fl[:, 1] = fl[:, 1] * (float(gw) / max(1.0, float(gw_r)))
             fl = fl[0].permute(1, 2, 3, 0).reshape(n_rows, 2).to(torch.float64)
             if pos is None:
                 pos = layout.position_ids.clone()

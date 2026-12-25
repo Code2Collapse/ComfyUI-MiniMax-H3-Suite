@@ -20,8 +20,74 @@ from .transform_types import H3Transform
 _DETECTOR_CACHE: dict[str, object] = {}
 
 
+_YUNET_DETECTOR_NAME = "yunet (built-in)"
+
+
+class _YuNetBoxes:
+    def __init__(self, xyxy: np.ndarray, conf: np.ndarray):
+        self.xyxy = torch.from_numpy(xyxy.astype(np.float32)) if len(xyxy) else torch.zeros((0, 4), dtype=torch.float32)
+        self.conf = torch.from_numpy(conf.astype(np.float32)) if len(conf) else torch.zeros((0,), dtype=torch.float32)
+
+    def __len__(self) -> int:
+        return int(self.xyxy.shape[0])
+
+
+class _YuNetResult:
+    def __init__(self, xyxy: np.ndarray, conf: np.ndarray):
+        self.boxes = _YuNetBoxes(xyxy, conf)
+
+
+class _YuNetYOLOAdapter:
+    """Drop-in YOLO-compatible face detector backed by OpenCV YuNet (works out of the box without Ultralytics)."""
+
+    def __init__(self, onnx_path: str):
+        import cv2
+        self._cv2 = cv2
+        self._det = cv2.FaceDetectorYN.create(onnx_path, "", (320, 320), 0.30, 0.3, 5000)
+
+    def predict(self, bgr: np.ndarray, conf: float = 0.35, verbose: bool = False):
+        h, w = bgr.shape[:2]
+        sc = min(1.0, 960.0 / float(max(h, w)))
+        sw, sh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
+        if (sw, sh) != (w, h):
+            interp = self._cv2.INTER_AREA if (sw < w and sh < h) else self._cv2.INTER_LINEAR
+            img = self._cv2.resize(bgr, (sw, sh), interpolation=interp)
+        else:
+            img = bgr
+        sx = float(w) / float(sw)
+        sy = float(h) / float(sh)
+        self._det.setInputSize((sw, sh))
+        self._det.setScoreThreshold(max(0.05, float(conf)))
+        _, faces = self._det.detect(img)
+        if faces is None or len(faces) == 0:
+            return [_YuNetResult(np.zeros((0, 4), dtype=np.float32), np.zeros((0,), dtype=np.float32))]
+        xyxy = np.stack([
+            faces[:, 0] * sx, faces[:, 1] * sy,
+            (faces[:, 0] + faces[:, 2]) * sx, (faces[:, 1] + faces[:, 3]) * sy,
+        ], axis=-1)
+        scores = faces[:, -1] if faces.shape[1] >= 15 else np.ones(len(faces), dtype=np.float32)
+        return [_YuNetResult(xyxy, scores)]
+
+
+def _find_yunet_onnx() -> str:
+    try:
+        import folder_paths
+        mroot = getattr(folder_paths, "models_dir", "")
+    except Exception:
+        mroot = ""
+    for cand in (
+        os.path.join(mroot, "facedetection", "face_detection_yunet_2023mar.onnx") if mroot else "",
+        os.path.join(mroot, "facepoints", "face_detection_yunet_2023mar.onnx") if mroot else "",
+        "/mnt/data/comfyui-models/facedetection/face_detection_yunet_2023mar.onnx",
+        "/mnt/data/comfyui-models/facepoints/face_detection_yunet_2023mar.onnx",
+    ):
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
 def detector_list() -> list[str]:
-    """Face detectors from Impact subpack ultralytics registration if present."""
+    """Face detectors from Impact subpack ultralytics registration if present, plus built-in YuNet."""
     import folder_paths
 
     names: list[str] = []
@@ -35,13 +101,22 @@ def detector_list() -> list[str]:
         if n not in seen:
             seen.add(n)
             out.append(n)
-    return out or ["face_yolov8m.pt"]
+    if _find_yunet_onnx() and _YUNET_DETECTOR_NAME not in seen:
+        out.append(_YUNET_DETECTOR_NAME)
+    return out or [_YUNET_DETECTOR_NAME, "face_yolov8m.pt"]
 
 
 def load_detector(name: str):
-    """Load a YOLO detector; raise FileNotFoundError with a clear message if missing."""
+    """Load a YOLO or built-in YuNet face detector; fall back to YuNet if YOLO weights are missing."""
     if name in _DETECTOR_CACHE:
         return _DETECTOR_CACHE[name]
+    if name == _YUNET_DETECTOR_NAME:
+        yp = _find_yunet_onnx()
+        if not yp:
+            raise FileNotFoundError("Built-in YuNet model (face_detection_yunet_2023mar.onnx) not found.")
+        det = _YuNetYOLOAdapter(yp)
+        _DETECTOR_CACHE[name] = det
+        return det
 
     import folder_paths
 
@@ -640,13 +715,13 @@ def track_face_crop(
 
 
 def _srgb_to_linear(x: torch.Tensor) -> torch.Tensor:
-    x = x.clamp(0.0, 1.0)
-    return torch.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+    from .color_space import srgb_to_linear
+    return srgb_to_linear(x)
 
 
 def _linear_to_srgb(x: torch.Tensor) -> torch.Tensor:
-    x = x.clamp(0.0, 1.0)
-    return torch.where(x <= 0.0031308, x * 12.92, 1.055 * x.clamp_min(1e-12) ** (1.0 / 2.4) - 0.055)
+    from .color_space import linear_to_srgb
+    return linear_to_srgb(x)
 
 
 def _match_detail(patch: torch.Tensor, base: torch.Tensor, m: torch.Tensor, amount: float) -> torch.Tensor:
@@ -662,7 +737,9 @@ def _match_detail(patch: torch.Tensor, base: torch.Tensor, m: torch.Tensor, amou
     b_sd = ((b_hi ** 2 * m).sum(dim=(1, 2), keepdim=True) / wsum).sqrt()
     ratio = (b_sd / p_sd.clamp_min(1e-6)).clamp(0.25, 4.0)
     gain = 1.0 + (ratio - 1.0) * amount
-    return (p_lo + p_hi * gain).clamp(0, 1)
+    out = p_lo + p_hi * gain
+    is_hdr = bool(base.numel() and (float(base.max()) > 1.001 or float(base.min()) < -0.001))
+    return out if is_hdr else out.clamp(0, 1)
 
 
 def stitch_refined_faces(
@@ -793,6 +870,7 @@ def stitch_refined_faces(
         patch = patch.movedim(1, -1)
         m = m.movedim(1, -1)
         base = out[c0:c1].to(device).float()
+        is_hdr = bool(base.numel() and (float(base.max()) > 1.001 or float(base.min()) < -0.001))
         if linear_light:
             # L9.534: match and blend in linear light, not on display-encoded values
             base, patch = _srgb_to_linear(base), _srgb_to_linear(patch)
@@ -805,7 +883,8 @@ def stitch_refined_faces(
             psd = (((patch - pmu) ** 2 * m).sum(dim=(1, 2), keepdim=True) / wsum).sqrt().clamp_min(1e-6)
             adj = (patch - pmu) * (bsd / psd) + bmu
             patch = patch + (adj - patch) * float(colour_match)
-            patch = patch.clamp(0, 1)
+            if not is_hdr:
+                patch = patch.clamp(0, 1)
 
         if detail_match > 0.0:
             patch = _match_detail(patch, base, m, float(detail_match))

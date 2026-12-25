@@ -37,10 +37,11 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
+from mmx_utils.interrupt_check import check as _c2c_interrupt_check  # noqa: E402
 from mmx_utils.output_wired import output_is_wired  # noqa: E402
 
 CATEGORY = "MiniMax H3/Decode"
-FORMATS = ("none", "png16", "tiff16", "exr_half")
+FORMATS = ("none", "png16", "tiff16", "exr_half", "exr_fp32")
 PREVIEW_MAX = 1024
 
 
@@ -167,7 +168,34 @@ class _ExrHalfWriter:
             self.out = None
 
 
-_WRITERS = {"png16": (_Png16Writer, "png"), "tiff16": (_Tiff16Writer, "tif"), "exr_half": (_ExrHalfWriter, "exr")}
+class _ExrFp32Writer:
+    """32-bit float RGB EXR, ZIP, written scanline band by band with OpenImageIO. Unclamped."""
+
+    def __init__(self, path: str, width: int, height: int):
+        import OpenImageIO as oiio
+        spec = oiio.ImageSpec(width, height, 3, oiio.FLOAT)
+        spec.attribute("compression", "zip")
+        self.out = oiio.ImageOutput.create(path)
+        if self.out is None or not self.out.open(path, spec):
+            raise RuntimeError(f"OpenImageIO could not create {path}: {oiio.geterror()}")
+
+    def write_rows(self, y0: int, rgb: np.ndarray):
+        px = np.ascontiguousarray(rgb, dtype=np.float32)
+        if not self.out.write_scanlines(y0, y0 + px.shape[0], 0, px):
+            raise RuntimeError(f"OpenImageIO scanline write failed: {self.out.geterror()}")
+
+    def close(self):
+        if self.out is not None:
+            self.out.close()
+            self.out = None
+
+
+_WRITERS = {
+    "png16": (_Png16Writer, "png"),
+    "tiff16": (_Tiff16Writer, "tif"),
+    "exr_half": (_ExrHalfWriter, "exr"),
+    "exr_fp32": (_ExrFp32Writer, "exr"),
+}
 
 
 def exr_available() -> bool:
@@ -243,6 +271,7 @@ def tiled_decode_stream(decode_fn, latent: torch.Tensor, tile: int = 64, overlap
     for r, (ya, yb) in enumerate(ys):
         py0, py1 = ys_px[r]
         for c, (xa, xb) in enumerate(xs):
+            _c2c_interrupt_check()
             dec = first if (r == 0 and c == 0) else _to_frames(decode_fn(latent[..., ya:yb, xa:xb]))
             if dec.shape[1] != py1 - py0 or dec.shape[2] != xs_px[c][1] - xs_px[c][0]:
                 raise RuntimeError(f"tile ({r},{c}) decoded to {tuple(dec.shape)}; the VAE is not shape-stable")
@@ -279,8 +308,8 @@ def run(vae_decode, latent: torch.Tensor, tile: int, overlap: int, ram_budget_gb
     """Node body without ComfyUI: returns (IMAGE, path string, report)."""
     if file_format not in FORMATS:
         raise ValueError(f"file_format must be one of {FORMATS}")
-    if file_format == "exr_half" and not exr_available():
-        raise RuntimeError("exr_half needs OpenImageIO (pip install OpenImageIO); choose png16 or tiff16 instead")
+    if file_format in ("exr_half", "exr_fp32") and not exr_available():
+        raise RuntimeError(f"{file_format} needs OpenImageIO (pip install OpenImageIO); choose png16 or tiff16 instead")
     if file_format != "none" and not out_dir:
         raise ValueError("no output folder for the file stream")
     # The scale (px per latent cell) is only known from a decode, so tile 0 is decoded first to size the budget

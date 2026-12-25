@@ -18,7 +18,7 @@ from ..adapters.part_writer import write
 from ..adapters.storyboard_ai import texts
 from ..core.analysis import ProviderConfig
 from ..core.fields import need_dict
-from .context_routes import key_root
+from .context_routes import _refuse_remote, key_root
 
 
 def _answer(data):
@@ -49,6 +49,9 @@ def _api_key(request, payload):
 
 @_route("post", "/ng/analyze")
 async def analyze_context(request):
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = await request.json()
         return _answer({"suggestion": await analyze(payload, api_key=_api_key(request, payload))})
@@ -58,6 +61,9 @@ async def analyze_context(request):
 
 @_route("post", "/ng/analyze_all")
 async def analyze_every_context(request):
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = await request.json()
         key = None if isinstance(payload, dict) and payload.get("mode") == "manual" else _api_key(request, payload)
@@ -68,6 +74,9 @@ async def analyze_every_context(request):
 
 @_route("post", "/ng/direct")
 async def direct_scenes(request):
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = _writing(await request.json())
         return _answer({"suggestion": await direct(payload, api_key=_api_key(request, payload))})
@@ -78,6 +87,9 @@ async def direct_scenes(request):
 @_route("post", "/ng/write_part")
 async def write_part_prompt(request):
     """Prompts per render part: the AI writes one part's prompt out from the compiled one; it is checked before it is shown."""
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = _writing(await request.json())
         return _answer({"suggestion": await write(payload, api_key=_api_key(request, payload))})
@@ -88,6 +100,9 @@ async def write_part_prompt(request):
 @_route("post", "/ng/build_plan")
 async def build_plan(request):
     """Make H3 prompt, first step: the whole video planned from the direction, the pictures and the optional request."""
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = _writing(await request.json())
         return _answer({"suggestion": await plan(payload, api_key=_api_key(request, payload))})
@@ -98,6 +113,9 @@ async def build_plan(request):
 @_route("post", "/ng/storyboard_texts")
 async def storyboard_texts(request):
     """The H3 Storyboard's AI: titles, captions and shot texts of every panel from what should happen."""
+    refused = _refuse_remote(request)
+    if refused is not None:
+        return refused
     try:
         payload = _writing(await request.json())
         return _answer({"suggestion": await texts(payload, api_key=_api_key(request, payload))})

@@ -316,7 +316,7 @@ def trim_audio_start(audio: Mapping[str, Any], seconds: float) -> tuple[dict[str
     """Trim *seconds* off the front; does not mutate the input AUDIO dict."""
     sr = int(audio["sample_rate"])
     wav = audio["waveform"].clone()
-    n = int(round(float(seconds) * sr))
+    n = max(0, min(int(round(float(seconds) * sr)), int(wav.shape[-1])))
     trimmed = wav[..., n:].clone()
     report = f"trimmed {seconds:.5f}s ({n} samples @ {sr} Hz); new length {trimmed.shape[-1] / sr:.3f}s"
     return {"sample_rate": sr, "waveform": trimmed}, report

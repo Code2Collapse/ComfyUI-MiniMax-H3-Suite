@@ -15,6 +15,7 @@ bias on padded head channels (exact; no S x S mask). Design: C2C docs/research/l
 from __future__ import annotations
 
 import logging
+import math
 import sys
 from pathlib import Path
 
@@ -87,18 +88,16 @@ class _FusionAttention:
             from mmx_utils.lip_steering import parse_lip_signals
             _, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
         tpf = (int(lh) // 2) * (int(lw) // 2)
-        # Long-clip (<Video 1>) softmax dilution guard: when a driving video reference has > 28x more
-        # key tokens than <Picture 1> (e.g. 158f = 47 latent frames vs 1 image), constant w_inside loses
-        # the softmax tug-of-war on low-motion early frames (f0..f51). Scale w_inside & w_expression
-        # smoothly with (perf_tokens / (27 * id_tokens))**0.75 so identity stays invariant to clip length.
+        # Long-clip (<Video 1>) softmax dilution guard: scale ONLY w_inside (non-lip structure/skin) gently when a
+        # driving video has > 28x more tokens than <Picture 1>. NEVER amplify w_expression on mouth/lip tokens,
+        # otherwise a static snarling/open <Picture 1> stamps open teeth onto closed or rounded-'O' lip frames!
         w_in = float(c["w_inside"])
         w_ex = float(c["w_expression"])
         id_tok = sum(b - a for a, b in groups.identity)
         perf_tok = sum(b - a for a, b in groups.performance)
-        if id_tok > 0 and perf_tok > 28 * id_tok:
-            len_boost = min(2.2, (perf_tok / float(27 * id_tok)) ** 0.75)
-            w_in = min(4.0, w_in * len_boost)
-            w_ex = min(4.0, w_ex * len_boost)
+        if id_tok > 0 and perf_tok > 28 * id_tok and w_in > 1.0:
+            len_boost = min(1.5, (perf_tok / float(27 * id_tok)) ** 0.5)
+            w_in = min(2.5, w_in * len_boost)
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
                                     w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
@@ -379,6 +378,58 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "mouth activity and lip_motion_json (<1 ms), streams it to the node UI, and "
                                          "auto-boosts lip steering for the remaining steps if r < 0.70.",
                                  extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
+                # Native Non-Viggle 3D FlowSync Edit (TARA Redistribute Lip-Lock + TARA-H3 RoPE Align + FlowEdit + Q/K Lock)
+                io.Combo.Input("flow_sync_mode", options=["off", "tara_redistribute", "tara_rope_align", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"],
+                               default="off", optional=True,
+                               tooltip="Zero-Viggle native 3D video editing & audio-free pin-to-pin lip-sync directly inside "
+                                       "stock SamplerCustomAdvanced (works on pure base minimax_h3_ref2va_bf16 at 1x speed!). "
+                                       "off = normal sampling (bit-identical). "
+                                       "tara_redistribute = RECOMMENDED no-LoRA 1x-speed mass-conserving diagonal temporal attention "
+                                       "on <Video 1> (keeps native RoPE so human skin/beard never bleeds, while locking "
+                                       "every frame's lip parting, 'O'-rounding, and closures 1:1 to <Video 1>!). "
+                                       "tara_rope_align = TRUE TARA-H3: translates <Video 1> temporal RoPE onto the target clock "
+                                       "+ bounded quadratic temporal penalty (ideal with motion_transfer_tara_v1.0 LoRA!). "
+                                       "rope_align_only = 1:1 <Video 1> RoPE alignment. "
+                                       "video_contrastive = RoPE-aligned contrastive guidance. "
+                                       "flow_edit_qk / rf_inversion_qk = FlowEdit / RF-Inversion + Q/K lock.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)"}),
+                io.Conditioning.Input("source_positive", optional=True,
+                                      tooltip="Unbiased source conditioning describing the original driving plate "
+                                              "(with <Video 1> wired for video_contrastive, NO edit image). If unwired, "
+                                              "automatically strips ONLY identity images (<Image N>) and keyframes from "
+                                              "positive while KEEPING <Video 1> intact for 0-lag contrastive motion lock!",
+                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=5.0, step=0.05, optional=True,
+                               tooltip="Guidance / <Video 1> mass multiplier: for tara_redistribute use 1.15-1.65 "
+                                       "(mass-conserving diagonal lip-lock weight); for video_contrastive use 2.0-3.5; "
+                                       "for flow_edit_qk use 1.0-1.35.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk"]}}),
+                io.Float.Input("qk_motion_lock", default=0.60, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Motion lock tightness: for tara_redistribute >= 0.75 enables strict zero-bleed "
+                                       "exact-frame diagonal (prevents 17-frame VAE boundary bleed at f00/f17/f34/f51/f68/f85; "
+                                       "recommended 0.85-0.90); for flow_edit_qk controls DiT Q/K lock (0.55-0.75).",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Int.Input("qk_block_start", default=0, min=0, max=49, optional=True,
+                             tooltip="First H3 DiT block receiving Q/K motion lock (0..49).",
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Int.Input("qk_block_end", default=24, min=0, max=49, optional=True,
+                             tooltip="Last H3 DiT block receiving Q/K motion lock (0..24 covers geometry/motion; "
+                                     "blocks 25..49 stay free for micro-texture & glossy teeth).",
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Float.Input("qk_sigma_end", default=0.25, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Release Q/K motion lock below this sigma so late detail steps synthesize crisp "
+                                       "teeth, pores, and specular highlights freely.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Image.Input("anchor_image", optional=True,
+                               tooltip="Optional repainted frame-0 anchor crop; when lock_anchor_frame=True, pins "
+                                       "latent frame 0 inside the edit mask.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Vae.Input("vae", optional=True,
+                             tooltip="H3 Video VAE (only needed when anchor_image is wired with lock_anchor_frame=True).",
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Boolean.Input("lock_anchor_frame", default=False, optional=True,
+                                 tooltip="Lock latent frame 0 (H3's 1-frame VAE token) inside the mask to anchor_image.",
+                                 extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -398,7 +449,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 guidance_end_percent=1.0, reference_angles="", head_pose=None, head_pose_json="",
                 pose_sharpness_deg=30.0, lip_motion_json="", mouth_cfg_boost=0.0,
                 driving_video_latent=None, lip_flow_steer=0.0, closed_lip_lock=0.0,
-                live_lip_qc=False) -> io.NodeOutput:
+                live_lip_qc=False, flow_sync_mode="off", source_positive=None, flow_delta_scale=1.0,
+                qk_motion_lock=0.60, qk_block_start=0, qk_block_end=24, qk_sigma_end=0.25,
+                anchor_image=None, vae=None, lock_anchor_frame=False) -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
@@ -464,6 +517,271 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     f"flow_steer={float(lip_flow_steer or 0):.2f}, closed_lock={float(closed_lip_lock or 0):.2f}, "
                     f"live_qc={'on' if live_lip_qc else 'off'}."
                 )
+
+        fs_mode = str(flow_sync_mode or "off")
+        if fs_mode in ("tara_redistribute", "tara_rope_align"):
+            from mmx_utils.tara_temporal import build_temporal_plan, tara_redistribute_attention
+
+            kinds = _visual_ref_kinds(positive)
+            if not any(k in ("video", "video_audio") for k in kinds):
+                raise ValueError(f"H3 Identity Fusion ({fs_mode}) needs a driving video (<Video 1>) in positive.")
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            if fs_mode == "tara_rope_align":
+                import comfy.patcher_extension as pe
+                from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+                model.add_wrapper_with_key(
+                    pe.WrappersMP.DIFFUSION_MODEL,
+                    "mmx_flow_sync_rope_align",
+                    make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=0.0),
+                )
+            ms = model.get_model_object("model_sampling")
+            s_start = float(ms.percent_to_sigma(start_percent))
+            s_end = float(ms.percent_to_sigma(end_percent))
+            # Tight lip-sync temporal redistribution kernel (mass-conserving, native RoPE kept!).
+            # When qk_motion_lock >= 0.75, lock to strict exact-frame diagonal (t_window=0.0, t_falloff=0.025s)
+            # so 1-frame H3 VAE boundaries (f00/f01, f17/f18, f34/f35, f51/f52, f68/f69, f85/f86; dt=0.0417s)
+            # NEVER bleed across adjacent latent tokens!
+            ql = float(qk_motion_lock if qk_motion_lock is not None else 0.75)
+            t_strength = max(0.5, ql * 6.0)
+            if ql >= 0.75:
+                t_window = 0.0
+                t_falloff = 0.025
+            else:
+                t_window = 0.04
+                t_falloff = 0.08
+            t_cap = 8.0
+            mass_val = max(0.25, min(4.0, float(flow_delta_scale or 1.0)))
+            b_lo = int(block_start or 0)
+            b_hi = int(block_end) if (block_end is not None and int(block_end) >= 0) else 10**6
+            use_spatial_id = bool(enabled)
+            id_in = float(identity_inside if identity_inside is not None else 1.0)
+            id_out = float(identity_outside if identity_outside is not None else 0.0)
+            id_ex = float(identity_on_expression if identity_on_expression is not None else 0.6)
+            p_ex = float(plate_on_expression if plate_on_expression is not None else 1.0)
+            id_occ = float(identity_on_occluder if identity_on_occluder is not None else 0.0)
+            s_expr = float(ms.percent_to_sigma(expression_from))
+
+            opts = model.model_options["transformer_options"].copy()
+            prev_attn = opts.get("optimized_attention_override")
+            # Avoid double-wrapping our own _FusionAttention (tara_redistribute composes spatial id_logw in one pass!)
+            inner_attn = prev_attn.inner if isinstance(prev_attn, _FusionAttention) else prev_attn
+            plan_cache: dict = {}
+
+            def _tara_override(func, *a, **kw):
+                topts = kw.get("transformer_options") or {}
+                layout = topts.get("minimax_h3_layout")
+                if layout is None or len(a) < 4 or not isinstance(a[2], torch.Tensor):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                q_t, k_t, v_t, heads = a[0], a[1], a[2], a[3]
+                if q_t.ndim != 4 or q_t.shape[2] != getattr(layout, "seq_len", -1):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                cou = topts.get("cond_or_uncond")
+                if cou is not None and 0 not in cou:
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                bi = topts.get("block_index")
+                if bi is not None and not (b_lo <= int(bi) <= b_hi):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                sig = topts.get("sigmas")
+                sigma = float(torch.as_tensor(sig).flatten()[0].item()) if sig is not None else None
+                if sigma is not None and not in_sigma_window(sigma, s_start, s_end):
+                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+
+                with_expr = expression_mask is not None and (sigma is None or sigma <= s_expr + 1e-6)
+                ckey = (getattr(layout, "signature", None), layout.seq_len, with_expr)
+                entry = plan_cache.get(ckey)
+                if entry is None:
+                    groups = ref_groups(kinds, layout.segments, 0)
+                    missing_id_only = (
+                        not use_spatial_id
+                        and not groups.identity
+                        and bool(groups.problem)
+                        and "no identity picture" in groups.problem
+                    )
+                    if groups.target is None or not groups.performance or (groups.problem and not missing_id_only):
+                        if len(plan_cache) >= 8:
+                            plan_cache.pop(next(iter(plan_cache)))
+                        plan_cache[ckey] = False
+                        entry = False
+                    else:
+                        tplan = build_temporal_plan(
+                            layout.position_ids,
+                            groups.performance[0],
+                            groups.target,
+                            identity_spans=groups.identity,
+                            strength=t_strength,
+                            window_seconds=t_window,
+                            falloff_seconds=t_falloff,
+                            max_penalty=t_cap,
+                        )
+                        if tplan is None:
+                            if len(plan_cache) >= 8:
+                                plan_cache.pop(next(iter(plan_cache)))
+                            plan_cache[ckey] = False
+                            entry = False
+                        else:
+                            id_lw_tgt = None
+                            m_log: torch.Tensor | float = math.log(mass_val)
+                            if use_spatial_id:
+                                _, lt, lh, lw, _ = layout.signature
+                                reg_m = token_mask(replacement_mask, lt, lh, lw)
+                                exp_m = token_mask(expression_mask, lt, lh, lw) if with_expr else None
+                                occ_m = token_mask(occluder_mask, lt, lh, lw)
+                                closed_t = None
+                                if with_expr and lip_motion_json:
+                                    from mmx_utils.lip_steering import parse_lip_signals
+                                    _, _, closed_t = parse_lip_signals(str(lip_motion_json), int(lt))
+                                tpf = (int(lh) // 2) * (int(lw) // 2)
+                                logw_full, logp_full = row_logweights(
+                                    layout.seq_len, groups.target, reg_m, exp_m, occ_m,
+                                    w_inside=id_in, w_outside=id_out, w_expression=id_ex,
+                                    p_expression=p_ex, w_occluder=id_occ,
+                                    closed_frames=closed_t, tokens_per_frame=tpf,
+                                )
+                                ta, tb = groups.target
+                                id_lw_tgt = logw_full[ta:tb]
+                                if exp_m is not None and abs(p_ex - 1.0) > 1e-4:
+                                    m_log = logp_full[ta:tb] + math.log(mass_val)
+                            entry = (tplan, id_lw_tgt, m_log)
+                            if len(plan_cache) >= 8:
+                                plan_cache.pop(next(iter(plan_cache)))
+                            plan_cache[ckey] = entry
+                if not entry:
+                    fallback = prev_attn if prev_attn is not None else inner_attn
+                    return fallback(func, *a, **kw) if fallback is not None else func(*a, **kw)
+                tplan, id_lw_tgt, m_log = entry
+                if cou is not None and len(cou) > 1 and any(c != 0 for c in cou):
+                    # Split mixed CFG batches so only conditional entries (c == 0) receive TARA redistribution.
+                    n_chunk = int(q_t.shape[0]) // len(cou)
+                    if n_chunk * len(cou) == int(q_t.shape[0]):
+                        parts = []
+                        fallback = inner_attn
+                        for ci, cv in enumerate(cou):
+                            sl = slice(ci * n_chunk, (ci + 1) * n_chunk)
+                            sub = (q_t[sl], k_t[sl], v_t[sl]) + tuple(a[3:])
+                            sub_kw = dict(kw, transformer_options=dict(topts, cond_or_uncond=[cv]))
+                            if cv == 0:
+                                o_c = tara_redistribute_attention(q_t[sl], k_t[sl], v_t[sl], tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                                if not bool(kw.get("skip_output_reshape")):
+                                    bc, hc, sc, dc = o_c.shape
+                                    o_c = o_c.transpose(1, 2).reshape(bc, sc, hc * dc)
+                                parts.append(o_c)
+                            else:
+                                parts.append(fallback(func, *sub, **sub_kw) if fallback is not None else func(*sub, **sub_kw))
+                        return torch.cat(parts, dim=0)
+                out = tara_redistribute_attention(q_t, k_t, v_t, tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                if bool(kw.get("skip_output_reshape")):
+                    return out
+                b, h_n, s_n, d_n = out.shape
+                return out.transpose(1, 2).reshape(b, s_n, h_n * d_n)
+
+            opts["optimized_attention_override"] = _tara_override
+            model.model_options["transformer_options"] = opts
+            rope_note = "temporal RoPE aligned onto target clock (TARA-H3)" if fs_mode == "tara_rope_align" else "native RoPE preserved"
+            report += (
+                f"\nFlowSync {fs_mode} (1x-speed pin-to-pin lip lock): "
+                f"strength={t_strength:.2f}, window={t_window:.2f}s, falloff={t_falloff:.2f}s, cap={t_cap:.1f}, "
+                f"plate_mass={mass_val:.2f}, spatial_id={'on' if use_spatial_id else 'off'} ({rope_note})."
+            )
+            if not use_spatial_id:
+                report += " (Spatial identity/expression/occluder masks inactive in TARA-only mode.)"
+        elif fs_mode == "rope_align_only":
+            import comfy.patcher_extension as pe
+            from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            rel_s = float(qk_sigma_end if qk_sigma_end is not None else 0.0)
+            model.add_wrapper_with_key(
+                pe.WrappersMP.DIFFUSION_MODEL,
+                "mmx_flow_sync_rope_align",
+                make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=rel_s),
+            )
+            report += f"\nFlowSync 3D Edit (Non-Viggle): 1x-speed 1:1 <Video 1> RoPE alignment active (release_sigma={rel_s:.2f})."
+        elif fs_mode != "off":
+            import comfy.patcher_extension as pe
+            import comfy.sampler_helpers as sh
+            import comfy.samplers as cs
+            from mmx_utils.flow_sync_edit import run_flow_edit_loop
+
+            if not cloned:
+                model = model.clone()
+                cloned = True
+
+            # Build fallback source_positive if unwired:
+            # Keep <Video 1> (driving plate performance!) intact while stripping ONLY identity images & keyframes!
+            src_pos_raw = source_positive
+            if src_pos_raw is None:
+                src_pos_raw = []
+                for item in (positive or []):
+                    t_emb = item[0]
+                    meta = dict(item[1]) if len(item) > 1 and isinstance(item[1], dict) else {}
+                    refs = meta.get("minimax_refs")
+                    if refs:
+                        vid_only = [r for r in refs if str(r.get("kind", "")) in ("video", "video_audio")]
+                        if vid_only:
+                            meta["minimax_refs"] = vid_only
+                        else:
+                            meta.pop("minimax_refs", None)
+                    meta.pop("minimax_keyframes", None)
+                    src_pos_raw.append([t_emb, meta])
+
+            anc_img = anchor_image[:1, ..., :3].clone() if (lock_anchor_frame and anchor_image is not None and vae is not None) else None
+            vae_ref = vae if anc_img is not None else None
+            fs_cfg = {
+                "mode": fs_mode,
+                "delta_scale": float(flow_delta_scale or 1.0),
+                "qk_motion_lock": float(qk_motion_lock if qk_motion_lock is not None else 0.60),
+                "qk_block_start": int(qk_block_start or 0),
+                "qk_block_end": int(qk_block_end if qk_block_end is not None else 24),
+                "qk_sigma_end": float(qk_sigma_end if qk_sigma_end is not None else 0.25),
+                "lock_anchor_frame": bool(lock_anchor_frame and anc_img is not None),
+            }
+
+            def _flow_sync_sampler_wrapper(executor, guider, sigmas, extra_args, callback, noise, latent_image=None, denoise_mask=None, disable_pbar=False):
+                if latent_image is None:
+                    return executor(guider, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar)
+                latent_shapes = getattr(guider.inner_model, "latent_shapes", None)
+                # Store source_positive under its own key so CFGGuider's real negative conditioning is NEVER clobbered.
+                had_src_key = "mmx_src_positive" in guider.conds
+                prev_src = guider.conds.get("mmx_src_positive")
+                try:
+                    raw_src = sh.convert_cond(src_pos_raw)
+                    enc_src = cs.process_conds(
+                        guider.inner_model, noise, {"negative": raw_src},
+                        latent_image.device, latent_image, denoise_mask,
+                        extra_args.get("seed"), latent_shapes=latent_shapes,
+                    )["negative"]
+                    guider.conds["mmx_src_positive"] = enc_src
+                    anc_lat = None
+                    if fs_cfg["lock_anchor_frame"] and anc_img is not None and vae_ref is not None:
+                        img_use = anc_img
+                        if latent_shapes and len(latent_shapes) >= 1:
+                            v0s = latent_shapes[0]
+                            th, tw = int(v0s[3]) * 16, int(v0s[4]) * 16
+                            if (int(img_use.shape[1]), int(img_use.shape[2])) != (th, tw):
+                                from mmx_utils.resample import common_upscale_float
+                                img_use = common_upscale_float(img_use.movedim(-1, 1), tw, th, "lanczos", "disabled").movedim(1, -1)
+                        anc_lat = vae_ref.encode(img_use)
+                    return run_flow_edit_loop(
+                        guider, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar,
+                        anchor_video_latent=anc_lat,
+                        **fs_cfg,
+                    )
+                finally:
+                    if had_src_key:
+                        guider.conds["mmx_src_positive"] = prev_src
+                    else:
+                        guider.conds.pop("mmx_src_positive", None)
+
+            model.add_wrapper_with_key(pe.WrappersMP.SAMPLER_SAMPLE, "mmx_flow_sync_edit", _flow_sync_sampler_wrapper)
+            report += (
+                f"\nFlowSync 3D Edit (Non-Viggle): mode={fs_mode}, delta={fs_cfg['delta_scale']:.2f}, "
+                f"qk_lock={fs_cfg['qk_motion_lock']:.2f} (blocks {fs_cfg['qk_block_start']}..{fs_cfg['qk_block_end']}, "
+                f"sigma>={fs_cfg['qk_sigma_end']:.2f}), anchor_lock={'on' if fs_cfg['lock_anchor_frame'] else 'off'}."
+            )
         return io.NodeOutput(model, report)
 
     @classmethod

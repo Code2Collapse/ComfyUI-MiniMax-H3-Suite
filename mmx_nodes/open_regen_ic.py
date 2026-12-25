@@ -94,6 +94,7 @@ class MiniMaxH3_OpenRegenICPrepareDraft(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenICPrepareDraft",
             display_name="DEPR · H3 Open Regen IC · Prepare Draft (17k+5 / 24 fps)",
             category=CATEGORY,
+            is_deprecated=True,
             description=("IC draft preparation (port of OpenH3ICDraft): resample to 24 fps with FLOOR (STD uses round), "
                          "repeat the last frame up to frame_count, cover or stretch to the draft canvas, fit the "
                          "soundtrack. Needs at least 113 real frames (~4.7 s)." + SUPERSEDED),
@@ -176,6 +177,7 @@ class MiniMaxH3_OpenRegenICPrompt(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenICPrompt",
             display_name="DEPR · H3 Open Regen IC · Official Prompt",
             category=CATEGORY,
+            is_deprecated=True,
             description="The verbatim IC TASK prompt + 'Scene description: <caption>'. Feed the IC refine Ref2VA.",
             inputs=[io.String.Input("caption", multiline=True, default="",
                                     tooltip="Scene description appended (trimmed) after the fixed IC TASK prompt "
@@ -199,6 +201,7 @@ class MiniMaxH3_OpenRegenICSigmas(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenICSigmas",
             display_name="DEPR · H3 Open Regen IC · Sigma Grid",
             category=CATEGORY,
+            is_deprecated=True,
             description="Fixed IC grids: up3 (3 steps, default), up4, hf8. Use euler + BasicGuider CFG 1." + SUPERSEDED,
             inputs=[
                 io.Combo.Input("sampler", options=list(R.SIGMAS), default="up3",
@@ -246,6 +249,7 @@ class MiniMaxH3_OpenRegenICComposeLatent(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenICComposeLatent",
             display_name="DEPR · H3 Open Regen IC · Compose Target Latent",
             category=CATEGORY,
+            is_deprecated=True,
             description=("Target AV latent for the IC refine: the upscaled draft video (must equal the Ref2VA "
                          "width/height/length, 2560x1440x124 by default) + silence pinned by noise mask 0." + SUPERSEDED),
             inputs=[
@@ -365,6 +369,7 @@ class MiniMaxH3_OpenRegenICLoRAChain(io.ComfyNode):
             node_id="MiniMaxH3_OpenRegenICLoRAChain",
             display_name="DEPR · H3 Open Regen IC · LoRA Chain (speed → LMS Sharp → IC)",
             category=CATEGORY,
+            is_deprecated=True,
             description=("The IC refine adapters in the documented order, fixed in code: speed (HyperFlow 8-step; "
                          "DMAD 4-step accepted) -> LMS Sharp r64 -> Open-H3 IC. Base = minimax_h3_ref2va_bf16 or "
                          "the hybrid FL2VA/Ref2VA." + SUPERSEDED),

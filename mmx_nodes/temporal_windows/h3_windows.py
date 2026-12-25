@@ -924,6 +924,7 @@ class WindowsWrapper:
         # C2C 2026-12-03 (plan S8): each tile goes through the guider's OWN predict_noise (DualCFG, PerpNeg, APG...
         # guiders keep their maths), with guider.conds set to the tile's conds; CFGGuider gives the same numbers as
         # before (its predict_noise is exactly sampling_function(inner_model, ..., cfg)). Accumulators in float32.
+        had_own_predict = "predict_noise" in getattr(guider, "__dict__", {})
         own_predict = guider.predict_noise
 
         def predict(x, timestep, model_options={}, seed=None):
@@ -986,7 +987,10 @@ class WindowsWrapper:
             res = executor(p_noise, p_lat, sampler, sigmas, p_mask, None, disable_pbar, seed, latent_shapes=shapes)
         finally:
             comfy.sampler_helpers.prepare_sampling = orig_prepare
-            del guider.predict_noise
+            if had_own_predict:
+                guider.predict_noise = own_predict
+            elif "predict_noise" in getattr(guider, "__dict__", {}):
+                del guider.predict_noise
         rv, ra = comfy.utils.unpack_latents(res, shapes)[:2]
         return rv.float().cpu(), ra.float().cpu()
 

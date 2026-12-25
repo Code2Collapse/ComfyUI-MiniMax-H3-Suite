@@ -18,7 +18,7 @@ class NestedLike(Protocol):
 def assert_nested_samples(samples: Any) -> list[torch.Tensor]:
     if samples is None:
         raise ValueError('LATENT is missing "samples". Feed a MiniMax H3 AV latent.')
-    if not hasattr(samples, "unbind"):
+    if not (getattr(samples, "is_nested", False) and hasattr(samples, "unbind")):
         raise ValueError(
             "Expected a MiniMax H3 joint AV latent (NestedTensor). Feed the LATENT output "
             "of MiniMaxH3ReferenceToVideo / EmptyMiniMaxH3LatentAV."
@@ -152,12 +152,22 @@ def expand_video_latent_mask(
     if m.ndim == 4:
         m = m[:, 0]
     t_lat = int(video.shape[-3])
-    if m.shape[0] != t_lat:
+    h_lat, w_lat = int(video.shape[-2]), int(video.shape[-1])
+    if (m.shape[-2], m.shape[-1]) != (h_lat, w_lat):
         m = F.interpolate(
-            m.unsqueeze(0).unsqueeze(0),
-            size=(t_lat, m.shape[-2], m.shape[-1]),
-            mode="nearest",
-        ).squeeze(0).squeeze(0)
+            m.unsqueeze(1), size=(h_lat, w_lat), mode="bilinear", align_corners=False
+        ).squeeze(1)
+    if m.shape[0] != t_lat:
+        from .h3_grid import h3_pixel_frame_groups
+        h3_g = h3_pixel_frame_groups(int(m.shape[0]))
+        if len(h3_g) == t_lat:
+            m = torch.stack([m[a:b].amax(dim=0) for a, b in h3_g], dim=0)
+        else:
+            m = F.interpolate(
+                m.unsqueeze(0).unsqueeze(0),
+                size=(t_lat, h_lat, w_lat),
+                mode="nearest",
+            ).squeeze(0).squeeze(0)
     m = m.view(1, 1, t_lat, m.shape[-2], m.shape[-1]).to(video.device, torch.float32)
     m = m.expand(video.shape[0], 1, t_lat, m.shape[-2], m.shape[-1])
     m = m.expand(-1, video.shape[1], -1, -1, -1).contiguous()

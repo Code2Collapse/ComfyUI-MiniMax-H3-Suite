@@ -134,8 +134,11 @@ class MiniMaxH3_HDRTrainICLoRA(io.ComfyNode):
             try:
                 J.wait_for(job, progress=progress, interrupted=interrupted, poll=1.0)
             except J.JobCancelled:
-                import comfy.model_management as mm
-                mm.throw_exception_if_processing_interrupted()
+                try:
+                    import comfy.model_management as mm
+                    mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
                 raise
             if job.status != "done":
                 raise RuntimeError(f"training ended with status {job.status}: {job.error}\n" + "\n".join(job.tail(20)))

@@ -299,6 +299,9 @@ class MiniMaxH3_HDRMakePairs(io.ComfyNode):
                                         "from the HDRI name / Poly Haven categories and the camera move."),
                 io.Int.Input("fps", default=24, min=1, max=120, tooltip="H3 trains at 24 fps."),
                 io.Boolean.Input("wait", default=True, tooltip=WAIT_TIP),
+                io.Float.Input("black_degrade_share", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Share of clips given shadow crush or milky black lift so the IC-LoRA learns "
+                                       "dual-end white+black recovery."),
             ],
             outputs=[io.String.Output("dataset_folder", tooltip="Absolute path of the pairs folder (targets/, "
                                                                 "control/, meta.jsonl); wire to Train IC-LoRA "
@@ -311,17 +314,18 @@ class MiniMaxH3_HDRMakePairs(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, clips_folder, output_folder, seed, ev_range, unclipped_share, crf_min, crf_max,
-                           caption_template, fps, wait):
+                           caption_template, fps, wait, black_degrade_share=0.0):
         try:
             sig = J.folder_signature(resolve_folder(output_folder), D.PAIRS_STATE) + "|" + \
                 J.folder_signature(resolve_folder(clips_folder))
         except Exception:  # noqa: BLE001
             sig = ""
-        return f"{clips_folder}|{seed}|{ev_range}|{unclipped_share}|{crf_min}|{crf_max}|{caption_template}|{fps}|{sig}"
+        return (f"{clips_folder}|{seed}|{ev_range}|{unclipped_share}|{crf_min}|{crf_max}|{caption_template}|{fps}|"
+                f"{black_degrade_share}|{sig}")
 
     @classmethod
     def execute(cls, clips_folder, output_folder, seed, ev_range, unclipped_share, crf_min, crf_max,
-                caption_template, fps, wait) -> io.NodeOutput:
+                caption_template, fps, wait, black_degrade_share=0.0) -> io.NodeOutput:
         if crf_min > crf_max:
             raise ValueError("crf_min must not be above crf_max")
         D.render_caption(caption_template, {"scene": "s", "lighting": "l", "camera": "c"})   # template check first
@@ -330,7 +334,8 @@ class MiniMaxH3_HDRMakePairs(io.ComfyNode):
                            lambda job: D.make_pairs(src, folder, seed=seed, ev_range=ev_range,
                                                     unclipped_share=unclipped_share, crf_min=crf_min,
                                                     crf_max=crf_max, caption_template=caption_template, fps=fps,
-                                                    job=job), wait)
+                                                    job=job, black_degrade_share=float(black_degrade_share or 0.0)),
+                           wait)
         return _out(folder, job, rep)
 
 

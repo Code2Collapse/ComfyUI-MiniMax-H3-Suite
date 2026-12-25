@@ -193,13 +193,14 @@ class MiniMaxH3RetakeStitch(io.ComfyNode):
                 parts.append(tail)
                 audio_parts.append(_audio_slice(base, gap_start_sec, tail.shape[0] / MODEL_FPS))
 
-        out_images = torch.cat(parts, dim=0)
+        out_images = torch.cat([p.cpu() for p in parts], dim=0)
 
         # pad each audio piece to its own video piece so a short soundtrack cannot shift
         # everything after it out of sync
         fixed = []
         for part, chunk in zip(parts, audio_parts):
             want = max(1, int(round(part.shape[0] / MODEL_FPS * AUDIO_SR)))
+            chunk = chunk.cpu()
             if chunk.shape[1] < want:
                 chunk = torch.cat(
                     [chunk, torch.zeros((2, want - chunk.shape[1]), dtype=chunk.dtype)], dim=1)

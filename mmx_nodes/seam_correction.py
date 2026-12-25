@@ -84,9 +84,10 @@ def correct_seams(images, fix_color_preset="medium", fix_motion_preset="off", fi
         E._say("all three corrections are off: unchanged")
         return images, "\n".join(E.REPORT)
     out = images.clone()
+    is_hdr = E._is_hdr_tensor(images[..., :3])
     if photo is not None and photo["mode"] == "flatten":
         before = E._luma_series(out, 0, n, device)
-        _level, gain, clipped, _ref = E._correct_flatten(out, seams, float(photo["strength"]), device)
+        _level, gain, clipped, _ref = E._correct_flatten(out, seams, float(photo["strength"]), device, is_hdr=is_hdr)
         after = E._luma_series(out, 0, n, device)
         E._say(f"colour max: per-frame level normalised; luma range {float(before.max() - before.min()):.4f} -> "
                f"{float(after.max() - after.min()):.4f} (gain {float(gain.min()):.2f}-{float(gain.max()):.2f})")
@@ -97,7 +98,7 @@ def correct_seams(images, fix_color_preset="medium", fix_motion_preset="off", fi
     elif photo is not None and seams:
         before = {int(b): E._boundary_step(out, b, stat_window, device) for b in seams}
         logs = E._correct_exposure(out, seams, edit_points, photo["mode"], photo["method"], float(photo["strength"]),
-                                   stat_window, device, int(blend_frames))
+                                   stat_window, device, int(blend_frames), is_hdr=is_hdr)
         for bnd, s, e, a, b, warn in logs or []:
             diag, _ = E._describe_transform(a, b)
             after = E._boundary_step(out, bnd, stat_window, device)
@@ -117,7 +118,8 @@ def correct_seams(images, fix_color_preset="medium", fix_motion_preset="off", fi
             ratio = float(mask.mean())
             if ratio < area:
                 continue
-            out[f, ..., :3] = (cur * (1 - mask) + (prv + nxt) / 2.0 * mask).clamp(0, 1).to(out.dtype)
+            blended = cur * (1 - mask) + (prv + nxt) / 2.0 * mask
+            out[f, ..., :3] = (blended if is_hdr else blended.clamp(0, 1)).to(out.dtype)
             E._say(f"flash frame {f} repaired ({ratio:.1%} of the pixels)")
     if seam is not None or fix_flash:
         for b in seams:
@@ -128,7 +130,7 @@ def correct_seams(images, fix_color_preset="medium", fix_motion_preset="off", fi
             cfg = flash_cfg if kind == "flash" else seam
             out = E._warp_blend_seam(out, b, window=cfg["window"], flow_strength=cfg["flow"],
                                      blend_strength=cfg["blend"], flow_iterations=cfg["iters"],
-                                     flow_pyramid=cfg["pyramid"], device=device)
+                                     flow_pyramid=cfg["pyramid"], device=device, is_hdr=is_hdr)
             E._say(f"frame {b}: {kind} seam warped and blended (step {delta:.3f})")
     if out.device != images.device or out.dtype != images.dtype:
         out = out.to(images.device).to(images.dtype)

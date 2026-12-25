@@ -47,6 +47,8 @@ def current_step(sigma, transformer_options):
     sigmas = transformer_options.get("sample_sigmas")
     if sigmas is None:
         return None
+    if hasattr(sigma, "is_nested") and sigma.is_nested:
+        sigma = sigma.unbind()[0]
     s = float(sigma.flatten()[0]) if torch.is_tensor(sigma) else float(sigma)
     later = sigmas[1:].float().cpu()
     return int((later >= s * (1 - 1e-5)).sum())
@@ -75,6 +77,7 @@ def release(keyframes, step):
 class UntilWrapper:
     def __init__(self):
         self.cache = {}
+        self._last_payload_id = None
 
     def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
         payload = kwargs.get("minimax_payload")
@@ -88,8 +91,17 @@ class UntilWrapper:
         return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
 
     def filtered(self, payload, kept, step):
-        key = (id(payload), tuple(id(kf) for kf in kept), tuple(
-            (kf.get("latent") is not None, kf.get("audio_latent") is not None) for kf in kept))
+        pid = id(payload)
+        if pid != self._last_payload_id:
+            self.cache.clear()
+            self._last_payload_id = pid
+        key = (
+            pid,
+            tuple(
+                (kf.get("resolved_frame_index"), id(kf.get("latent")), id(kf.get("audio_latent")))
+                for kf in kept
+            ),
+        )
         hit = self.cache.get(key)
         if hit is not None and hit[0] is payload:
             return hit[1]
@@ -100,8 +112,8 @@ class UntilWrapper:
         layout = payload.get("layout")
         if layout is not None:
             new["layout"] = comfy.ldm.minimax.model.PackedLayout(*layout.signature, keyframes=kept, refs=payload.get("refs"))
-        if len(self.cache) > 64:
-            self.cache.clear()
+        if len(self.cache) >= 8:
+            self.cache.pop(next(iter(self.cache)))
         self.cache[key] = (payload, new)
         return new
 

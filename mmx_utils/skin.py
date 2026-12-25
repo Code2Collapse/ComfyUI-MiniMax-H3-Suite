@@ -256,8 +256,9 @@ def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor) -> torch.Tens
     its highlights (L9.564). The ceiling follows the PLATE only: the generated crop comes from the float Lanczos
     resize, whose ringing overshoots 1.0 on SDR footage (review: up to 1.10), and the old code clamped that away.
     SDR plates: the old clamp(0, 1), bit for bit."""
+    lo = min(0.0, float(p.min()) if p.numel() else 0.0)
     hi = max(1.0, float(p.max()) if p.numel() else 1.0)
-    res = res.clamp(0, hi)
+    res = res.clamp(lo, hi)
     if gen.shape[-1] > 3:
         res = torch.cat([res, gen[..., 3:].float().clamp(0, 1)], dim=-1)
     return res.to(gen.dtype)

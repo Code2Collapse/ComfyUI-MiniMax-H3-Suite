@@ -40,7 +40,8 @@ def build_hdr_probe_image(
 
 def _error_stats(original: np.ndarray, recovered: np.ndarray) -> tuple[float, np.ndarray, str]:
     diff = np.abs(original.astype(np.float64) - recovered.astype(np.float64))
-    err_map = diff.max(axis=-1, keepdims=True).astype(np.float32)
+    err_1ch = diff.max(axis=-1, keepdims=True).astype(np.float32)
+    err_map = np.repeat(err_1ch, 3, axis=-1)
     max_err = float(diff.max())
     idx = np.unravel_index(int(diff.argmax()), diff.shape)
     ch = idx[2] if len(idx) > 2 else 0
@@ -97,17 +98,20 @@ def evaluate_roundtrip(
 
 
 def _detect_scene_linear_clamp(plane: np.ndarray, scene_colorspace: str) -> str | None:
-    """Flag scene-linear buffers crushed to SDR (max <= 1.0) — the de-clamp anti-pattern."""
+    """Flag scene-linear buffers crushed to SDR (max <= 1.0) — distinguishes plateau clamping from dark HDR."""
     label = scene_colorspace.lower()
     if "linear" not in label and scene_colorspace not in ("ACEScg", "ACES2065-1"):
         return None
     rgb = plane[..., :3] if plane.ndim == 3 else plane
     peak = float(np.max(rgb))
     if peak <= 1.0 + 1e-5:
-        return (
-            f"scene-linear input appears clamped to SDR (peak={peak:.6g} <= 1.0) "
-            f"in {scene_colorspace!r} — HDR headroom missing"
-        )
+        at_ceil = float(np.mean(rgb >= 1.0 - 1e-4))
+        if at_ceil > 1e-4 or peak >= 1.0 - 1e-4:
+            return (
+                f"scene-linear input appears clamped to SDR (peak={peak:.6g} <= 1.0, {at_ceil:.2%} at 1.0) "
+                f"in {scene_colorspace!r} — HDR headroom missing"
+            )
+        return None
     return None
 
 
@@ -124,18 +128,20 @@ def run_display_roundtrip_qc(
         image = image.unsqueeze(0)
     frames = image.detach().cpu().numpy()
     b, h = int(frames.shape[0]), int(frames.shape[1])
-    # Every frame, as one tall plane: the OCIO transform is per pixel, so stacking along H is exact. Only frame 0 was
-    # checked before, so a gate passed clips whose later frames failed (L9.312). The SDR-clamp check reads the clip's
-    # peak, so a dark frame inside an HDR clip is not flagged.
     plane = frames.reshape(b * h, *frames.shape[2:])
     clamp_note = _detect_scene_linear_clamp(plane, scene_colorspace)
-    recovered = roundtrip_plane(
-        plane,
-        scene_colorspace=scene_colorspace,
-        display=display,
-        view=view,
-        config=config,
-    )
+    # Chunk OCIO per frame to avoid allocating a single giant stacked copy for long 4K clips.
+    rec_frames = [
+        roundtrip_plane(
+            frames[i],
+            scene_colorspace=scene_colorspace,
+            display=display,
+            view=view,
+            config=config,
+        )
+        for i in range(b)
+    ]
+    recovered = np.concatenate(rec_frames, axis=0)
     result = evaluate_roundtrip(plane, recovered, tolerance=tolerance)
     err_map = result.error_map.reshape(b, h, *result.error_map.shape[1:])
     worst = int(np.argmax(err_map.reshape(b, -1).max(axis=1)))

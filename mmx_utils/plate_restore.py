@@ -32,22 +32,49 @@ def border_ramp_alpha(
     device: torch.device,
     dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Feather ramp [h,w] in crop space (1 in interior, 0 at crop edges touching frame edge)."""
+    """Feather ramp [h,w] in crop space (1 in interior, 0 at crop edges touching frame edge; C2 quintic smoothstep)."""
     alpha = torch.ones(h, w, dtype=dtype, device=device)
     fx, fy = min(feather, w // 2), min(feather, h // 2)
     if fy > 0:
-        ramp = torch.linspace(0, 1, fy + 2, dtype=dtype, device=device)[1:-1]
+        t = torch.linspace(0, 1, fy + 2, dtype=dtype, device=device)[1:-1]
+        ramp = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
         if y > 0:
             alpha[:fy, :] *= ramp[:, None]
         if y + h < img_h:
             alpha[h - fy :, :] *= ramp.flip(0)[:, None]
     if fx > 0:
-        ramp = torch.linspace(0, 1, fx + 2, dtype=dtype, device=device)[1:-1]
+        t = torch.linspace(0, 1, fx + 2, dtype=dtype, device=device)[1:-1]
+        ramp = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
         if x > 0:
             alpha[:, :fx] *= ramp[None, :]
         if x + w < img_w:
             alpha[:, w - fx :] *= ramp.flip(0)[None, :]
     return alpha
+
+
+def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
+    """HDR-safe linear-light alpha composite (extended sRGB <-> linear RGB, bit-exact at alpha <= 0 and alpha >= 1)."""
+    a = alpha.float()
+    if a.ndim == plate.ndim - 1:
+        a = a.unsqueeze(-1)
+    a = a.clamp(0.0, 1.0)
+    p = plate.float()
+    t = top.to(device=plate.device, dtype=torch.float32)
+    c = min(p.shape[-1], t.shape[-1])
+    out = p.clone()
+    rgb_c = min(3, c)
+    p_rgb = p[..., :rgb_c]
+    t_rgb = t[..., :rgb_c]
+    if rgb_c == 3:
+        blended_rgb = linear_to_srgb(srgb_to_linear(t_rgb) * a + srgb_to_linear(p_rgb) * (1.0 - a))
+    else:
+        blended_rgb = t_rgb * a + p_rgb * (1.0 - a)
+    out[..., :rgb_c] = torch.where(a <= 0.0, p_rgb, torch.where(a >= 1.0, t_rgb, blended_rgb))
+    if c > 3:
+        p_ex = p[..., 3:c]
+        t_ex = t[..., 3:c]
+        out[..., 3:c] = torch.where(a <= 0.0, p_ex, torch.where(a >= 1.0, t_ex, t_ex * a + p_ex * (1.0 - a)))
+    return out.to(dtype=plate.dtype)
 
 
 _EVIDENCE_INSET_PX = 2
@@ -142,9 +169,8 @@ def paste_crop_with_feather(
     alpha = border_ramp_alpha(h, w, x, y, img_h, img_w, feather, device=out.device, dtype=out.dtype)
     if cropped_mask is not None:
         alpha = alpha * cropped_mask.clamp(0.0, 1.0).to(dtype=out.dtype, device=out.device)
-    alpha = alpha[..., None]
     region = out[y : y + h, x : x + w, :]
-    out[y : y + h, x : x + w, :] = crop.to(region) * alpha + region * (1.0 - alpha)
+    out[y : y + h, x : x + w, :] = linear_alpha_blend(region, crop, alpha)
     return out
 
 
@@ -327,19 +353,21 @@ def _median_filter_coeffs(coeffs: list[torch.Tensor], i: int, window: int = _TEM
 
 
 def _temporal_lag(ring_means: list[float], plate_means: list[float]) -> int:
-    if len(ring_means) < 2:
+    if len(ring_means) < 3 or len(plate_means) < 3:
         return 0
-    diffs = [r - p for r, p in zip(ring_means, plate_means)]
+    # ring_means stores mean(plate_luma - gen_luma) on the untouched ring; recover gen_means = plate_means - ring_means.
+    gen_means = [p - r for r, p in zip(ring_means, plate_means)]
+    n = min(len(gen_means), len(plate_means))
     best_lag, best_var = 0, float("inf")
     for lag in range(-3, 4):
         aligned = []
-        for t in range(len(diffs)):
-            u = t + lag
-            if 0 <= u < len(diffs):
-                aligned.append(diffs[t] - diffs[u])
+        for t in range(n):
+            u = t - lag
+            if 0 <= u < n:
+                aligned.append(gen_means[t] - plate_means[u])
         if len(aligned) < 2:
             continue
-        v = float(torch.tensor(aligned, dtype=torch.float32).var().item())
+        v = float(torch.tensor(aligned, dtype=torch.float32).var(unbiased=False).item())
         if v < best_var:
             best_var = v
             best_lag = lag
@@ -675,18 +703,28 @@ PROTECT_MODES = ("feathered box", "exact outside mask", "soft mask edge", "whole
 
 
 def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
-    """Binary mask -> alpha that ramps INSIDE the mask edge and is exactly 0 outside it.
-
-    Mean of the mask eroded by 0..feather-1 px: the boundary pixel gets 1/feather, pixels `feather` deep get 1, and
-    nothing outside the mask is ever touched - the point of 'exact outside mask'.
-    """
-    binary = (mask > 0.5).to(torch.float32)
+    """Smooth 32-bit float inward feather (0 outside the mask, C2 quintic Euclidean ramp inside, preserves soft edges)."""
+    m = mask.float().clamp(0.0, 1.0)
     if feather <= 1:
-        return binary
-    acc = torch.zeros_like(binary)
-    for k in range(int(feather)):
-        acc = acc + _erode_mask(binary, k)
-    return acc / float(feather)
+        return m
+    try:
+        import numpy as np
+        from scipy import ndimage
+        arr = (m > 1e-4).detach().cpu().numpy()
+        if not arr.any():
+            return torch.zeros_like(m)
+        if arr.all():
+            return m
+        dist = ndimage.distance_transform_edt(arr).astype(np.float32)
+        t = torch.from_numpy(dist).to(device=m.device, dtype=torch.float32).div_(float(feather)).clamp(0.0, 1.0)
+        s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        return (s * m).clamp(0.0, 1.0)
+    except Exception:  # noqa: BLE001 - fallback when scipy unavailable
+        binary = (m > 0.5).to(torch.float32)
+        acc = torch.zeros_like(binary)
+        for k in range(int(feather)):
+            acc = acc + _erode_mask(binary, k)
+        return acc / float(feather)
 
 
 def protect_alpha(mode: str, h: int, w: int, x: int, y: int, img_h: int, img_w: int, feather: int,
@@ -729,8 +767,7 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
         m = resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
         alpha = protect_alpha(mode, h, w, x, y, img_h, img_w, feather, m, out.device, out.dtype)
         region = out[i, y:y + h, x:x + w, :]
-        a3 = alpha[..., None]
-        new = crop.to(region) * a3 + region * (1.0 - a3)
+        new = linear_alpha_blend(region, crop, alpha)
         out[i, y:y + h, x:x + w, :] = new
         zero = alpha <= 0.0
         changed = (new - original_images[i, y:y + h, x:x + w, :].to(new)).abs().amax(dim=-1)

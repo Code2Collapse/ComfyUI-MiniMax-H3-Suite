@@ -337,7 +337,7 @@ def frame(latent, plan, pad_fill="edge"):
         flat = video.reshape(b, c * t, ch, cw).float()
         flat = F.pad(flat, pads, mode="replicate") if pad_fill == "edge" else F.pad(flat, pads)
         v = flat.reshape(b, c, t, oh, ow).to(video.dtype)
-        base = vm5.float() if vm5 is not None else torch.ones((1, 1, t, ch, cw))
+        base = vm5.float() if vm5 is not None else torch.ones((1, 1, t, ch, cw), device=video.device, dtype=torch.float32)
         mb = base.reshape(base.shape[0], -1, ch, cw)
         m = F.pad(mb, pads, value=1.0).reshape(tuple(base.shape[:3]) + (oh, ow))   # padded cells: regenerate (1)
         note = f"padded to {ow}x{oh} cells ({pad_fill}); the pad is marked for regeneration in the noise mask"

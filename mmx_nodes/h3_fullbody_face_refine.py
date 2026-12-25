@@ -61,9 +61,15 @@ def _detect_face_xywh(rgb_u8: np.ndarray, cache: dict | None = None) -> tuple[fl
     """cache (L9.608 X69): one dict per execute, so YuNet / the Haar cascade are built once per clip, not per frame."""
     cache = {} if cache is None else cache
     h, w = rgb_u8.shape[:2]
-    # 1. YuNet neural face detector if installed in models/facepoints
+    # 1. YuNet neural face detector if installed in models/facedetection or models/facepoints
     mroot = getattr(folder_paths, "models_dir", "")
-    yn_path = os.path.join(mroot, "facepoints", "face_detection_yunet_2023mar.onnx") if mroot else ""
+    yn_cands = [
+        os.path.join(mroot, "facedetection", "face_detection_yunet_2023mar.onnx") if mroot else "",
+        os.path.join(mroot, "facepoints", "face_detection_yunet_2023mar.onnx") if mroot else "",
+        "/mnt/data/comfyui-models/facedetection/face_detection_yunet_2023mar.onnx",
+        "/mnt/data/comfyui-models/facepoints/face_detection_yunet_2023mar.onnx",
+    ]
+    yn_path = next((p for p in yn_cands if p and os.path.isfile(p)), "")
     if os.path.isfile(yn_path) and hasattr(cv2, "FaceDetectorYN"):
         try:
             sc = min(1.0, 960.0 / float(max(h, w)))
@@ -192,12 +198,15 @@ class MiniMaxH3_FullBodyFaceRefinePrep(io.ComfyNode):
         for i in range(b):
             _c2c_interrupt_check()  # L9.525 Stop button
             cx, cy, side = float(sm_boxes[i, 0]), float(sm_boxes[i, 1]), float(sm_boxes[i, 2])
-            side_i = max(64, min(min(w, h), int(round(side))))
+            side_i = max(1, min(min(w, h), max(64, int(round(side)))))
             x0 = max(0, min(w - side_i, int(round(cx - side_i * 0.5))))
             y0 = max(0, min(h - side_i, int(round(cy - side_i * 0.5))))
-            x1, y1 = x0 + side_i, y0 + side_i
+            x1 = max(0, min(w, x0 + side_i))
+            y1 = max(0, min(h, y0 + side_i))
             rects.append([x0, y0, x1, y1])
             patch = fullbody_video[i:i + 1, y0:y1, x0:x1, :3].float().movedim(-1, 1)
+            if patch.shape[2] <= 0 or patch.shape[3] <= 0:
+                patch = fullbody_video[i:i + 1, :, :, :3].float().movedim(-1, 1)
             # L9.608 X69: SDR stays clamped to 0..1 as before; an HDR plate keeps its own range (no clip at 1).
             lo_v, hi_v = min(0.0, float(patch.min())), max(1.0, float(patch.max()))
             rs = F.interpolate(patch, size=(cs, cs), mode="bicubic", align_corners=False).clamp(lo_v, hi_v).movedim(1, -1)[0]
@@ -261,23 +270,30 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
         rects = meta["rects"]
         b, h, w = int(fullbody_video.shape[0]), int(fullbody_video.shape[1]), int(fullbody_video.shape[2])
         out = fullbody_video[..., :3].detach().clone().float()
-        # L9.608 X69: refined faces are clipped to 0..1 on an SDR plate (as before), to the plate's peak on HDR.
-        rf_hi = max(1.0, float(out.max())) if out.numel() else 1.0
+        is_hdr = bool(out.numel() and (float(out.max()) > 1.001 or float(out.min()) < -0.001))
 
         for i in range(b):
             _c2c_interrupt_check()  # L9.525 Stop button
             x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
-            cw, ch = max(4, x1 - x0), max(4, y1 - y0)
+            x0 = max(0, min(w, x0))
+            y0 = max(0, min(h, y0))
+            x1 = max(0, min(w, x1))
+            y1 = max(0, min(h, y1))
+            cw, ch = x1 - x0, y1 - y0
+            if cw <= 0 or ch <= 0:
+                continue
             p_roi = np.ascontiguousarray(out[i, y0:y1, x0:x1].cpu().numpy(), dtype=np.float32)
 
-            rf = refined_face_video[min(i, refined_face_video.shape[0] - 1), ..., :3].detach().cpu().numpy().clip(0.0, rf_hi).astype(np.float32)
+            rf = refined_face_video[min(i, refined_face_video.shape[0] - 1), ..., :3].detach().cpu().numpy().astype(np.float32)
+            if not is_hdr:
+                rf = rf.clip(0.0, 1.0)
             rf_rs = np.ascontiguousarray(cv2.resize(rf, (cw, ch), interpolation=cv2.INTER_AREA if rf.shape[1] > cw else cv2.INTER_CUBIC), dtype=np.float32)
 
             mc = face_mask_crop[min(i, face_mask_crop.shape[0] - 1)] if face_mask_crop.ndim == 3 else face_mask_crop
             mc_rs = np.ascontiguousarray(cv2.resize(mc.detach().cpu().numpy().astype(np.float32), (cw, ch), interpolation=cv2.INTER_LINEAR).clip(0.0, 1.0), dtype=np.float32)
 
-            feath_i = max(2, min(int(inward_feather_px), min(cw, ch) // 4))
-            ring_i = max(8, min(32, int(round(feath_i * 1.2))))
+            feath_i = max(1, min(int(inward_feather_px), max(1, min(cw, ch) // 4)))
+            ring_i = max(2, min(32, int(round(feath_i * 1.2))))
 
             if _HAS_RUST_BLEND:
                 blended = _rs_blend.seamless_palette_blend_rs(
@@ -285,11 +301,13 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
                     float(color_match_strength), float(grain_match), 2029 + i,
                 )
             else:
-                bm = (mc_rs > 0.5).astype(np.uint8)
-                dist = cv2.distanceTransform(bm, cv2.DIST_L2, 5)
-                tt = np.clip(dist / float(feath_i), 0.0, 1.0)
-                a3 = (tt * tt * (3.0 - 2.0 * tt))[..., None]
-                blended = p_roi * (1.0 - a3) + rf_rs * a3
+                from mmx_utils.gnm_v4_lip_proxy import _seamless_lab_laplacian_blend
+                blended = _seamless_lab_laplacian_blend(
+                    p_roi, rf_rs, mc_rs,
+                    feather_px=float(feath_i),
+                    color_strength=float(color_match_strength),
+                    levels=max(1, min(int(pyramid_levels), 6)),
+                )
                 blended[mc_rs <= 0.5] = p_roi[mc_rs <= 0.5]
 
             out[i, y0:y1, x0:x1] = torch.from_numpy(blended).to(out.device)

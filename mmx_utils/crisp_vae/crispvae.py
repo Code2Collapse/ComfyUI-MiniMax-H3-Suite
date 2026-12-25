@@ -513,7 +513,8 @@ class H3PerceiverFastDecoder(nn.Module):
         x = self._stream_layers(x, geo, anchor_hw, 0, self.L)
         yield from self._decode_tokens(x, geo, anchor_hw, only_first_frame)
 
-    def _decode_tokens(self, x, geo: Geo, anchor_hw, only_first_frame: bool = False) -> Iterator[Tuple[int, torch.Tensor]]:
+    def _decode_tokens(self, x, geo: Geo, anchor_hw, only_first_frame: bool = False,
+                       clamp_output: bool = True) -> Iterator[Tuple[int, torch.Tensor]]:
         x = self._tap(x, geo, anchor_hw, 1)
         state, f0 = None, 0
         for r0, r1 in geo.rows:
@@ -524,7 +525,9 @@ class H3PerceiverFastDecoder(nn.Module):
             if self.use_detail:
                 delta, state = self.detail(qs, bases, state, max_frames=self.detail_frames)
                 out = bases + delta
-            rgb = (out * self.pix_std.to(out.dtype) + self.pix_mean.to(out.dtype)).clamp_(0, 1)
+            rgb = out * self.pix_std.to(out.dtype) + self.pix_mean.to(out.dtype)
+            if clamp_output:
+                rgb = rgb.clamp_(0, 1)
             yield f0, rgb
             if only_first_frame:
                 break

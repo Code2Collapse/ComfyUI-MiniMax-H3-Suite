@@ -76,11 +76,12 @@ def token_mask(mask: torch.Tensor | None, latent_t: int, latent_h: int, latent_w
     if m.ndim == 4:
         m = m[:, 0] if m.shape[1] == 1 else m[..., 0]
     t = m.shape[0]
-    if t != latent_t and t >= 5 and (t - 5) % 17 == 0 and (t - 5) // 17 * 5 + 2 == latent_t:
+    from .h3_grid import h3_pixel_frame_groups
+    h3_groups = h3_pixel_frame_groups(t) if t != latent_t else None
+    if h3_groups is not None and len(h3_groups) == latent_t:
         # a PIXEL-frame mask on the H3 grid: each latent frame takes the max of its own pixel frames (1, 4, 4, 4, 4...),
         # so a frame where the head enters or leaves is never dropped (docs/PLAN_h3_replacement_quality.md R6)
-        from .h3_grid import h3_pixel_frame_groups
-        m = torch.stack([m[a:b].amax(0) for a, b in h3_pixel_frame_groups(t)])
+        m = torch.stack([m[a:b].amax(0) for a, b in h3_groups])
     else:
         idx = torch.linspace(0, t - 1, latent_t).round().long() if t != latent_t else torch.arange(t)
         m = m[idx]
@@ -328,11 +329,11 @@ def _to_latent_frames(x, latent_t: int):
     t = int(x.shape[0])
     if t == latent_t:
         return x
-    if t >= 5 and (t - 5) % 17 == 0 and (t - 5) // 17 * 5 + 2 == latent_t:
-        from .h3_grid import h3_pixel_frame_groups
-
+    from .h3_grid import h3_pixel_frame_groups
+    h3_groups = h3_pixel_frame_groups(t)
+    if len(h3_groups) == latent_t:
         out = []
-        for a, b in h3_pixel_frame_groups(t):
+        for a, b in h3_groups:
             seg = x[a:b]
             seg = seg[np.isfinite(seg)]
             out.append(float(seg.mean()) if seg.size else float("nan"))

@@ -64,10 +64,31 @@ class H3CrispVAEWrapper:
 
     def __getattr__(self, name):
         if not name.startswith("__"):
-            for vae in (self.__dict__.get("_enc_vae"), self.__dict__.get("_dec_vae")):
+            for vae in (self.__dict__.get("_dec_vae"), self.__dict__.get("_enc_vae")):
                 if vae is not None and hasattr(vae, name):
                     return getattr(vae, name)
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    @property
+    def vae_dtype(self):
+        target = self._dec_vae if self._dec_vae is not None else self._enc_vae
+        return getattr(target, "vae_dtype", None)
+
+    @vae_dtype.setter
+    def vae_dtype(self, value):
+        target = self._dec_vae if self._dec_vae is not None else self._enc_vae
+        if target is not None:
+            target.vae_dtype = value
+
+    @property
+    def first_stage_model(self):
+        target = self._dec_vae if self._dec_vae is not None else self._enc_vae
+        return getattr(target, "first_stage_model", None)
+
+    @property
+    def patcher(self):
+        target = self._dec_vae if self._dec_vae is not None else self._enc_vae
+        return getattr(target, "patcher", None)
 
     def _encoder(self):
         if self._enc_vae is None:

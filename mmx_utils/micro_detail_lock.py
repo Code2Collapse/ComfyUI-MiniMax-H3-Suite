@@ -82,6 +82,8 @@ def _structure_coherence(img_nchw: torch.Tensor) -> torch.Tensor:
 def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80) -> torch.Tensor:
     """Detect pixels bordering bright backlit sky/highlights [N, 1, H, W] in [0, 1]."""
     y = _luma(img_nchw)
+    if float(y.max().item()) > 1.001:
+        y = torch.log1p(y.clamp_min(0.0)) / torch.log1p(y.max().clamp_min(1.0))
     bright = ((y - float(threshold)) / max(0.05, 1.0 - float(threshold))).clamp(0.0, 1.0)
     # Dilate bright highlight region by 5px so adjacent dark feather rims are protected
     near_bright = F.max_pool2d(F.pad(bright, (4, 4, 4, 4), mode="replicate"), kernel_size=9, stride=1)
@@ -96,9 +98,16 @@ def _compute_flow_and_occ(prev_hwc: np.ndarray, curr_hwc: np.ndarray) -> tuple[n
         import cv2
     except Exception:  # noqa: BLE001
         return None
-    # Convert luma to float32 grayscale (or uint8 only for DIS/Farneback API, flow field itself is float32!)
-    g0 = np.clip((0.2126 * prev_hwc[..., 0] + 0.7152 * prev_hwc[..., 1] + 0.0722 * prev_hwc[..., 2]) * 255.0, 0, 255).astype(np.uint8)
-    g1 = np.clip((0.2126 * curr_hwc[..., 0] + 0.7152 * curr_hwc[..., 1] + 0.0722 * curr_hwc[..., 2]) * 255.0, 0, 255).astype(np.uint8)
+    # Log-compress HDR inputs so DIS/Farneback flow tracks highlight texture instead of clamping at 1.0.
+    y0 = 0.2126 * prev_hwc[..., 0] + 0.7152 * prev_hwc[..., 1] + 0.0722 * prev_hwc[..., 2]
+    y1 = 0.2126 * curr_hwc[..., 0] + 0.7152 * curr_hwc[..., 1] + 0.0722 * curr_hwc[..., 2]
+    peak = max(float(y0.max()), float(y1.max()))
+    if peak > 1.001:
+        denom = max(1e-6, float(np.log1p(peak)))
+        y0 = np.log1p(np.maximum(y0, 0.0)) / denom
+        y1 = np.log1p(np.maximum(y1, 0.0)) / denom
+    g0 = np.clip(y0 * 255.0, 0, 255).astype(np.uint8)
+    g1 = np.clip(y1 * 255.0, 0, 255).astype(np.uint8)
 
     # Compute on half-res if > 1080p for fast, smooth motion vectors, then upscale flow vectors in float32
     h, w = g0.shape
@@ -149,7 +158,7 @@ def _warp_nchw(x_1chw: torch.Tensor, flow_bwd_hw2: np.ndarray) -> torch.Tensor:
     gx = 2.0 * ((xx + fl[..., 0]) / max(1.0, float(w - 1))) - 1.0
     gy = 2.0 * ((yy + fl[..., 1]) / max(1.0, float(h - 1))) - 1.0
     grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)
-    return F.grid_sample(x_1chw.float(), grid, mode="bilinear", padding_mode="border", align_corners=True)
+    return F.grid_sample(x_1chw.float(), grid, mode="bicubic", padding_mode="border", align_corners=True)
 
 
 def process_micro_detail_lock(
@@ -169,13 +178,22 @@ def process_micro_detail_lock(
     mask_bhw: torch.Tensor | None = None,
     protect_mask_bhw: torch.Tensor | None = None,
     check_interrupt=None,
+    work_device: torch.device | None = None,
+    input_space: str = "auto",
 ) -> tuple[torch.Tensor, dict]:
     """Run 32-bit float 3-band frequency separation + HOG strand boost + backlit halo clamp + flow HF lock."""
-    src = images_bhwc[..., :3].float()
-    if src.ndim == 3:
-        src = src.unsqueeze(0)
-    b, h, w, _ = src.shape
-    dev = src.device
+    src_host = images_bhwc[..., :3]
+    if src_host.ndim == 3:
+        src_host = src_host.unsqueeze(0)
+    b, h, w, _ = src_host.shape
+    out_dev = src_host.device
+    dev = work_device if work_device is not None else out_dev
+    clip_min = float(src_host.min().item()) if src_host.numel() else 0.0
+    clip_max = float(src_host.max().item()) if src_host.numel() else 0.0
+    is_linear_in = input_space == "linear_hdr" or (
+        input_space == "auto" and (clip_max > 1.001 or clip_min < -0.001)
+    )
+    use_srgb_conv = bool(linear_light) and not is_linear_in
 
     r_fine = max(1, int(fine_radius))
     r_mid = max(r_fine + 1, int(mid_radius))
@@ -198,8 +216,8 @@ def process_micro_detail_lock(
     for i in range(b):
         if check_interrupt is not None:
             check_interrupt()
-        f_srgb = src[i:i + 1].permute(0, 3, 1, 2).contiguous()  # [1, 3, H, W] float32
-        f_work = srgb_to_linear(f_srgb) if linear_light else f_srgb
+        f_srgb = src_host[i:i + 1].to(device=dev, dtype=torch.float32).permute(0, 3, 1, 2).contiguous()  # [1, 3, H, W] float32
+        f_work = srgb_to_linear(f_srgb) if use_srgb_conv else f_srgb
 
         # 3-band decomposition: Band 0 (Low) + Band 1 (Mid) + Band 2 (High) == f_work
         lp_fine = low_freq(f_work, method="Gaussian", radius=r_fine)
@@ -213,8 +231,8 @@ def process_micro_detail_lock(
             d_idx = min(i, int(hf_donor_bhwc.shape[0]) - 1)
             d_srgb = hf_donor_bhwc[d_idx:d_idx + 1, ..., :3].to(device=dev, dtype=torch.float32).permute(0, 3, 1, 2)
             if d_srgb.shape[-2:] != (h, w):
-                d_srgb = F.interpolate(d_srgb, size=(h, w), mode="bilinear", align_corners=False)
-            d_work = srgb_to_linear(d_srgb) if linear_light else d_srgb
+                d_srgb = F.interpolate(d_srgb, size=(h, w), mode="bilinear", align_corners=False, antialias=True)
+            d_work = srgb_to_linear(d_srgb) if use_srgb_conv else d_srgb
             d_band2 = d_work - low_freq(d_work, method="Gaussian", radius=r_fine)
             band2 = band2 * (1.0 - donor_mix) + d_band2 * donor_mix
 
@@ -251,7 +269,7 @@ def process_micro_detail_lock(
         prev_np = curr_np
 
         rebuilt_work = band0 + b1_enh + b2_enh
-        rebuilt_srgb = linear_to_srgb(rebuilt_work) if linear_light else rebuilt_work
+        rebuilt_srgb = linear_to_srgb(rebuilt_work) if use_srgb_conv else rebuilt_work
 
         # Optional mask & protect_mask compositing
         w_mask = None
@@ -274,12 +292,12 @@ def process_micro_detail_lock(
             w_mask = inv_p if w_mask is None else (w_mask * inv_p)
 
         final_srgb = f_srgb * (1.0 - w_mask) + rebuilt_srgb * w_mask if w_mask is not None else rebuilt_srgb
-        # Preserve HDR (>1.0) without clipping while keeping non-negative display floor if input was non-negative
-        if float(f_srgb.min().item()) >= 0.0:
+        # Preserve HDR (>1.0) and negative footroom (<0.0) without clipping.
+        if not is_linear_in and clip_min >= 0.0:
             final_srgb = final_srgb.clamp(min=0.0)
-        out_frames.append(final_srgb.permute(0, 2, 3, 1))
+        out_frames.append(final_srgb.permute(0, 2, 3, 1).to(device=out_dev, dtype=images_bhwc.dtype))
 
-    out = torch.cat(out_frames, dim=0).to(dtype=images_bhwc.dtype)
+    out = torch.cat(out_frames, dim=0)
     stats = {
         "frames": b,
         "resolution": f"{w}x{h}",

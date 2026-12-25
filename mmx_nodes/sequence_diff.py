@@ -126,7 +126,7 @@ def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Ten
         b = F.interpolate(b.movedim(-1, 1), size=a.shape[1:3], mode="bilinear", align_corners=False).movedim(1, -1)
     m = None
     if mask is not None:
-        m = mask.float()
+        m = mask.detach().cpu().float()
         if m.shape[-2:] != a.shape[1:3]:
             m = F.interpolate(m[:, None], size=a.shape[1:3], mode="nearest")[:, 0]
         m = m.expand(a.shape[0], -1, -1) if m.shape[0] == 1 else m
@@ -271,6 +271,8 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
             if mask is not None:
                 m = mask if mask.shape[0] == 1 else mask[[min(i, mask.shape[0] - 1) for i, _ in part]]
             sc, heat = compare_chunk(xa, xb, method, m)
+            sc = torch.where(torch.isfinite(sc), sc, torch.zeros_like(sc))
+            heat = torch.where(torch.isfinite(heat), heat, torch.zeros_like(heat))
             for k, v in enumerate(sc.tolist()):
                 pos = s + k
                 scores.append(float(v))

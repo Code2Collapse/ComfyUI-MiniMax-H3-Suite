@@ -30,7 +30,7 @@ CODECS = {
     "prores4444": ("prores_ks", "mov", "yuva444p10le", "yuva444p10le", True),
 }
 ALPHA_CODECS = ("prores4444",)
-ALWAYS_10BIT = ("prores", "prores4444")
+ALWAYS_10BIT = ("prores", "prores4444", "ffv1")
 EXTENSIONS = {"mp4": ".mp4", "mov": ".mov", "matroska": ".mkv"}
 
 
@@ -235,7 +235,9 @@ def concat(chunks: list[str], out_path: str) -> dict:
                                       f"({sig[0]} {sig[1]}x{sig[2]} @ {sig[3]} vs {ref_sig[0]} {ref_sig[1]}x{ref_sig[2]} @ "
                                       f"{ref_sig[3]})")
                 tb = Fraction(st.time_base)
-                first, last_end = None, 0
+                rate = Fraction(st.average_rate) if st.average_rate else Fraction(24, 1)
+                est_dur = max(1, round(1 / (tb * rate)))
+                first, last_end, last_dur, chunk_pkts = None, 0, est_dur, 0
                 for pkt in src.demux(st):
                     if pkt.dts is None and pkt.pts is None:
                         continue                                  # the demuxer's flush packet
@@ -246,12 +248,15 @@ def concat(chunks: list[str], out_path: str) -> dict:
                         pkt.pts += shift
                     if pkt.dts is not None:
                         pkt.dts += shift
-                    end = (pkt.pts if pkt.pts is not None else pkt.dts) + (pkt.duration or 0)
+                    dur = pkt.duration or last_dur
+                    last_dur = dur
+                    end = (pkt.pts if pkt.pts is not None else pkt.dts) + dur
                     last_end = max(last_end, end)
                     pkt.stream = ostream
                     out.mux(pkt)
                     packets += 1
-                frames += st.frames or 0
+                    chunk_pkts += 1
+                frames += st.frames or chunk_pkts
                 offset_s = last_end * tb
             finally:
                 src.close()

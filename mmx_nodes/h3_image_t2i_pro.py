@@ -214,7 +214,7 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
             g = torch.full((1, 512, 512, 3), 0.18, dtype=torch.float32)
             vision_images = [g]
 
-        tokens = clip.tokenize(full_prompt, images=vision_images if vision_images else None)
+        tokens = clip.tokenize(full_prompt, images=vision_images)
         positive = clip.encode_from_tokens_scheduled(tokens)
 
         if schedule_preset == "fast_2step_pdmd":
@@ -225,15 +225,19 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
             base_sigmas = list(OFFICIAL_6STEP_SIGMAS)
 
         sigmas = torch.tensor(base_sigmas, dtype=torch.float32)
-        # 3-stage grain-cleanup split (AusBoss recipe: 2 Euler -> mid LCM -> final Euler)
+        # 3-stage grain-cleanup split without overlapping duplicate steps.
         if len(base_sigmas) >= 5:
             s1 = sigmas[:3].clone()
             s2 = sigmas[2:-1].clone()
             s3 = sigmas[-2:].clone()
+        elif len(base_sigmas) >= 3:
+            s1 = sigmas[:2].clone()
+            s2 = sigmas[1:2].clone()
+            s3 = sigmas[1:].clone()
         else:
             s1 = sigmas.clone()
-            s2 = sigmas[-2:].clone()
-            s3 = sigmas[-2:].clone()
+            s2 = sigmas[-1:].clone()
+            s3 = sigmas[-1:].clone()
 
         patched = _patch_dit_text_boost(model, float(prompt_adherence_boost), start_block=0, end_block=24)
 

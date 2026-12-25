@@ -621,18 +621,25 @@ def sdr_control(
         x = lin * (2.0 ** ev)
         if bc > 0.0:
             x_in = (x - bc).clamp_min(0.0) / max(1.0 - bc, 1e-4)
-            s = HM.tonemap_preview(x_in, 0.0, shoulder=0.5)
+            s = HM.tonemap_preview(x_in, 0.0, shoulder=0.75)
         else:
-            s = HM.tonemap_preview(lin, ev, shoulder=0.5)
+            s = HM.tonemap_preview(lin, ev, shoulder=0.75)
         if bl > 0.0:
             s = (s * (1.0 - bl) + bl).clamp(0.0, 1.0)
-        return s, {"ev": ev, "knee": 0.5, "above_knee_share": float((x > 0.5).float().mean()),
+        return s, {"ev": ev, "knee": 0.75, "above_knee_share": float((x > 0.75).float().mean()),
                    **({"black_crush": bc} if bc > 0 else {}), **({"black_lift": bl} if bl > 0 else {})}
     raise ValueError(f"mode must be one of {CLIP_MODES}")
 
 
-def to_u8(code01: torch.Tensor) -> np.ndarray:
-    return (code01.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()
+def to_u8(code01: torch.Tensor, *, dither: bool = True, seed: int = 0) -> np.ndarray:
+    x = code01.float() * 255.0
+    if dither:
+        gen = torch.Generator(device=x.device).manual_seed(int(seed))
+        # Triangular PDF (TPDF) ±0.5 LSB dither prevents 8-bit sky/shadow banding in lossless log targets.
+        u1 = torch.rand(x.shape, generator=gen, device=x.device, dtype=x.dtype)
+        u2 = torch.rand(x.shape, generator=gen, device=x.device, dtype=x.dtype)
+        x = x + (u1 - u2)
+    return x.clamp(0.0, 255.0).round().to(torch.uint8).cpu().numpy()
 
 
 def write_mp4(path: Path, frames_u8, *, lossless_rgb: bool, crf: int = 18, fps: int = FPS,
@@ -826,19 +833,20 @@ def make_pairs(clips_folder: str, out_dir: str, *, seed: int = 0, ev_range: floa
         cinfo_box: dict = {}
 
         def control_frames():
-            for p in frame_files:
+            for idx, p in enumerate(frame_files):
                 _c2c_interrupt_check()  # L9.525 Stop button
                 fr = torch.from_numpy(reader(p)).float().clamp_min(0.0)
                 sdr, ci = sdr_control(fr, modes[cid], ev, peak=peak, black_crush=bc_val, black_lift=bl_val)
                 cinfo_box.setdefault("first", ci)
                 cinfo_box["clipped"] = cinfo_box.get("clipped", 0.0) + ci.get("clipped_share",
                                                                              ci.get("above_knee_share", 0.0))
-                yield to_u8(sdr)
+                yield to_u8(sdr, seed=int(seed) * 100003 + idx)
 
         def target_frames():
-            for p in frame_files:
+            for idx, p in enumerate(frame_files):
                 _c2c_interrupt_check()  # L9.525 Stop button
-                yield to_u8(HM.encode(torch.from_numpy(reader(p)).float().clamp_min(0.0), ENCODING))
+                yield to_u8(HM.encode(torch.from_numpy(reader(p)).float().clamp_min(0.0), ENCODING),
+                            seed=int(seed) * 100003 + 50000 + idx)
 
         write_mp4(cdir / f"{cid}.mp4", control_frames(), lossless_rgb=False, crf=crf, fps=fps, job=job, size=(w, h))
         write_mp4(tdir / f"{cid}.mp4", target_frames(), lossless_rgb=True, fps=fps, job=job, size=(w, h))

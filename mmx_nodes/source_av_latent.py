@@ -32,7 +32,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import h3_geometry as geo  # noqa: E402
 
-AUDIO_MODES = ("keep", "regenerate", "follow mask")
+AUDIO_MODES = ("keep", "regenerate", "follow mask", "regenerate_if_silent")
 SIZE_POLICIES = ("refuse", "pad right/bottom (recorded)")
 
 
@@ -46,7 +46,7 @@ def _encode_audio(audio_vae, audio):
     1/40 s ticks first: core's encode centre-crops it otherwise and the kept sound sat up to 12.5 ms early (Z5)."""
     import comfy.audio  # noqa: WPS433
     sr = int(audio["sample_rate"])
-    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 44100))
+    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
     wave = audio["waveform"] if vae_sr == sr else comfy.audio.resample(audio["waveform"], sr, vae_sr)
     wave, _ = geo.pad_waveform_to_audio_hop(wave, vae_sr)
     return audio_vae.encode(wave.movedim(1, -1))
@@ -170,6 +170,12 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
         video_mask = torch.ones((1, 1, T, lh, lw), device=video.device)
     if audio_mode == "keep":
         audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
+    elif audio_mode == "regenerate_if_silent":
+        if audio is None:
+            audio_mask = torch.ones((1, 1, 2, ticks), device=a.device)
+            notes.append("audio_mode='regenerate_if_silent' with no audio wired -> audio unlocked (noise_mask=1) so silence never fights lip-sync")
+        else:
+            audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
     elif audio_mode == "regenerate":
         audio_mask = torch.ones((1, 1, 2, ticks), device=a.device)
     else:
