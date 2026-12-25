@@ -45,6 +45,7 @@ from mmx_utils.swap_control import (  # noqa: E402
     scope_edges,
 )
 from mmx_utils.swap_mask import build_swap_mask, describe_mask  # noqa: E402
+from mmx_utils import output_pruning as OP  # noqa: E402  L9.649
 from mmx_utils.swap_regions import FACE, JAW_DROP_MARGIN, MASK_PAD, SWAP_SCOPES, describe  # noqa: E402
 
 try:
@@ -285,7 +286,13 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                                          "H3 Mask-Aware ControlNet and H3 Identity Fusion for dynamic lip-velocity "
                                          "ControlNet boost, OmniSync DS-CFG, and closed-lip lock."),
             ],
+            hidden=[io.Hidden.prompt, io.Hidden.unique_id],  # L9.649: which outputs are wired (never saved)
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs):
+        """L9.649: only the wiring; inputs are hashed by core's own cache key as before."""
+        return OP.v3_wired_key(cls)
 
     @classmethod
     def execute(cls, pose_keypoint, swap_scope, width, height, confidence_gate,
@@ -454,13 +461,13 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                   "lip_aperture": ap_all[::step_ui], "lip_closed": cl_all[::step_ui],
                   "closed_frames": lip_motion["closed_frames"], "peak_aperture": lip_motion["peak_aperture"]}
 
-        return io.NodeOutput(
+        return OP.v3_prune(io.NodeOutput(  # L9.649: unwired tensor outputs -> placeholders (ui untouched)
             torch.from_numpy(np.ascontiguousarray(frames)),
             torch.from_numpy(np.ascontiguousarray(masks)),
             "\n".join(lines),
             torch.from_numpy(np.ascontiguousarray(mouth_masks)),
             lip_motion_str,
-            ui={"c2c_swap_status": [status]})
+            ui={"c2c_swap_status": [status]}), OP.v3_need(cls, n_outputs=5))
 
 
 NODE_LIST = [MiniMaxH3_SwapControl]

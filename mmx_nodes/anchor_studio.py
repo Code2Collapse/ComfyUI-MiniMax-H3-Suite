@@ -45,6 +45,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils import anchors as AN  # noqa: E402
 from mmx_utils import body_double as BD  # noqa: E402
 from mmx_utils import h3_job as J  # noqa: E402
+from mmx_utils import output_pruning as OP  # noqa: E402  L9.649
 
 from . import h3_job_nodes as HJ  # noqa: E402
 from .review_package import _label  # noqa: E402
@@ -132,7 +133,13 @@ class MiniMaxH3_AnchorStudio(io.ComfyNode):
                      io.Image.Output("sheet", tooltip="Source + candidates, numbered, with their numbers."),
                      io.Image.Output("difference", tooltip="|candidate - source| x 4 per candidate."),
                      io.String.Output("metadata", tooltip="h3.anchor_candidates: for H3 Anchor Approval.")],
+            hidden=[io.Hidden.prompt, io.Hidden.unique_id],  # L9.649: which outputs are wired (never saved)
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs):
+        """L9.649: only the wiring; inputs are hashed by core's own cache key as before."""
+        return OP.v3_wired_key(cls)
 
     @classmethod
     def execute(cls, source, candidates, source_mask=None, model=None, conditioning=None, candidate_masks=None,
@@ -209,6 +216,11 @@ class MiniMaxH3_AnchorStudio(io.ComfyNode):
         meta = {"c2c_contract": CANDIDATES, "c2c_contract_version": "1.0", "source_sha256": _sha(src),
                 "size": [w, h], "prompt": str(prompt or ""), "references_person": ref_how, "candidates": rows,
                 "time": time.time()}
+        need = OP.v3_need(cls, n_outputs=5)  # L9.649: sheet (2) / difference (3) skipped when unwired
+        if not OP.wanted(need, 2):
+            sheet = torch.zeros(1, 1, 1, int(fitted.shape[-1]), dtype=fitted.dtype)
+            diff = ((fitted - src[None]).abs() * 4).clamp(0, 1) if OP.wanted(need, 3) else OP.placeholder_like(fitted)
+            return OP.v3_prune(io.NodeOutput(fitted, torch.stack(masks), sheet, diff, json.dumps(meta)), need)
         tiles = [_label(HJ._letterbox(src, int(tile), int(tile)), "source")]
         for r, k in zip(rows, range(n)):
             lab = f"#{k}"
@@ -219,8 +231,8 @@ class MiniMaxH3_AnchorStudio(io.ComfyNode):
                 lab += f" ref {r['colour_references']:.2f}"
             tiles.append(_label(HJ._letterbox(fitted[k], int(tile), int(tile)), lab))
         sheet = torch.cat(tiles, dim=1)[None]
-        diff = ((fitted - src[None]).abs() * 4).clamp(0, 1)
-        return io.NodeOutput(fitted, torch.stack(masks), sheet, diff, json.dumps(meta))
+        diff = ((fitted - src[None]).abs() * 4).clamp(0, 1) if OP.wanted(need, 3) else OP.placeholder_like(fitted)
+        return OP.v3_prune(io.NodeOutput(fitted, torch.stack(masks), sheet, diff, json.dumps(meta)), need)
 
 
 # ── H3 Anchor Approval ───────────────────────────────────────────────────────────────────────────────────────────
