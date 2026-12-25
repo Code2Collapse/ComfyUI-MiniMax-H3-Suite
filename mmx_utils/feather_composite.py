@@ -73,7 +73,8 @@ def colour_match_region(
     psd = psd.sqrt().clamp_min(1e-6)
     adj = (patch - pmu) * (bsd / psd) + bmu
     out = patch + (adj - patch) * float(strength)
-    return out.clamp(0, 1)
+    is_hdr = bool(base.numel() and (float(base.max()) > 1.001 or float(base.min()) < -0.001))
+    return out if is_hdr else out.clamp(0, 1)
 
 
 def mask_confined_blend(

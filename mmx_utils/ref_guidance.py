@@ -23,22 +23,35 @@ WRAPPER_KEY = "mmx_reference_guidance"
 
 
 def no_ref_payload(payload: dict | None) -> dict | None:
-    """Copy of the H3 payload without references; keyframes (and their condition latents) kept.
+    """Copy of the H3 payload without IMAGE identity references; driving videos (<Video 1>) and keyframes are KEPT.
 
     Core builds cond_video_latents / cond_audio_latents as keyframe latents first, then reference latents
-    (model_base.py `_cond_latents`), so the keyframe part is the leading slice. None when there are no refs."""
+    in order. Returns None when there are no image refs to strip."""
     p = payload or {}
     refs = p.get("refs")
     if not refs:
         return None
+    kept_refs = [r for r in refs if str(r.get("kind", "")) != "image"]
+    if len(kept_refs) == len(refs):
+        return None
     kfs = p.get("keyframes") or []
-    n_v = sum(1 for kf in kfs if kf.get("latent") is not None)
-    n_a = sum(1 for kf in kfs if kf.get("audio_latent") is not None)
-    out = {k: v for k, v in p.items() if k not in ("refs", "layout")}
+    n_kf_v = sum(1 for kf in kfs if kf.get("latent") is not None)
+    n_kf_a = sum(1 for kf in kfs if kf.get("audio_latent") is not None)
+    out = {k: v for k, v in p.items() if k not in ("layout",)}
+    if kept_refs:
+        out["refs"] = kept_refs
+    else:
+        out.pop("refs", None)
     if "cond_video_latents" in p:
-        out["cond_video_latents"] = list(p["cond_video_latents"])[:n_v]
+        all_v = list(p["cond_video_latents"])
+        kf_v = all_v[:n_kf_v]
+        ref_v = [r["latent"] for r in kept_refs if "latent" in r and r.get("latent") is not None]
+        out["cond_video_latents"] = kf_v + ref_v
     if "cond_audio_latents" in p:
-        out["cond_audio_latents"] = list(p["cond_audio_latents"])[:n_a]
+        all_a = list(p["cond_audio_latents"])
+        kf_a = all_a[:n_kf_a]
+        ref_a = [r["audio_latent"] for r in kept_refs if r.get("audio_latent") is not None]
+        out["cond_audio_latents"] = kf_a + ref_a
     return out
 
 
@@ -89,6 +102,29 @@ class ReferenceGuidance:
         else:
             out_noref = out_noref.clone()
         out = executor(x, timestep, context, transformer_options, minimax_payload=minimax_payload, **kwargs)
+        cou = (transformer_options or {}).get("cond_or_uncond")
+        if cou is not None and len(cou) > 1 and any(c != 0 for c in cou):
+            # Apply reference guidance strictly on conditional batch entries (cond_or_uncond == 0).
+            if isinstance(out, (list, tuple)):
+                guided = []
+                for f, n in zip(out, out_noref):
+                    g = f.clone()
+                    step = int(f.shape[0]) // len(cou)
+                    for ci, cv in enumerate(cou):
+                        if cv == 0:
+                            sl = slice(ci * step, (ci + 1) * step)
+                            g[sl] = f[sl] + self.w_ref * (f[sl] - n[sl])
+                    guided.append(g)
+                self.stats["guided"] += 1
+                return guided
+            g = out.clone()
+            step = int(out.shape[0]) // len(cou)
+            for ci, cv in enumerate(cou):
+                if cv == 0:
+                    sl = slice(ci * step, (ci + 1) * step)
+                    g[sl] = out[sl] + self.w_ref * (out[sl] - out_noref[sl])
+            self.stats["guided"] += 1
+            return g
         self.stats["guided"] += 1
         return combine(out, out_noref, self.w_ref)
 

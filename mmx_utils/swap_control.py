@@ -262,22 +262,28 @@ def extract_lip_motion(
         v2 = float(np.linalg.norm(f[62, :2] - f[66, :2]))
         v3 = float(np.linalg.norm(f[63, :2] - f[65, :2]))
         inner_h = (v1 + 2.0 * v2 + v3) / 4.0
-        raw_mar[t] = inner_h / mw
-        valid[t] = True
 
-        # Chin (8) to nose tip (30) normalised by inter-ocular span
+        # Chin (8) to nose tip (30) & mouth aperture normalised by inter-ocular span (IOD)
+        # so tight 'O' vowel pursing (narrow mouth width) doesn't inflate MAR artificially!
         eyes_l = f[36:42]
         eyes_r = f[42:48]
-        if (eyes_l[:, 2] >= gate).any() and (eyes_r[:, 2] >= gate).any() and f[8, 2] >= gate and f[30, 2] >= gate:
+        iod = 0.0
+        if (eyes_l[:, 2] >= gate).any() and (eyes_r[:, 2] >= gate).any():
             el = eyes_l[eyes_l[:, 2] >= gate, :2].mean(axis=0)
             er = eyes_r[eyes_r[:, 2] >= gate, :2].mean(axis=0)
-            iod = max(2.0, float(np.linalg.norm(er - el)))
-            raw_jaw[t] = float(np.linalg.norm(f[8, :2] - f[30, :2])) / iod
+            iod = float(np.linalg.norm(er - el))
+            if f[8, 2] >= gate and f[30, 2] >= gate:
+                raw_jaw[t] = float(np.linalg.norm(f[8, :2] - f[30, :2])) / max(2.0, iod)
+        denom = max(2.0, iod * 0.75) if iod >= 2.0 else mw
+        raw_mar[t] = inner_h / denom
+        valid[t] = True
 
-    # Normalise aperture to 0..1 (0.42 MAR ~ full wide-open vowel/roar; floor at closed threshold)
-    mar_scale = max(0.32, float(np.percentile(raw_mar[valid], 95)) if valid.any() else 0.35)
-    aperture = np.clip((raw_mar - closed_mar_threshold * 0.6) / max(mar_scale, 1e-4), 0.0, 1.0)
-    closed = (raw_mar < float(closed_mar_threshold)) & valid
+    # Subtract clip's p05 resting baseline so closed mouths sit cleanly at 0.0, then normalise to 0..1.
+    mar_floor = float(np.percentile(raw_mar[valid], 5)) if valid.any() else 0.0
+    mar_rel = np.maximum(raw_mar - max(mar_floor, float(closed_mar_threshold) * 0.6), 0.0)
+    mar_scale = max(0.28, float(np.percentile(mar_rel[valid], 95)) if valid.any() else 0.35)
+    aperture = np.clip(mar_rel / max(mar_scale, 1e-4), 0.0, 1.0)
+    closed = (raw_mar < max(float(closed_mar_threshold), mar_floor + 0.01)) & valid
 
     # Relative jaw drop above clip's closed/rest baseline
     jaw_drop = np.zeros(T, dtype=np.float32)

@@ -126,7 +126,7 @@ def _warp_triangle_float32(
         src_crop,
         mat,
         (w2_c, h2_c),
-        flags=cv2.INTER_LINEAR,
+        flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REFLECT_101,
     )
 
@@ -520,7 +520,12 @@ def build_ref_motion_proxy(
 
     simplices = _build_triangulation(ref_pts68, w, h)
     plate_simplices = _build_triangulation(plate_anchor_pts68, w, h) if float(flow_refine_strength) > 1e-4 else None
-    ref_plate_luma = float(np.mean(plate_video[ref_idx])) + 1e-6
+    ref_m0 = masks[min(ref_idx, len(masks) - 1)] > 0.5
+    ref_plate_luma = (
+        float(np.mean(plate_video[ref_idx][ref_m0]))
+        if bool(ref_m0.any())
+        else float(np.mean(plate_video[ref_idx]))
+    ) + 1e-6
 
     # Pre-extract & bidirectionally interpolate across short occluded/lost-face gaps (instead of freezing stale pose!)
     raw_pts: list[np.ndarray | None] = [None] * t_len
@@ -588,10 +593,16 @@ def build_ref_motion_proxy(
 
         exp_amt = float(min(max(match_plate_exposure, 0.0), 1.0))
         if exp_amt > 1e-4:
-            cur_luma = float(np.mean(plate_video[t])) + 1e-6
+            fm_sel = masks[min(t, len(masks) - 1)] > 0.5
+            cur_luma = (
+                float(np.mean(plate_video[t][fm_sel]))
+                if bool(fm_sel.any())
+                else float(np.mean(plate_video[t]))
+            ) + 1e-6
             gain = float(np.clip(cur_luma / ref_plate_luma, 0.75, 1.35))
             gain = 1.0 + exp_amt * (gain - 1.0)
-            warped = np.clip(warped * gain, 0.0, 1.0) if float(ref_f.max()) <= 1.05 else warped * gain
+            is_hdr_ref = float(ref_f.max()) > 1.05 or float(ref_f.min()) < -0.01
+            warped = warped * gain if is_hdr_ref else np.clip(warped * gain, 0.0, 1.0)
 
         # Preserve real driving-plate inner oral cavity & teeth on ALL open frames (including small O-mouths!)
         in_m, v_open = build_inner_mouth_mask(
@@ -599,6 +610,15 @@ def build_ref_motion_proxy(
             expand_px=inner_mouth_expand_px,
             feather_px=inner_mouth_feather_px,
         )
+        if v_open <= 0.6 and keep_inner_mouth:
+            # Pinched-lip seam fill when mouth closes: gently soften inner-lip line so no ghost teeth slit leaks.
+            seal_poly = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(seal_poly, [np.round(dst_pts68[60:68]).astype(np.int32)], 255)
+            seal_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            seal_poly = cv2.dilate(seal_poly, seal_k)
+            seal_m = cv2.GaussianBlur(seal_poly.astype(np.float32) / 255.0, (5, 5), 0)
+            warped_soft = cv2.GaussianBlur(warped, (5, 5), 0)
+            warped = warped * (1.0 - 0.5 * seal_m[..., None]) + warped_soft * (0.5 * seal_m[..., None])
         if photometric_cavity_lock:
             photo_m = _photometric_inner_mouth_mask(
                 plate_video[t], pts_t, w, h,

@@ -1036,7 +1036,8 @@ class MiniMaxH3_RemakeReplace(io.ComfyNode):
                     "pictures": len(pics), "notes": notes}
         if extra_report:
             rep_dict.update(extra_report)
-        plate_out = source.clamp(min=0.0) if float(source.max()) > 1.001 else source.clamp(0, 1)
+        is_hdr = bool(float(source.max()) > 1.001 or float(source.min()) < -0.001)
+        plate_out = source if is_hdr else source.clamp(0, 1)
         return (positive, _nested(video, za, vmask, lock_audio=lock_audio), plate_out, edit,
                 R.full_boxes(nf, ww, wh), json.dumps(rep_dict, indent=1))
 
@@ -1205,11 +1206,11 @@ class MiniMaxH3_BidirectionalJoin(io.ComfyNode):
                     anchor_x = out_img[k:k + 1].permute(0, 3, 1, 2).float()
                     anchor_lo = _F.avg_pool2d(_F.pad(anchor_x, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
                     anchor_hi_std = (anchor_x - anchor_lo).std(dim=(2, 3), keepdim=True).clamp(min=1e-4)
-                    # Motion-safe high-frequency energy matching (zero static-pixel double-exposure ghosting!)
-                    for d in (-3, -2, -1, 1, 2, 3):
+                    # Motion-safe high-frequency energy matching with smooth ±5-frame taper (zero sharpness pop!)
+                    for d in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5):
                         idx = k + d
                         if 0 <= idx < n_f:
-                            w = dm_val * (1.0 - abs(d) / 4.0)
+                            w = dm_val * (1.0 - abs(d) / 6.0)
                             fx = out_img[idx:idx + 1].permute(0, 3, 1, 2).float()
                             flo = _F.avg_pool2d(_F.pad(fx, (2, 2, 2, 2), mode="reflect"), 5, stride=1)
                             fhi = fx - flo

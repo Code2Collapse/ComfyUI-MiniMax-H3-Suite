@@ -329,6 +329,12 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
         if eff_gate < confidence_gate:
             # L9.608 X58: the fallback is for the frames that FAIL the user's gate. Frames that pass it keep that
             # gate: their points under confidence_gate are zeroed, so the 0.05 floor cannot draw them.
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "H3 Swap Control: eff_gate lowered from %.3f to %.3f (%d/%d frames passed strict gate); "
+                "inspect lip-sync quality on low-confidence frames.",
+                float(confidence_gate), float(eff_gate), n_strict, n_found,
+            )
             kps = kps.copy()
             c = kps[found_strict, :, 2]
             kps[found_strict, :, 2] = np.where(c < confidence_gate, 0.0, c)

@@ -628,10 +628,16 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                 reg_m = token_mask(replacement_mask, lt, lh, lw)
                                 exp_m = token_mask(expression_mask, lt, lh, lw) if with_expr else None
                                 occ_m = token_mask(occluder_mask, lt, lh, lw)
+                                closed_t = None
+                                if with_expr and lip_motion_json:
+                                    from mmx_utils.lip_steering import parse_lip_signals
+                                    _, _, closed_t = parse_lip_signals(str(lip_motion_json), int(lt))
+                                tpf = (int(lh) // 2) * (int(lw) // 2)
                                 logw_full, logp_full = row_logweights(
                                     layout.seq_len, groups.target, reg_m, exp_m, occ_m,
                                     w_inside=id_in, w_outside=id_out, w_expression=id_ex,
                                     p_expression=p_ex, w_occluder=id_occ,
+                                    closed_frames=closed_t, tokens_per_frame=tpf,
                                 )
                                 ta, tb = groups.target
                                 id_lw_tgt = logw_full[ta:tb]
@@ -642,7 +648,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                 plan_cache.pop(next(iter(plan_cache)))
                             plan_cache[ckey] = entry
                 if not entry:
-                    return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
+                    fallback = prev_attn if prev_attn is not None else inner_attn
+                    return fallback(func, *a, **kw) if fallback is not None else func(*a, **kw)
                 tplan, id_lw_tgt, m_log = entry
                 out = tara_redistribute_attention(q_t, k_t, v_t, tplan, mass_log=m_log, id_logw=id_lw_tgt)
                 if bool(kw.get("skip_output_reshape")):
@@ -718,17 +725,17 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 if latent_image is None:
                     return executor(guider, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar)
                 latent_shapes = getattr(guider.inner_model, "latent_shapes", None)
-                # Encode source_positive once on the exact same model/device/latent_shapes
-                prev_neg = guider.conds.get("negative")
+                # Store source_positive under its own key so CFGGuider's real negative conditioning is NEVER clobbered.
+                had_src_key = "mmx_src_positive" in guider.conds
+                prev_src = guider.conds.get("mmx_src_positive")
                 try:
-                    if prev_neg is None:
-                        raw_neg = sh.convert_cond(src_pos_raw)
-                        enc_neg = cs.process_conds(
-                            guider.inner_model, noise, {"negative": raw_neg},
-                            latent_image.device, latent_image, denoise_mask,
-                            extra_args.get("seed"), latent_shapes=latent_shapes,
-                        )["negative"]
-                        guider.conds["negative"] = enc_neg
+                    raw_src = sh.convert_cond(src_pos_raw)
+                    enc_src = cs.process_conds(
+                        guider.inner_model, noise, {"negative": raw_src},
+                        latent_image.device, latent_image, denoise_mask,
+                        extra_args.get("seed"), latent_shapes=latent_shapes,
+                    )["negative"]
+                    guider.conds["mmx_src_positive"] = enc_src
                     anc_lat = None
                     if fs_cfg["lock_anchor_frame"] and anc_img is not None and vae_ref is not None:
                         img_use = anc_img
@@ -745,8 +752,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                         **fs_cfg,
                     )
                 finally:
-                    if prev_neg is None:
-                        guider.conds.pop("negative", None)
+                    if had_src_key:
+                        guider.conds["mmx_src_positive"] = prev_src
+                    else:
+                        guider.conds.pop("mmx_src_positive", None)
 
             model.add_wrapper_with_key(pe.WrappersMP.SAMPLER_SAMPLE, "mmx_flow_sync_edit", _flow_sync_sampler_wrapper)
             report += (

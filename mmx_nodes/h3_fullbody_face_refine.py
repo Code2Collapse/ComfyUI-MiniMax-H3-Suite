@@ -301,11 +301,13 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
                     float(color_match_strength), float(grain_match), 2029 + i,
                 )
             else:
-                bm = (mc_rs > 0.5).astype(np.uint8)
-                dist = cv2.distanceTransform(bm, cv2.DIST_L2, 5)
-                tt = np.clip(dist / float(feath_i), 0.0, 1.0)
-                a3 = (tt * tt * (3.0 - 2.0 * tt))[..., None]
-                blended = p_roi * (1.0 - a3) + rf_rs * a3
+                from mmx_utils.gnm_v4_lip_proxy import _seamless_lab_laplacian_blend
+                blended = _seamless_lab_laplacian_blend(
+                    p_roi, rf_rs, mc_rs,
+                    feather_px=float(feath_i),
+                    color_strength=float(color_match_strength),
+                    levels=max(1, min(int(pyramid_levels), 6)),
+                )
                 blended[mc_rs <= 0.5] = p_roi[mc_rs <= 0.5]
 
             out[i, y0:y1, x0:x1] = torch.from_numpy(blended).to(out.device)

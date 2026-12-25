@@ -715,13 +715,13 @@ def track_face_crop(
 
 
 def _srgb_to_linear(x: torch.Tensor) -> torch.Tensor:
-    x = x.clamp(0.0, 1.0)
-    return torch.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+    from .color_space import srgb_to_linear
+    return srgb_to_linear(x)
 
 
 def _linear_to_srgb(x: torch.Tensor) -> torch.Tensor:
-    x = x.clamp(0.0, 1.0)
-    return torch.where(x <= 0.0031308, x * 12.92, 1.055 * x.clamp_min(1e-12) ** (1.0 / 2.4) - 0.055)
+    from .color_space import linear_to_srgb
+    return linear_to_srgb(x)
 
 
 def _match_detail(patch: torch.Tensor, base: torch.Tensor, m: torch.Tensor, amount: float) -> torch.Tensor:

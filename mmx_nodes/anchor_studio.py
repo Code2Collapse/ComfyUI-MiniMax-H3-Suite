@@ -394,7 +394,7 @@ class MiniMaxH3_PropConsistencyChecker(io.ComfyNode):
 
     @classmethod
     def execute(cls, source, source_mask, references, reference_masks, model, clip, props="", prompt="",
-                locked_props="", anchor_index=-1, policy="stop", threshold=0.5) -> io.NodeOutput:
+                locked_props="", anchor_index=-1, policy="stop", threshold=0.7) -> io.NodeOutput:
         who = "H3 Prop Consistency Checker"
         names = [x.strip() for x in str(props or "").split(",") if x.strip()]
         locked = [x.strip() for x in str(locked_props or "").split(",") if x.strip()]

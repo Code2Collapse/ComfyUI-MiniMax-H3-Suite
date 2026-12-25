@@ -573,8 +573,8 @@ def build_gnm_v4_lip_proxy(
     exprs = exprs_sm.copy()
     for t in range(t_len):
         if aps_raw[t] < 0.042:
-            # Preserve exact crisp bilabial closure on sharp closed-lip frames (zero smear from open neighbors!)
-            exprs[t] = 0.75 * exprs_raw[t] + 0.25 * exprs_sm[t]
+            # Protect exact bilabial closure minima: zero smear from adjacent open frames!
+            exprs[t] = exprs_raw[t]
     solved_smooth = {**solved, "expression": exprs, "rotations": rots, "translation": trans}
 
     # Compute exact per-frame mouth aperture + OpenXR lip_funneler ('O') on smoothed 3D mesh.
@@ -835,7 +835,12 @@ def build_gnm_v4_lip_proxy(
         simplices = rmp._build_triangulation(ref_p80, w, h)
         flow_s = float(np.clip(flow_refine_strength, 0.0, 1.0))
         plate_simplices = rmp._build_triangulation(anc_p80, w, h) if flow_s > 1e-4 else None
-        ref_plate_luma = float(np.mean(plate_np[ref_idx])) + 1e-6
+        ref_m0 = (mask_np[min(ref_idx, len(mask_np) - 1)] > 0.5) if (mask_np is not None and float(mask_np.mean()) > 0.002) else None
+        ref_plate_luma = (
+            float(np.mean(plate_np[ref_idx][ref_m0]))
+            if (ref_m0 is not None and bool(ref_m0.any()))
+            else float(np.mean(plate_np[ref_idx]))
+        ) + 1e-6
         exp_amt = float(np.clip(match_plate_exposure, 0.0, 1.0))
         use_user_mask = (mask_np is not None) and (float(mask_np.mean()) > 0.002)
 
@@ -872,9 +877,14 @@ def build_gnm_v4_lip_proxy(
                 warped = rmp._apply_residual_dis_flow(warped, plate_lm_t, plate_np[i], pts_t, flow_s)
 
             if exp_amt > 1e-4:
-                cur_luma = float(np.mean(plate_np[i])) + 1e-6
+                cur_m = (mask_np[min(i, len(mask_np) - 1)] > 0.5) if use_user_mask else None
+                cur_luma = (
+                    float(np.mean(plate_np[i][cur_m]))
+                    if (cur_m is not None and bool(cur_m.any()))
+                    else float(np.mean(plate_np[i]))
+                ) + 1e-6
                 gain = 1.0 + exp_amt * (float(np.clip(cur_luma / ref_plate_luma, 0.75, 1.35)) - 1.0)
-                warped = np.clip(warped * gain, 0.0, 1.0) if float(ref_work.max()) <= 1.05 else warped * gain
+                warped = warped * gain if is_hdr else np.clip(warped * gain, 0.0, 1.0)
 
             # Build full lip-contour motion lock (dst_p68[48:60]) so DifferentialDenoise holds exact
             # closed bilabials (1.0), tight 'O' vowels (1.0), AND open-lip articulation (0.90) against
@@ -911,7 +921,7 @@ def build_gnm_v4_lip_proxy(
             if use_user_mask:
                 m_raw = mask_np[min(i, len(mask_np) - 1)]
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, m_raw, feather_px=max(float(mask_feather_px), 14.0),
+                    plate_np[i], warped, m_raw, feather_px=max(float(mask_feather_px), 14.0), color_strength=0.0,
                 )
             else:
                 # Build an automatic smooth forehead-inclusive face oval so unmasked runs blend seamlessly too
@@ -919,7 +929,7 @@ def build_gnm_v4_lip_proxy(
                 auto_m = np.zeros((h, w), dtype=np.float32)
                 cv2.fillConvexPoly(auto_m, cv2.convexHull(hull_pts), 1.0)
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, auto_m, feather_px=max(float(mask_feather_px), 16.0),
+                    plate_np[i], warped, auto_m, feather_px=max(float(mask_feather_px), 16.0), color_strength=0.0,
                 )
 
         return (proxy_out if is_hdr else np.clip(proxy_out, 0.0, 1.0)), inner_out, {

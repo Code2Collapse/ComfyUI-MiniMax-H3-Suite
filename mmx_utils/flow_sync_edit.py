@@ -46,12 +46,11 @@ def build_rope_aligned_layout(layout: Any, rope_t_offset: float = 0.0) -> Any:
     """
     if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "position_ids"):
         return layout
-    va = vb = None
-    for a, b, kind in layout.segments:
-        if kind == "video":
-            va, vb = int(a), int(b)
-            break
-    if va is None or vb <= va:
+    vid_segs = [(int(a), int(b)) for a, b, kind in layout.segments if kind == "video"]
+    if not vid_segs:
+        return layout
+    va, vb = vid_segs[-1]
+    if vb <= va:
         return layout
     n_vid = vb - va
     _, latent_t, _lh, _lw, _audio = layout.signature
@@ -150,6 +149,18 @@ def make_aligned_guide_wrapper(
                 p = release_plate_guide_payload(p, keep_single_frame=keep_single)
             if mode in ("rope_align_ref_video", "both") and sigma >= rel:
                 layout = p.get("layout")
+                if layout is None:
+                    # Rebuild PackedLayout when release_plate_guide_payload popped it so RoPE alignment stays active.
+                    try:
+                        from comfy.ldm.minimax.model import PackedLayout
+                        v = x[0] if isinstance(x, (list, tuple)) else x
+                        if v.ndim == 5:
+                            _, _, lt, lh, lw = v.shape
+                            t_len = int(context.shape[1]) if context is not None else 0
+                            aud_t = int(x[1].shape[-1]) if (isinstance(x, (list, tuple)) and len(x) > 1 and x[1] is not None) else 0
+                            layout = PackedLayout(t_len, lt, lh, lw, aud_t, keyframes=p.get("keyframes"), refs=p.get("refs"))
+                    except Exception:  # noqa: BLE001
+                        layout = None
                 if layout is not None:
                     p = dict(p)
                     p["layout"] = build_rope_aligned_layout(layout, rope_t_offset=dt)
@@ -196,12 +207,11 @@ class QKMotionAttentionOverride:
         if not isinstance(q, torch.Tensor) or q.ndim != 4 or q.shape[2] != getattr(layout, "seq_len", -1):
             return self._call_inner(func, *args, **kwargs)
 
-        va = vb = None
-        for a, b, kind in layout.segments:
-            if kind == "video":
-                va, vb = int(a), int(b)
-                break
-        if va is None or vb <= va:
+        vid_segs = [(int(a), int(b)) for a, b, kind in layout.segments if kind == "video"]
+        if not vid_segs:
+            return self._call_inner(func, *args, **kwargs)
+        va, vb = vid_segs[-1]
+        if vb <= va:
             return self._call_inner(func, *args, **kwargs)
 
         if phase == "record":
@@ -272,7 +282,7 @@ def run_flow_edit_loop(
     latent_shapes = inner_model.latent_shapes
 
     pos_cond = guider.conds.get("positive")
-    neg_cond = guider.conds.get("negative")
+    neg_cond = guider.conds.get("mmx_src_positive") or guider.conds.get("negative")
     if pos_cond is None:
         raise ValueError("H3 Identity Fusion FlowSync requires target conditioning (positive).")
     if neg_cond is None:
@@ -398,13 +408,17 @@ def run_flow_edit_loop(
                 ds = s_nxt - s_cur  # > 0
                 if float(ds.item()) <= 1e-7:
                     continue
-                s_eval = s_cur.clamp(min=1e-4)
-                s_in = z_inv.new_ones([z_inv.shape[0]]) * s_eval
-                qk_state["phase"] = "idle"
-                x0_src = cs.calc_cond_batch(inner_model, [neg_cond], z_inv, s_in, model_options)[0]
-                v_model = (z_inv - x0_src) / s_eval
-                v_noise = (eps_ref - z_inv) / (1.0 - s_eval).clamp(min=1e-3)
-                v_ctrl = (1.0 - float(rf_gamma)) * v_model + float(rf_gamma) * v_noise
+                s_val = float(s_cur.item())
+                if s_val <= 1e-3:
+                    # Avoid 1e4 velocity blowup at step 0 (s_cur == 0): follow LQR noise direction directly.
+                    v_ctrl = (eps_ref - z_inv) / max(1.0 - s_val, 1e-3)
+                else:
+                    s_in = z_inv.new_ones([z_inv.shape[0]]) * s_cur
+                    qk_state["phase"] = "idle"
+                    x0_src = cs.calc_cond_batch(inner_model, [neg_cond], z_inv, s_in, model_options)[0]
+                    v_model = (z_inv - x0_src) / s_cur
+                    v_noise = (eps_ref - z_inv) / (1.0 - s_cur).clamp(min=1e-3)
+                    v_ctrl = (1.0 - float(rf_gamma)) * v_model + float(rf_gamma) * v_noise
                 z_inv = z_inv + ds * mask * v_ctrl
 
             # Stage 2: Masked Target Denoising from z_inv with optional source Q/K motion lock
@@ -476,8 +490,8 @@ def run_flow_edit_loop(
                 qk_state["cache"].clear()
                 last_x0 = x0_tgt
 
-                # Exact CONST velocity difference: v_tgt - v_src = ((z_tgt_t - x0_tgt) - (z_src_t - x0_src)) / eff_s
-                v_delta = ((z_edit - z_src) - (x0_tgt - x0_src)) / eff_s.clamp(min=1e-5)
+                # Exact CONST velocity difference: divide by scalar sigma (NOT mask * sigma, which blows up 1/mask at seam edges!)
+                v_delta = ((z_edit - z_src) - (x0_tgt - x0_src)) / sigma.clamp(min=1e-4)
                 v_delta_acc = v_delta_acc + v_delta
 
             v_delta_mean = v_delta_acc / float(n_avg_int)

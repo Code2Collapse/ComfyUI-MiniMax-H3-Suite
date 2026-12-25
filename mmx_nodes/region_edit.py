@@ -39,7 +39,7 @@ def _out(o):
 
 def region_edit(model, control_net, video_vae, images, mask, control_video=None, audio_vae=None, audio=None,
                 strength=1.0, controlnet_where=WHERE[0], hint=HINTS[0], boundary_softness=1.0,
-                schedule=SCHEDULES[0], audio_mode="keep", size_policy=SIZE_POLICIES[0], control_region=None,
+                schedule=SCHEDULES[0], audio_mode="regenerate_if_silent", size_policy=SIZE_POLICIES[0], control_region=None,
                 sigma_start=1.0, sigma_end=0.0):
     if mask is None:
         raise ValueError("H3 Region Edit needs the mask of what to regenerate (1 = regenerate, 0 = keep the plate).")
@@ -112,7 +112,7 @@ class MiniMaxH3_RegionEdit(io.ComfyNode):
                                tooltip="ControlNet strength over the steps: constant, fade out (layout early, detail "
                                        "to the model), fade in, smooth fade out.",
                                        extra_dict={"c2c_section": "ControlNet"}),
-                io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="keep",
+                io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="regenerate_if_silent",
                                tooltip="keep the plate's sound, regenerate it, or follow the mask per 1/40 s."),
                 io.Combo.Input("size_policy", options=list(SIZE_POLICIES), default=SIZE_POLICIES[0],
                                tooltip="A frame that is not a multiple of 16: refuse, or pad right / bottom.",
@@ -146,7 +146,7 @@ class MiniMaxH3_RegionEdit(io.ComfyNode):
     @classmethod
     def execute(cls, model, video_vae, images, mask, control_net=None, control_video=None, audio_vae=None, audio=None,
                 strength=1.0, controlnet_where=WHERE[0], hint=HINTS[0], boundary_softness=1.0,
-                schedule=SCHEDULES[0], audio_mode="keep", size_policy=SIZE_POLICIES[0], control_region=None,
+                schedule=SCHEDULES[0], audio_mode="regenerate_if_silent", size_policy=SIZE_POLICIES[0], control_region=None,
                 sigma_start=1.0, sigma_end=0.0) -> io.NodeOutput:
         m, latent, report = region_edit(model, control_net, video_vae, images, mask, control_video, audio_vae, audio,
                                         strength, controlnet_where, hint, boundary_softness, schedule, audio_mode,
