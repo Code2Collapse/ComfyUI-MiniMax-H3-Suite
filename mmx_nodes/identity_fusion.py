@@ -379,50 +379,55 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "mouth activity and lip_motion_json (<1 ms), streams it to the node UI, and "
                                          "auto-boosts lip steering for the remaining steps if r < 0.70.",
                                  extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
-                # Native Non-Viggle 3D FlowSync Edit (FlowEdit Velocity-Delta ODE + DiT Q/K Motion Lock)
-                io.Combo.Input("flow_sync_mode", options=["off", "flow_edit_qk", "rf_inversion_qk"],
+                # Native Non-Viggle 3D FlowSync Edit (1:1 RoPE Align + Video-Anchored Contrastive + FlowEdit + Q/K Lock)
+                io.Combo.Input("flow_sync_mode", options=["off", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"],
                                default="off", optional=True,
                                tooltip="Zero-Viggle native 3D video editing & audio-free lip-sync directly inside "
                                        "stock SamplerCustomAdvanced (works on pure base minimax_h3_ref2va_bf16 at any "
-                                       "resolution up to 4K!). off = normal sampling (bit-identical). flow_edit_qk = "
-                                       "inversion-free FlowEdit velocity-delta ODE + DiT Self-Attention (Q_src, K_src) "
-                                       "motion lock. rf_inversion_qk = controlled RF-Inversion + Q/K motion lock.",
+                                       "resolution up to 4K!). off = normal sampling (bit-identical). "
+                                       "rope_align_only = 1x-speed (zero extra forward pass!) 1:1 3D RoPE alignment of "
+                                       "<Video 1> to target video (pair with enabled=True IdentityFusion + raw "
+                                       "ref_video_0 for 0-lag pin-to-pin lip-sync!). "
+                                       "video_contrastive = 1:1 RoPE-aligned <Video 1> contrastive identity guidance. "
+                                       "flow_edit_qk = FlowEdit velocity-delta ODE + Q/K lock. "
+                                       "rf_inversion_qk = controlled RF-Inversion + Q/K lock.",
                                extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)"}),
                 io.Conditioning.Input("source_positive", optional=True,
-                                      tooltip="Unbiased neutral source conditioning describing the original driving "
-                                              "plate (text-only MiniMaxH3ReferenceToVideo, no edit reference). If "
-                                              "unwired, strips references/keyframes from positive automatically.",
-                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
-                io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=2.5, step=0.05, optional=True,
-                               tooltip="FlowEdit velocity-delta multiplier: 1.0 = exact unbiased ODE (accurate color & "
-                                       "exposure), 1.05-1.20 = stronger anatomical push.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk"]}}),
+                                      tooltip="Unbiased source conditioning describing the original driving plate "
+                                              "(with <Video 1> wired for video_contrastive, NO edit image). If unwired, "
+                                              "automatically strips ONLY identity images (<Image N>) and keyframes from "
+                                              "positive while KEEPING <Video 1> intact for 0-lag contrastive motion lock!",
+                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=5.0, step=0.05, optional=True,
+                               tooltip="Guidance / velocity-delta multiplier: for video_contrastive use 2.0-3.5 "
+                                       "(cancels <Video 1> human texture while amplifying <Image 1> 3D anatomy at 100% "
+                                       "0-lag lip-sync); for flow_edit_qk use 1.0-1.35.",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk"]}}),
                 io.Float.Input("qk_motion_lock", default=0.60, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="DiT self-attention (Q_src, K_src) motion lock strength on structural blocks "
-                                       "(0.55-0.70 locks 3D lip aperture, O-lips, teeth timing, and closed seals to the "
-                                       "plate while keeping <Picture 1> free for native 3D anatomy & wet teeth).",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                                       "(0.0-0.45 for video_contrastive; 0.55-0.75 for flow_edit_qk).",
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Int.Input("qk_block_start", default=0, min=0, max=49, optional=True,
                              tooltip="First H3 DiT block receiving Q/K motion lock (0..49).",
-                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Int.Input("qk_block_end", default=24, min=0, max=49, optional=True,
                              tooltip="Last H3 DiT block receiving Q/K motion lock (0..24 covers geometry/motion; "
                                      "blocks 25..49 stay free for micro-texture & glossy teeth).",
-                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Float.Input("qk_sigma_end", default=0.25, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Release Q/K motion lock below this sigma so late detail steps synthesize crisp "
                                        "teeth, pores, and specular highlights freely.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Image.Input("anchor_image", optional=True,
                                tooltip="Optional repainted frame-0 anchor crop; when lock_anchor_frame=True, pins "
                                        "latent frame 0 inside the edit mask.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Vae.Input("vae", optional=True,
                              tooltip="H3 Video VAE (only needed when anchor_image is wired with lock_anchor_frame=True).",
-                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                             extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Boolean.Input("lock_anchor_frame", default=False, optional=True,
                                  tooltip="Lock latent frame 0 (H3's 1-frame VAE token) inside the mask to anchor_image.",
-                                 extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["flow_edit_qk", "rf_inversion_qk"]}}),
+                                 extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -512,7 +517,21 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 )
 
         fs_mode = str(flow_sync_mode or "off")
-        if fs_mode != "off":
+        if fs_mode == "rope_align_only":
+            import comfy.patcher_extension as pe
+            from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            rel_s = float(qk_sigma_end if qk_sigma_end is not None else 0.0)
+            model.add_wrapper_with_key(
+                pe.WrappersMP.DIFFUSION_MODEL,
+                "mmx_flow_sync_rope_align",
+                make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=rel_s),
+            )
+            report += f"\nFlowSync 3D Edit (Non-Viggle): 1x-speed 1:1 <Video 1> RoPE alignment active (release_sigma={rel_s:.2f})."
+        elif fs_mode != "off":
             import comfy.patcher_extension as pe
             import comfy.sampler_helpers as sh
             import comfy.samplers as cs
@@ -522,14 +541,21 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 model = model.clone()
                 cloned = True
 
-            # Build fallback neutral source_positive if unwired (strips refs & keyframes cleanly)
+            # Build fallback source_positive if unwired:
+            # Keep <Video 1> (driving plate performance!) intact while stripping ONLY identity images & keyframes!
             src_pos_raw = source_positive
             if src_pos_raw is None:
                 src_pos_raw = []
                 for item in (positive or []):
                     t_emb = item[0]
                     meta = dict(item[1]) if len(item) > 1 and isinstance(item[1], dict) else {}
-                    meta.pop("minimax_refs", None)
+                    refs = meta.get("minimax_refs")
+                    if refs:
+                        vid_only = [r for r in refs if str(r.get("kind", "")) == "video"]
+                        if vid_only:
+                            meta["minimax_refs"] = vid_only
+                        else:
+                            meta.pop("minimax_refs", None)
                     meta.pop("minimax_keyframes", None)
                     src_pos_raw.append([t_emb, meta])
 

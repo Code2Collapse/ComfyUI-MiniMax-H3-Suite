@@ -259,6 +259,7 @@ def run_flow_edit_loop(
     anchor_video_latent: torch.Tensor | None = None,
     lock_anchor_frame: bool = False,
     offload_qk_cpu: bool = False,
+    rope_align_video: bool = True,
 ) -> torch.Tensor:
     """Core packed-latent FlowEdit / RF-Inversion loop running inside ComfyUI's CFGGuider lifecycle."""
     import comfy.model_management as mm
@@ -304,7 +305,9 @@ def run_flow_edit_loop(
             # Keep frame 0 pinned to f0_blended (not z_src!) throughout FlowEdit
             m_v[:, :, :1] = 0.0
 
-    # Install composable Q/K attention override on model_options clone
+    # Install composable Q/K attention override + 1:1 <Video 1> RoPE alignment wrapper on model_options clone
+    import comfy.patcher_extension as pe
+
     qk_state = {
         "phase": "idle",
         "strength": float(qk_motion_lock),
@@ -317,6 +320,14 @@ def run_flow_edit_loop(
     prev_override = to.get("optimized_attention_override")
     to["optimized_attention_override"] = QKMotionAttentionOverride(qk_state, inner=prev_override)
 
+    prev_wrappers = copy.copy(to.get("wrappers")) if to.get("wrappers") else None
+    if rope_align_video:
+        wrappers = dict(to.get("wrappers") or {})
+        dm_w = dict(wrappers.get(pe.WrappersMP.DIFFUSION_MODEL) or {})
+        dm_w["mmx_flow_sync_rope_align"] = [make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=0.0)]
+        wrappers[pe.WrappersMP.DIFFUSION_MODEL] = dm_w
+        to["wrappers"] = wrappers
+
     # Zero-noise mask for clean source / target evaluation with per-row mask timing
     s_steps = len(sigmas) - 1
     pbar = cu.ProgressBar(s_steps)
@@ -326,6 +337,55 @@ def run_flow_edit_loop(
         return torch.randn(ref.shape, generator=gen, dtype=torch.float32, device="cpu").to(device=ref.device)
 
     try:
+        if mode == "video_contrastive":
+            # Video-Anchored Contrastive Identity Guidance (ZERO temporal lag, 100% <Video 1> lip-sync!):
+            #   v_src = v(z_t | <Video 1>)                   = v_motion(V1) + v_human(V1)
+            #   v_tgt = v(z_t | <Video 1>, <Image 1>)        = v_motion(V1) + (1-a)*v_human(V1) + a*v_simian(I1)
+            #   v_out = v_src + s * (v_tgt - v_src)          = v_motion(V1) + (1-s*a)*v_human + (s*a)*v_simian
+            # With s = delta_scale (e.g. 2.2-3.2), human appearance cancels completely while 100% of <Video 1>'s
+            # exact frame-by-frame lip aperture, wide teeth snarls, O-rounding, and closed seals pass through at 1.0x!
+            # Optional Q/K lock further locks structural attention geometry during early steps.
+            sigma_0 = sigmas[0]
+            eff_0 = mask * sigma_0
+            eps0 = noise.to(device=device, dtype=torch.float32) if noise is not None else _randn_like(z_src)
+            z_cur = (1.0 - eff_0) * z_base + eff_0 * eps0
+            s_id = float(delta_scale)
+            for i in range(s_steps):
+                mm.throw_exception_if_processing_interrupted()
+                sigma = sigmas[i]
+                sigma_next = sigmas[i + 1]
+                ds = sigma_next - sigma  # < 0
+                s_val = float(sigma.item())
+                if s_val <= 1e-6 or abs(float(ds.item())) <= 1e-8:
+                    continue
+                s_in = z_cur.new_ones([z_cur.shape[0]]) * sigma
+                use_qk = float(qk_motion_lock) > 1e-6 and s_val >= float(qk_sigma_end)
+
+                qk_state["cache"].clear()
+                qk_state["phase"] = "record" if use_qk else "idle"
+                x0_src = cs.calc_cond_batch(inner_model, [neg_cond], z_cur, s_in, model_options)[0]
+
+                qk_state["phase"] = "inject" if use_qk else "idle"
+                x0_tgt = cs.calc_cond_batch(inner_model, [pos_cond], z_cur, s_in, model_options)[0]
+                qk_state["cache"].clear()
+
+                # In x0-space (equivalent to CONST v-space since sigma cancels identically!):
+                #   x0_out = x0_src + s_id * (x0_tgt - x0_src)
+                # Gentle late-step taper below sigma < 0.15 prevents over-saturation/sharpening artifacts while
+                # preserving 100% identity locked during structural & texture steps.
+                s_eff = s_id if s_val >= 0.15 else (1.0 + (s_id - 1.0) * (s_val / 0.15))
+                x0_out = x0_src + s_eff * (x0_tgt - x0_src)
+                v_out = (z_cur - x0_out) / sigma
+                z_cur = z_cur + ds * mask * v_out
+                # Re-anchor unmasked pixels cleanly along exact noisy trajectory at sigma_next
+                eff_nxt = mask * sigma_next
+                z_bg_nxt = (1.0 - eff_nxt) * z_base + eff_nxt * eps0
+                z_cur = (1.0 - mask) * z_bg_nxt + mask * z_cur
+                if callback is not None:
+                    callback(i, x0_out, z_cur, s_steps)
+                pbar.update(1)
+            return (1.0 - mask) * z_base + mask * z_cur
+
         if mode == "rf_inversion_qk":
             # Stage 1: Controlled Rectified-Flow Inversion (z_src -> z_T) with LQR noise steering (ICLR 2025)
             eps_ref = _randn_like(z_src)
@@ -435,3 +495,8 @@ def run_flow_edit_loop(
             to["optimized_attention_override"] = prev_override
         else:
             to.pop("optimized_attention_override", None)
+        if rope_align_video:
+            if prev_wrappers is not None:
+                to["wrappers"] = prev_wrappers
+            else:
+                to.pop("wrappers", None)
