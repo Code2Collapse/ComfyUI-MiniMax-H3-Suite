@@ -95,9 +95,9 @@ class _FusionAttention:
         w_ex = float(c["w_expression"])
         id_tok = sum(b - a for a, b in groups.identity)
         perf_tok = sum(b - a for a, b in groups.performance)
-        if id_tok > 0 and perf_tok > 28 * id_tok and w_in > 1.0:
-            len_boost = min(1.5, (perf_tok / float(27 * id_tok)) ** 0.5)
-            w_in = min(2.5, w_in * len_boost)
+        if id_tok > 0 and perf_tok > id_tok and w_in > 1.0:
+            len_boost = min(4.0, math.sqrt(perf_tok / float(id_tok)))
+            w_in = w_in * len_boost
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
                                     w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
@@ -379,7 +379,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "auto-boosts lip steering for the remaining steps if r < 0.70.",
                                  extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
                 # Native Non-Viggle 3D FlowSync Edit (TARA Redistribute Lip-Lock + TARA-H3 RoPE Align + FlowEdit + Q/K Lock)
-                io.Combo.Input("flow_sync_mode", options=["off", "tara_redistribute", "tara_rope_align", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"],
+                io.Combo.Input("flow_sync_mode", options=["off", "tara_redistribute", "tara_rope_align", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk", "guide_release", "guide_release_tara"],
                                default="off", optional=True,
                                tooltip="Zero-Viggle native 3D video editing & audio-free pin-to-pin lip-sync directly inside "
                                        "stock SamplerCustomAdvanced (works on pure base minimax_h3_ref2va_bf16 at 1x speed!). "
@@ -398,17 +398,17 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                               "(with <Video 1> wired for video_contrastive, NO edit image). If unwired, "
                                               "automatically strips ONLY identity images (<Image N>) and keyframes from "
                                               "positive while KEEPING <Video 1> intact for 0-lag contrastive motion lock!",
-                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=5.0, step=0.05, optional=True,
                                tooltip="Guidance / <Video 1> mass multiplier: for tara_redistribute use 1.15-1.65 "
                                        "(mass-conserving diagonal lip-lock weight); for video_contrastive use 2.0-3.5; "
                                        "for flow_edit_qk use 1.0-1.35.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "guide_release_tara", "video_contrastive", "flow_edit_qk"]}}),
                 io.Float.Input("qk_motion_lock", default=0.60, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Motion lock tightness: for tara_redistribute >= 0.75 enables strict zero-bleed "
                                        "exact-frame diagonal (prevents 17-frame VAE boundary bleed at f00/f17/f34/f51/f68/f85; "
                                        "recommended 0.85-0.90); for flow_edit_qk controls DiT Q/K lock (0.55-0.75).",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Int.Input("qk_block_start", default=0, min=0, max=49, optional=True,
                              tooltip="First H3 DiT block receiving Q/K motion lock (0..49).",
                              extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
@@ -419,17 +419,17 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 io.Float.Input("qk_sigma_end", default=0.25, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Release Q/K motion lock below this sigma so late detail steps synthesize crisp "
                                        "teeth, pores, and specular highlights freely.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Image.Input("anchor_image", optional=True,
                                tooltip="Optional repainted frame-0 anchor crop; when lock_anchor_frame=True, pins "
                                        "latent frame 0 inside the edit mask.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Vae.Input("vae", optional=True,
                              tooltip="H3 Video VAE (only needed when anchor_image is wired with lock_anchor_frame=True).",
                              extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Boolean.Input("lock_anchor_frame", default=False, optional=True,
                                  tooltip="Lock latent frame 0 (H3's 1-frame VAE token) inside the mask to anchor_image.",
-                                 extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                                 extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -505,6 +505,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     lip_flow_steer=float(lip_flow_steer or 0.0),
                     closed_lip_lock=float(closed_lip_lock or 0.0),
                     live_lip_qc=bool(live_lip_qc),
+                    end_percent=0.95,
                     pack_fn=comfy.utils.pack_latents,
                     unpack_fn=comfy.utils.unpack_latents,
                     shapes_hint=shapes_hint,
@@ -515,11 +516,36 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 report += (
                     f"\nVideo Lip Steering (audio-free): DS-CFG boost={float(mouth_cfg_boost or 0):.2f}, "
                     f"flow_steer={float(lip_flow_steer or 0):.2f}, closed_lock={float(closed_lip_lock or 0):.2f}, "
-                    f"live_qc={'on' if live_lip_qc else 'off'}."
+                    f"live_qc={'on' if live_lip_qc else 'off'} (end=0.95)."
                 )
+                if str(flow_sync_mode or "off") in ("video_contrastive", "flow_edit_qk", "rf_inversion_qk"):
+                    report += " (Note: FlowSync loop bypasses post_cfg_function; lip_steering is inactive in this mode.)"
 
         fs_mode = str(flow_sync_mode or "off")
-        if fs_mode in ("tara_redistribute", "tara_rope_align"):
+        if fs_mode == "guide_release":
+            import comfy.patcher_extension as pe
+            from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+            model.add_wrapper_with_key(
+                pe.WrappersMP.DIFFUSION_MODEL,
+                "mmx_flow_sync_guide_release",
+                make_aligned_guide_wrapper(
+                    "guide_release",
+                    release_sigma=rel_s,
+                    keep_anchor_keyframe=bool(lock_anchor_frame),
+                ),
+            )
+            report += (
+                f"\nFlowSync GuideRelease (1x-speed 0-lag lip lock): holds AddGuide(frame_idx=0) while "
+                f"sigma >= {rel_s:.4f}, then releases for pure ref_image_1/LoRA detail."
+            )
+            return io.NodeOutput(model, report)
+
+        if fs_mode in ("tara_redistribute", "tara_rope_align", "guide_release_tara"):
             from mmx_utils.tara_temporal import build_temporal_plan, tara_redistribute_attention
 
             kinds = _visual_ref_kinds(positive)
@@ -528,6 +554,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             if not cloned:
                 model = model.clone()
                 cloned = True
+            ms = model.get_model_object("model_sampling")
             if fs_mode == "tara_rope_align":
                 import comfy.patcher_extension as pe
                 from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
@@ -536,22 +563,35 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     "mmx_flow_sync_rope_align",
                     make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=0.0),
                 )
-            ms = model.get_model_object("model_sampling")
+            elif fs_mode == "guide_release_tara":
+                import comfy.patcher_extension as pe
+                from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+                rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+                model.add_wrapper_with_key(
+                    pe.WrappersMP.DIFFUSION_MODEL,
+                    "mmx_flow_sync_guide_release",
+                    make_aligned_guide_wrapper(
+                        "guide_release",
+                        release_sigma=rel_s,
+                        keep_anchor_keyframe=bool(lock_anchor_frame),
+                    ),
+                )
             s_start = float(ms.percent_to_sigma(start_percent))
             s_end = float(ms.percent_to_sigma(end_percent))
-            # Tight lip-sync temporal redistribution kernel (mass-conserving, native RoPE kept!).
-            # When qk_motion_lock >= 0.75, lock to strict exact-frame diagonal (t_window=0.0, t_falloff=0.025s)
-            # so 1-frame H3 VAE boundaries (f00/f01, f17/f18, f34/f35, f51/f52, f68/f69, f85/f86; dt=0.0417s)
-            # NEVER bleed across adjacent latent tokens!
+            # Calibrated to H3's 0.167s (4-frame) latent cadence: smooth roll-off for ql < 0.75,
+            # and tight zero-bleed diagonal when ql >= 0.75.
             ql = float(qk_motion_lock if qk_motion_lock is not None else 0.75)
-            t_strength = max(0.5, ql * 6.0)
             if ql >= 0.75:
-                t_window = 0.0
-                t_falloff = 0.025
+                u_ql = min(1.0, (ql - 0.75) / 0.25)
+                t_window = 0.18 * (1.0 - u_ql) + 0.04 * u_ql
+                t_falloff = 0.20 * (1.0 - u_ql) + 0.08 * u_ql
+                t_cap = 3.0 * (1.0 - u_ql) + 7.0 * u_ql
+                t_strength = max(0.5, ql * 3.0)
             else:
-                t_window = 0.04
-                t_falloff = 0.08
-            t_cap = 8.0
+                t_window = 0.18
+                t_falloff = max(0.18, 0.35 - 0.15 * ql)
+                t_cap = max(0.5, min(3.0, ql * 3.0))
+                t_strength = max(0.5, ql * 2.5)
             mass_val = max(0.25, min(4.0, float(flow_delta_scale or 1.0)))
             b_lo = int(block_start or 0)
             b_hi = int(block_end) if (block_end is not None and int(block_end) >= 0) else 10**6
@@ -589,12 +629,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     return inner_attn(func, *a, **kw) if inner_attn is not None else func(*a, **kw)
 
                 with_expr = expression_mask is not None and (sigma is None or sigma <= s_expr + 1e-6)
-                ckey = (getattr(layout, "signature", None), layout.seq_len, with_expr)
+                is_noref = bool(topts.get("mmx_ref_guidance_noref", False))
+                ckey = (getattr(layout, "signature", None), layout.seq_len, with_expr, is_noref)
                 entry = plan_cache.get(ckey)
                 if entry is None:
                     groups = ref_groups(kinds, layout.segments, 0)
                     missing_id_only = (
-                        not use_spatial_id
+                        (not use_spatial_id or is_noref)
                         and not groups.identity
                         and bool(groups.problem)
                         and "no identity picture" in groups.problem
@@ -633,9 +674,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                     from mmx_utils.lip_steering import parse_lip_signals
                                     _, _, closed_t = parse_lip_signals(str(lip_motion_json), int(lt))
                                 tpf = (int(lh) // 2) * (int(lw) // 2)
+                                eff_id_in = id_in
+                                if id_in > 1.0:
+                                    id_tok = sum(b - a for a, b in groups.identity)
+                                    perf_tok = sum(b - a for a, b in groups.performance)
+                                    if id_tok > 0 and perf_tok > id_tok:
+                                        eff_id_in = id_in * min(4.0, math.sqrt(perf_tok / float(id_tok)))
                                 logw_full, logp_full = row_logweights(
                                     layout.seq_len, groups.target, reg_m, exp_m, occ_m,
-                                    w_inside=id_in, w_outside=id_out, w_expression=id_ex,
+                                    w_inside=eff_id_in, w_outside=id_out, w_expression=id_ex,
                                     p_expression=p_ex, w_occluder=id_occ,
                                     closed_frames=closed_t, tokens_per_frame=tpf,
                                 )
@@ -643,14 +690,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                 id_lw_tgt = logw_full[ta:tb]
                                 if exp_m is not None and abs(p_ex - 1.0) > 1e-4:
                                     m_log = logp_full[ta:tb] + math.log(mass_val)
-                            entry = (tplan, id_lw_tgt, m_log)
+                            asym_spans = groups.identity if (asymmetric_flow and groups.identity) else None
+                            entry = (tplan, id_lw_tgt, m_log, asym_spans)
                             if len(plan_cache) >= 8:
                                 plan_cache.pop(next(iter(plan_cache)))
                             plan_cache[ckey] = entry
                 if not entry:
                     fallback = prev_attn if prev_attn is not None else inner_attn
                     return fallback(func, *a, **kw) if fallback is not None else func(*a, **kw)
-                tplan, id_lw_tgt, m_log = entry
+                tplan, id_lw_tgt, m_log, asym_spans = entry
                 if cou is not None and len(cou) > 1 and any(c != 0 for c in cou):
                     # Split mixed CFG batches so only conditional entries (c == 0) receive TARA redistribution.
                     n_chunk = int(q_t.shape[0]) // len(cou)
@@ -662,7 +710,11 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             sub = (q_t[sl], k_t[sl], v_t[sl]) + tuple(a[3:])
                             sub_kw = dict(kw, transformer_options=dict(topts, cond_or_uncond=[cv]))
                             if cv == 0:
-                                o_c = tara_redistribute_attention(q_t[sl], k_t[sl], v_t[sl], tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                                o_c = tara_redistribute_attention(
+                                    q_t[sl], k_t[sl], v_t[sl], tplan,
+                                    mass_log=m_log, id_logw=id_lw_tgt,
+                                    asymmetric_ref_spans=asym_spans,
+                                )
                                 if not bool(kw.get("skip_output_reshape")):
                                     bc, hc, sc, dc = o_c.shape
                                     o_c = o_c.transpose(1, 2).reshape(bc, sc, hc * dc)
@@ -670,7 +722,11 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             else:
                                 parts.append(fallback(func, *sub, **sub_kw) if fallback is not None else func(*sub, **sub_kw))
                         return torch.cat(parts, dim=0)
-                out = tara_redistribute_attention(q_t, k_t, v_t, tplan, mass_log=m_log, id_logw=id_lw_tgt)
+                out = tara_redistribute_attention(
+                    q_t, k_t, v_t, tplan,
+                    mass_log=m_log, id_logw=id_lw_tgt,
+                    asymmetric_ref_spans=asym_spans,
+                )
                 if bool(kw.get("skip_output_reshape")):
                     return out
                 b, h_n, s_n, d_n = out.shape
@@ -693,13 +749,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             if not cloned:
                 model = model.clone()
                 cloned = True
-            rel_s = float(qk_sigma_end if qk_sigma_end is not None else 0.0)
+            rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.0)))
             model.add_wrapper_with_key(
                 pe.WrappersMP.DIFFUSION_MODEL,
                 "mmx_flow_sync_rope_align",
                 make_aligned_guide_wrapper("rope_align_ref_video", release_sigma=rel_s),
             )
-            report += f"\nFlowSync 3D Edit (Non-Viggle): 1x-speed 1:1 <Video 1> RoPE alignment active (release_sigma={rel_s:.2f})."
+            report += f"\nFlowSync 3D Edit (Non-Viggle): 1x-speed 1:1 <Video 1> RoPE alignment active (release_sigma={rel_s:.4f})."
         elif fs_mode != "off":
             import comfy.patcher_extension as pe
             import comfy.sampler_helpers as sh
@@ -730,13 +786,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
 
             anc_img = anchor_image[:1, ..., :3].clone() if (lock_anchor_frame and anchor_image is not None and vae is not None) else None
             vae_ref = vae if anc_img is not None else None
+            qk_pct = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+            qk_sigma_thresh = 1.01 if qk_pct >= 1.0 else (0.0 if qk_pct <= 0.0 else qk_pct)
             fs_cfg = {
                 "mode": fs_mode,
                 "delta_scale": float(flow_delta_scale or 1.0),
                 "qk_motion_lock": float(qk_motion_lock if qk_motion_lock is not None else 0.60),
                 "qk_block_start": int(qk_block_start or 0),
                 "qk_block_end": int(qk_block_end if qk_block_end is not None else 24),
-                "qk_sigma_end": float(qk_sigma_end if qk_sigma_end is not None else 0.25),
+                "qk_sigma_end": qk_sigma_thresh,
                 "lock_anchor_frame": bool(lock_anchor_frame and anc_img is not None),
             }
 
@@ -780,8 +838,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             report += (
                 f"\nFlowSync 3D Edit (Non-Viggle): mode={fs_mode}, delta={fs_cfg['delta_scale']:.2f}, "
                 f"qk_lock={fs_cfg['qk_motion_lock']:.2f} (blocks {fs_cfg['qk_block_start']}..{fs_cfg['qk_block_end']}, "
-                f"sigma>={fs_cfg['qk_sigma_end']:.2f}), anchor_lock={'on' if fs_cfg['lock_anchor_frame'] else 'off'}."
+                f"pct={qk_pct:.2f}, sigma>={fs_cfg['qk_sigma_end']:.4f}), anchor_lock={'on' if fs_cfg['lock_anchor_frame'] else 'off'}."
             )
+            if source_positive is None:
+                report += " (Warning: source_positive unwired — reusing positive text prompt; wire a clean plate-description source_positive for stronger contrastive separation.)"
         return io.NodeOutput(model, report)
 
     @classmethod

@@ -112,7 +112,8 @@ def follow_points(plate: np.ndarray, generated: np.ndarray, plate_pts: np.ndarra
     k = max(1, int(round(2 * s)))
     conf = cv2.erode(conf.astype(np.float32), np.ones((2 * k + 1, 2 * k + 1), np.uint8))
     conf = cv2.GaussianBlur(conf, (0, 0), 2.0 * s)
-    warped = cv2.remap(a, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    interp_a = cv2.INTER_LINEAR if (float(a.max()) > 1.01 or float(a.min()) < -1e-3) else cv2.INTER_CUBIC
+    warped = cv2.remap(a, mx, my, interp_a, borderMode=cv2.BORDER_REPLICATE)
     return warped, np.clip(conf, 0.0, 1.0), flow
 
 
@@ -160,8 +161,9 @@ def follow(plate: np.ndarray, generated: np.ndarray) -> tuple[np.ndarray, np.nda
         flow = cv2.resize(flow, (w, h), interpolation=cv2.INTER_AREA) / scale
         conf = cv2.resize(conf, (w, h), interpolation=cv2.INTER_AREA)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    interp_p = cv2.INTER_LINEAR if (float(plate.max()) > 1.01 or float(plate.min()) < -1e-3) else cv2.INTER_CUBIC
     warped = cv2.remap(np.ascontiguousarray(plate[..., :3], dtype=np.float32), xx + flow[..., 0], yy + flow[..., 1],
-                       cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+                       interp_p, borderMode=cv2.BORDER_REPLICATE)
     return warped, np.clip(conf, 0.0, 1.0), flow
 
 

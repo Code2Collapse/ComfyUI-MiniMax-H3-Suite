@@ -1306,7 +1306,8 @@ def install_sampler_wrappers(model: Any, runtime: SpectrumH3Runtime) -> None:
     if not hasattr(model, "model_options") or model.model_options is None:
         model.model_options = {}
     model.model_options[BINDING_KEY] = SpectrumH3Binding(runtime)
-    model.model_options.setdefault("transformer_options", {})
+    to = model.model_options.setdefault("transformer_options", {})
+    to["spectrum_h3_active"] = True
 
     wrapper_types = comfy.patcher_extension.WrappersMP
     existing_outer = model.get_wrappers(wrapper_types.OUTER_SAMPLE, WRAPPER_KEY)

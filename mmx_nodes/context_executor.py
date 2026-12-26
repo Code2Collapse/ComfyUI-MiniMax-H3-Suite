@@ -66,8 +66,17 @@ class MiniMaxH3_ContextWindowSampling(io.ComfyNode):
         report = describe_settings(window_frames, overlap_frames, positions)
         patched = model.clone()
         inner = patched.model_options.get("model_function_wrapper")
-        patched.set_model_unet_function_wrapper(H3ContextWindows(window_frames, overlap_frames, positions,
-                                                                 inner=inner))
+        wrapper = H3ContextWindows(window_frames, overlap_frames, positions, inner=inner)
+        patched.set_model_unet_function_wrapper(wrapper)
+        try:
+            import comfy.patcher_extension as _pe
+            patched.add_callback_with_key(
+                _pe.CallbacksMP.ON_CLEANUP,
+                "mmx_context_windows_cleanup",
+                lambda *a, **kw: wrapper.cleanup(),
+            )
+        except Exception:  # noqa: BLE001 - standalone / mock models without patcher_extension
+            pass
         if inner is not None:
             report += f" Runs inside the model function wrapper that was already set ({type(inner).__name__})."
         return io.NodeOutput(patched, report, ui={"text": [report]})

@@ -11,6 +11,7 @@ Preserves full 16-32 bit scene-linear HDR (>1.0 highlights and <0.0 wide-gamut f
 """
 from __future__ import annotations
 
+import math
 import torch
 import torch.nn.functional as F
 
@@ -53,11 +54,18 @@ def compress_hdr_for_sdr(
     stride = max(1, flat_m.numel() // 131072)
     sample = flat_m[::stride]
     p999 = float(torch.quantile(sample, 0.999).item()) if sample.numel() > 0 else 1.0
-    m_max = max(2.0, p999 * 1.5)
-    k = max(1.0, m_max * 0.25)
+    knee = 0.75
+    h = 1.0 - knee
+    m_cap = min(16384.0, max(2.0, p999 * 2.0))
+    u_max = max(4.0, (m_cap - knee) / h)
+    log_den = math.log1p(u_max)
 
-    # Strictly in [0, 1) for all m >= 0; exact inverse is m = k * mc / (1 - mc).
-    m_c = m / (m + k)
+    # Piecewise linear [0, knee] + log2/log1p shoulder (preserves diffuse 0.18 midtones 1:1!)
+    m_c = torch.where(
+        m <= knee,
+        m,
+        knee + h * (torch.log1p(((m - knee) / h).clamp_min(0.0)) / log_den),
+    )
     scale = m_c / m.clamp_min(1e-7)
     rgb_lin_c = (pos * scale[..., None]).clamp(0.0, 1.0)
     sdr_work = HM.linear_to_srgb(rgb_lin_c).clamp(0.0, 1.0)
@@ -65,8 +73,10 @@ def compress_hdr_for_sdr(
     state = {
         "pos_src": pos.detach().cpu(),
         "neg_src": neg.detach().cpu(),
-        "L_max": float(m_max),
-        "k": float(k),
+        "L_max": float(m_cap),
+        "knee": float(knee),
+        "u_max": float(u_max),
+        "log_den": float(log_den),
         "alpha": alpha.detach().cpu() if alpha is not None else None,
         "input_space": mode,
     }
@@ -86,8 +96,10 @@ def reexpand_hdr_from_sdr(
 
     pos_src_all = state["pos_src"]
     neg_src_all = state["neg_src"]
-    l_max = float(state["L_max"])
-    k = float(state.get("k", max(1.0, l_max * 0.25)))
+    l_max = float(state.get("L_max", 2.0))
+    knee = float(state.get("knee", 0.75))
+    h = 1.0 - knee
+    log_den = float(state.get("log_den", math.log1p(max(4.0, (l_max - knee) / h))))
     alpha_all = state.get("alpha")
 
     n_out = int(regen_sdr.shape[0])
@@ -101,26 +113,27 @@ def reexpand_hdr_from_sdr(
         for i in range(n_out):
             si = min(i, n_src - 1)
             r_s = torch.nan_to_num(regen_sdr[i : i + 1, ..., :3].float(), nan=0.0, posinf=4.0, neginf=0.0).clamp_min(0.0)
-            reg_lin_c = HM.srgb_to_linear(r_s)
+            # Unclamped sRGB -> linear
+            reg_lin_c = torch.where(r_s <= 0.04045, r_s / 12.92, torch.pow((r_s + 0.055) / 1.055, 2.4))
             mc = reg_lin_c.amax(dim=-1)
-            denom = (1.0 - mc.clamp_max(0.9999)).clamp_min(1e-4)
-            m_est = (k * mc) / denom
+            frac = ((mc - knee) / h).clamp(0.0, 1.15)
+            m_est = torch.where(mc <= knee, mc, knee + h * torch.expm1(frac * log_den))
             reg_est = reg_lin_c * (m_est / mc.clamp_min(1e-7))[..., None]
             y_est = HM.luma709(reg_est)
 
-            src_p = pos_src_all[si : si + 1].to(dev, dtype=torch.float32)
+            src_p = torch.nan_to_num(pos_src_all[si : si + 1].to(dev, dtype=torch.float32), nan=0.0, posinf=16384.0, neginf=0.0)
             y_src_lo = HM.luma709(src_p)[:, None]  # [1, 1, h_lo, w_lo]
             y_est_hi = y_est[:, None]              # [1, 1, h_hi, w_hi]
             if (h_hi, w_hi) != (h_lo, w_lo):
                 y_est_lo = F.interpolate(y_est_hi, size=(h_lo, w_lo), mode="area")
             else:
                 y_est_lo = y_est_hi
-            g_lo = torch.log2((y_src_lo + 1e-3) / (y_est_lo + 1e-3)).clamp(-6.0, 14.0)
+            g_lo = torch.log2((y_src_lo + 1e-3) / (y_est_lo + 1e-3)).clamp(-4.0, 6.0)
             guide = torch.log2(y_est_hi.clamp_min(1e-4))
-            g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-6.0, 14.0)
+            g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-4.0, 6.0)
             out_pos = reg_est * torch.exp2(g_hi[:, 0])[..., None]
 
-            neg_p = neg_src_all[si : si + 1].to(dev, dtype=torch.float32)
+            neg_p = torch.nan_to_num(neg_src_all[si : si + 1].to(dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=-16384.0)
             if float(neg_p.min()) < 0.0:
                 if (h_hi, w_hi) != (h_lo, w_lo):
                     neg_hi = F.interpolate(

@@ -365,9 +365,9 @@ class MiniMaxH3_NegPiP(io.ComfyNode):
         )
 
         model = model.clone()
-        transformer_options = model.model_options["transformer_options"].copy()
+        transformer_options = model.model_options.get("transformer_options", {}).copy()
         existing = transformer_options.get("optimized_attention_override")
-        if isinstance(existing, _NegPiPAttention):
+        if isinstance(existing, _NegPiPAttention) or NEGPIP_KEY in transformer_options:
             # A second NegPiP node would otherwise stack two flips and the
             # inner one would silently win on the same rows.
             raise ValueError(

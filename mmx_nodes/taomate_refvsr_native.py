@@ -246,6 +246,12 @@ class MiniMaxH3_TaoMateAdapter(io.ComfyNode):
             return io.NodeOutput(model, "TaoMate-RefVSR Adapter bypassed (strength=0).")
         adapter_path = discover_refvsr_file("adapter.safetensors", weights_dir or _default_refvsr_dir())
         patches = build_taomate_lora_patches(adapter_path, dtype=torch.bfloat16, rank_alpha=128.0)
+        detected_rank = 128
+        for _val in patches.values():
+            _w = getattr(_val, "weights", None) if not isinstance(_val, tuple) else (_val[1] if len(_val) > 1 else None)
+            if _w is not None and len(_w) >= 2 and hasattr(_w[1], "shape") and len(_w[1].shape) >= 1:
+                detected_rank = int(_w[1].shape[0])
+                break
         patched = model.clone()
         loaded_keys = patched.add_patches(patches, s)
         if len(loaded_keys) == 0:
@@ -255,6 +261,6 @@ class MiniMaxH3_TaoMateAdapter(io.ComfyNode):
             )
         report = (
             f"TaoMate-RefVSR Adapter patched: {len(loaded_keys)}/{len(patches)} H3 projections "
-            f"(rank=128, strength={s:.2f}, file={adapter_path.name})."
+            f"(rank={detected_rank}, strength={s:.2f}, file={adapter_path.name})."
         )
         return io.NodeOutput(patched, report)

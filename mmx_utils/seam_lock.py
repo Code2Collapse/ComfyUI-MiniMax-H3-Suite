@@ -434,12 +434,11 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
             conf = left * (dd / (dd + 0.02))
             field, left = field + conf[..., None] * nn / dd.clamp_min(1e-6)[..., None], left - conf
         field = field * (MAX_MEMBRANE / field.norm(dim=-1, keepdim=True).clamp_min(1e-9)).clamp(max=1.0)
-        # Guard dark hazy rings (e.g. dark beard/shadows, Oklab L < 0.35): never allow a negative membrane
-        # overshoot to darken the transition band below the plate's lifted shadow floor.
+        # Allow bounded negative darkening on dark shots so overly bright generations don't leave bright halos.
         if f.ring is not None and bool((f.ring > 0.5).any()):
             ring_L = float(f.gen[..., 0][f.ring > 0.5].median().item())
             if ring_L < 0.35:
-                field[..., 0] = field[..., 0].clamp_min(0.0)
+                field[..., 0] = field[..., 0].clamp_min(-0.15)
         fade = 1.0 - smoothstep(f.inside, 0.0, float(max(1, s.edge_reach)))
         out.append(field * fade[..., None])
     return out
@@ -643,25 +642,25 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
                                               align_corners=False)[0].movedim(0, -1)
             new = add_lab(gen, lab, delta * s.strength)
             # Lifted-black shadow floor preservation (VFX hazy/Log/foggy film plates):
-            # Compare plate vs generated 5th-percentile linear RGB black floor strictly on the SAME outside ring
-            # (ring_sel), so a dark subject (hair/suit) against a bright sky NEVER gets milky fog injected!
-            if m is not None and bool((m < 0.05).any()):
+            # Measure scalar luminance lift strictly on the unchanged outside ring (never tinting channels,
+            # never adding milky fog to true deep blacks <= 0.005 or HDR plates).
+            is_hdr_plate = float(plate[..., :3].max().item()) > 1.01 or float(plate[..., :3].min().item()) < -1e-3
+            if m is not None and not is_hdr_plate and bool((m < 0.05).any()):
                 pl_lin = srgb_to_linear(plate[..., :3])
                 nw_lin = srgb_to_linear(new[..., :3])
                 ring_sel = (m < 0.05)
                 pl_dark = pl_lin[ring_sel]
                 nw_dark = nw_lin[ring_sel]
                 if pl_dark.shape[0] >= 64 and nw_dark.shape[0] >= 64:
-                    # Subsample to <= 8192 px for fast exact quantile on GPU/CPU
                     pl_sub = pl_dark[:: max(1, pl_dark.shape[0] // 8192)]
                     nw_sub = nw_dark[:: max(1, nw_dark.shape[0] // 8192)]
-                    pl_p05 = torch.quantile(pl_sub, 0.05, dim=0)
-                    nw_p05 = torch.quantile(nw_sub, 0.05, dim=0)
-                    lift = (pl_p05 - nw_p05).clamp(0.0, 0.04)
-                    if float(lift.max().item()) > 1e-4:
+                    pl_y05 = float(torch.quantile(0.2126 * pl_sub[:, 0] + 0.7152 * pl_sub[:, 1] + 0.0722 * pl_sub[:, 2], 0.05).item())
+                    nw_y05 = float(torch.quantile(0.2126 * nw_sub[:, 0] + 0.7152 * nw_sub[:, 1] + 0.0722 * nw_sub[:, 2], 0.05).item())
+                    lift_y = max(0.0, min(0.015, pl_y05 - nw_y05)) if pl_y05 > 0.005 else 0.0
+                    if lift_y > 1e-4:
                         luma_nw = (0.2126 * nw_lin[..., 0] + 0.7152 * nw_lin[..., 1] + 0.0722 * nw_lin[..., 2]).clamp_min(0.0)
                         w_sh = torch.exp(-luma_nw / 0.06).unsqueeze(-1)
-                        nw_lifted = nw_lin + lift.view(1, 1, 3) * w_sh * float(s.strength)
+                        nw_lifted = nw_lin + lift_y * w_sh * float(s.strength)
                         out_rgb = linear_to_srgb(nw_lifted)
                         if new.shape[-1] > 3:
                             new = torch.cat([out_rgb, new[..., 3:]], dim=-1)

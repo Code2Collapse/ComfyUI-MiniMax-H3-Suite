@@ -287,19 +287,23 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
 
         latent, frame_count = _empty_av_latent(width, height, length)
 
+        def _resize_float(t: torch.Tensor, tw: int, th: int, crop: str = "disabled") -> torch.Tensor:
+            from mmx_utils.resample import common_upscale_float
+            return common_upscale_float(t[..., :3].float().movedim(-1, 1), tw, th, "lanczos", crop).movedim(1, -1)
+
         # ── keyframes (fl2va) ───────────────────────────────────────────────
         images = []
         keyframes = []
         if first_frame is not None:
             # Stretched, not cropped: this frame defines the framing, and a
             # crop here moves the whole shot.
-            img = _resize(first_frame[:1], width, height, "disabled")
+            img = _resize_float(first_frame[:1], width, height, "disabled")
             images.append(img)
             keyframes.append({"resolved_frame_index": 0, "image": img})
         if last_frame is not None:
             # Cover-cropped: it follows the anchor, so its aspect is preserved
             # rather than the framing.
-            img = _resize(last_frame[:1], width, height, "center")
+            img = _resize_float(last_frame[:1], width, height, "center")
             images.append(img)
             keyframes.append({"resolved_frame_index": frame_count - 1, "image": img})
 
@@ -326,7 +330,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 h, w = int(single.shape[1]), int(single.shape[2])
                 scale = reference_scale(width, height, w, h, ref_image_size)
                 tw, th = canvas_size(w, h, scale)
-                resized = _resize(single, tw, th, "disabled")
+                resized = _resize_float(single, tw, th, "disabled")
                 ref_items.append({"type": "image", "data": resized})
                 ref_blocks.append({
                     "kind": "image",
@@ -346,7 +350,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
             if ref_video_fit == REF_VIDEO_FITS[1] or (ref_video_fit == REF_VIDEO_FITS[2] and n_videos == 0):
                 # target grid: every token on the output's token; cover-crop keeps the aspect honest
                 cw, ch = int(width), int(height)
-                frames = _resize(video_frames, cw, ch, "center")
+                frames = _resize_float(video_frames, cw, ch, "center")
                 geo_notes.append(
                     f"<Video {n_videos + 1}>: {vw}x{vh} sized to the target grid {cw}x{ch}"
                     + ("" if abs(vw / vh - cw / ch) < 1e-3 else
@@ -356,7 +360,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 cw, ch = adapt_canvas(vw, vh)
                 if vw * vh < cw * ch:
                     cw, ch = canvas_size(vw, vh, 1.0)
-                frames = _resize(video_frames, cw, ch, "disabled")
+                frames = _resize_float(video_frames, cw, ch, "disabled")
                 try:
                     off = geo.stream_offset_px((int(width), int(height)), (cw, ch))
                     geo_notes.append(f"<Video {n_videos + 1}>: encoded {cw}x{ch} on the core canvas; if it "

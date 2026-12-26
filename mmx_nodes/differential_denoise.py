@@ -80,8 +80,11 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
 
     @classmethod
     def execute(cls, model, softness, strength=1.0, motion_lock_mask=None, motion_lock_bias=0.0) -> io.NodeOutput:
+        import comfy.patcher_extension as pe
+
         patched = model.clone()
         bias = float(motion_lock_bias or 0.0)
+        step_state: dict = {"sigma": None, "mask": None}
 
         def _denoise_mask(sigma, denoise_mask, extra_options):
             inner = extra_options["model"].inner_model
@@ -93,35 +96,60 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
                 sigma_floor=getattr(sampling, "sigma_min", None),
             )
             if motion_lock_mask is None or bias <= 1e-6:
-                return soft_step_mask(denoise_mask, threshold, softness, strength)
-            shift = float(getattr(sampling, "shift", 1.0) or 1.0)
-            s_start = float(sigmas[0])
-            s_now = float(sigma[0])
-            if s_start < 0.96:
-                # Partial-denoise (e.g. denoise=0.25..0.55 under H3 shift=12): gate directly in normalized
-                # sigma space so high bias (0.88-0.94) actually holds through sigma=0.33 and unlocks ONLY
-                # below sigma~0.08 for pure lighting/pore harmonization (zero lip-opening hallucination!).
-                t_gate = float(min(1.0, max(0.0, s_now / max(s_start, 1e-6))))
-            elif shift > 1.0 + 1e-4:
-                t_gate = schedule_threshold(
-                    sigma[0], sigmas[0], sigmas[-1],
-                    lambda s: sigma_to_t(float(s), shift),
-                    sigma_floor=getattr(sampling, "sigma_min", None),
-                )
+                out_mask = soft_step_mask(denoise_mask, threshold, softness, strength)
             else:
-                t_gate = threshold
-            latent_shapes = getattr(inner, "latent_shapes", None)
-            if latent_shapes is None:
-                latent_shapes = getattr(extra_options["model"], "latent_shapes", None)
-            return dual_clock_step_mask(
-                denoise_mask, threshold, softness, strength,
-                motion_lock_mask=motion_lock_mask,
-                motion_lock_bias=bias,
-                t_linear=t_gate,
-                latent_shapes=latent_shapes,
-            )
+                s_start = float(sigmas[0])
+                s_now = float(sigma[0])
+                # Unified normalized sigma space so motion_lock_bias (0.86..0.94) holds through
+                # high-sigma layout steps and unlocks smoothly below sigma ~ (1 - bias) * s_start.
+                t_gate = float(min(1.0, max(0.0, s_now / max(s_start, 1e-6))))
+                latent_shapes = getattr(inner, "latent_shapes", None)
+                if latent_shapes is None:
+                    latent_shapes = getattr(extra_options["model"], "latent_shapes", None)
+                out_mask = dual_clock_step_mask(
+                    denoise_mask, threshold, softness, strength,
+                    motion_lock_mask=motion_lock_mask,
+                    motion_lock_bias=bias,
+                    t_linear=t_gate,
+                    latent_shapes=latent_shapes,
+                )
+            step_state["sigma"] = float(sigma[0].item()) if hasattr(sigma[0], "item") else float(sigma[0])
+            step_state["mask"] = out_mask
+            return out_mask
+
+        def _apply_model_sync(executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
+            bm = executor.class_obj
+            mask_cur = step_state.get("mask")
+            s_last = step_state.get("sigma")
+            if (
+                mask_cur is not None
+                and s_last is not None
+                and hasattr(bm, "_denoise_mask_values")
+                and getattr(bm, "latent_shapes", None) is not None
+                and len(bm.latent_shapes) >= 2
+            ):
+                s_val = float(t.flatten()[0].item()) if hasattr(t, "flatten") else float(t)
+                if abs(s_val - s_last) < 1e-3:
+                    vals = bm._denoise_mask_values(mask_cur, bm.latent_shapes)
+                    kwargs = dict(kwargs)
+                    if "denoise_mask" in vals:
+                        kwargs["denoise_mask"] = vals["denoise_mask"]
+                    else:
+                        kwargs.pop("denoise_mask", None)
+                    if "audio_denoise_mask" in vals:
+                        kwargs["audio_denoise_mask"] = vals["audio_denoise_mask"]
+                    else:
+                        kwargs.pop("audio_denoise_mask", None)
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
 
         patched.set_model_denoise_mask_function(_denoise_mask)
+        patched.add_wrapper_with_key(pe.WrappersMP.APPLY_MODEL, "mmx_diff_denoise_sync", _apply_model_sync)
+        if hasattr(patched, "add_callback_with_key") and hasattr(pe, "CallbacksMP"):
+            patched.add_callback_with_key(
+                pe.CallbacksMP.ON_CLEANUP,
+                "mmx_diff_denoise_sync",
+                lambda *a, **kw: step_state.update(mask=None, sigma=None),
+            )
 
         if softness <= 0:
             note = "softness=0 - hard threshold, identical to stock differential diffusion."

@@ -106,10 +106,15 @@ def row_values_from_mask(
         )
     if pad_w or pad_h:
         m = torch.nn.functional.pad(m, (0, pad_w, 0, pad_h), mode="replicate")
+    # Ensure even latent spatial dims for 2x2 token patching on 16px-aligned non-32px canvases.
+    even_h = ((lat_h + 1) // 2) * 2
+    even_w = ((lat_w + 1) // 2) * 2
+    if even_h != lat_h or even_w != lat_w:
+        m = torch.nn.functional.pad(m, (0, even_w - lat_w, 0, even_h - lat_h), mode="replicate")
     # amax over each 2x2 patch: a patch that contains ANY generated pixel counts
     # as generated, matching the sampler. min() here would freeze patches that
     # straddle the mask edge and leave a hard seam.
-    m = m.reshape(latent_t, lat_h // 2, 2, lat_w // 2, 2).amax(dim=(2, 4))
+    m = m.reshape(latent_t, even_h // 2, 2, even_w // 2, 2).amax(dim=(2, 4))
     return m.reshape(-1)
 
 
@@ -129,7 +134,7 @@ def soften_rows(
     """
     if softness <= 0:
         return rows
-    gh, gw = lat_h // 2, lat_w // 2
+    gh, gw = (lat_h + 1) // 2, (lat_w + 1) // 2
     # one frame per batch entry: the blur is 2-D within a frame, never across
     grid = rows.reshape(latent_t, 1, gh, gw)
 

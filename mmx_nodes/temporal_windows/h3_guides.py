@@ -111,6 +111,11 @@ class UntilWrapper:
         new.update(comfy.model_base.MiniMaxH3._cond_latents(kept, payload.get("refs")))
         layout = payload.get("layout")
         if layout is not None:
+            if hasattr(layout, "window"):
+                raise ValueError(
+                    "UntilWrapper (guide release) cannot be combined with Tiled Diffusion / Context Window "
+                    "windowed layouts because rebuilding PackedLayout would reset global RoPE coordinates."
+                )
             new["layout"] = comfy.ldm.minimax.model.PackedLayout(*layout.signature, keyframes=kept, refs=payload.get("refs"))
         if len(self.cache) >= 8:
             self.cache.pop(next(iter(self.cache)))

@@ -449,7 +449,7 @@ function build(node) {
 
   const panelWidget = mountPanel(node, "mmx_swap_scope", root, { minHeight: PANEL_MIN, margin: PANEL_MARGIN });
   let need = PANEL_MIN;
-  panelWidget.computeSize = (w) => [w, need + 2 * PANEL_MARGIN];
+  panelWidget.computeSize = (w) => [Number.isFinite(w) ? w : (node.size?.[0] || 380), need + 2 * PANEL_MARGIN];
   panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
   st.fit = () => {
     if (app?.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;
@@ -533,6 +533,12 @@ app.registerExtension({
       this[STATE]?.paint?.();
       try { if (this[STATE] && LAST.has(lastKey(this))) showResult(this[STATE], this, LAST.get(lastKey(this))); } catch (_e) { /* display only */ }
       return r;
+    };
+
+    const onRemoved = nodeType.prototype.onRemoved;
+    nodeType.prototype.onRemoved = function () {
+      try { LAST.delete(lastKey(this)); } catch (_e) { /* ignore */ }
+      return onRemoved?.apply(this, arguments);
     };
   },
 });

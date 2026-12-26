@@ -159,6 +159,7 @@ class _ExrHalfWriter:
 
     def write_rows(self, y0: int, rgb: np.ndarray):
         px = np.ascontiguousarray(rgb, dtype=np.float32)
+        px = np.clip(np.nan_to_num(px, nan=0.0, posinf=65504.0, neginf=-65504.0), -65504.0, 65504.0)
         if not self.out.write_scanlines(y0, y0 + px.shape[0], 0, px):
             raise RuntimeError(f"OpenImageIO scanline write failed: {self.out.geterror()}")
 
@@ -181,6 +182,7 @@ class _ExrFp32Writer:
 
     def write_rows(self, y0: int, rgb: np.ndarray):
         px = np.ascontiguousarray(rgb, dtype=np.float32)
+        px = np.clip(np.nan_to_num(px, nan=0.0, posinf=65504.0, neginf=-65504.0), -65504.0, 65504.0)
         if not self.out.write_scanlines(y0, y0 + px.shape[0], 0, px):
             raise RuntimeError(f"OpenImageIO scanline write failed: {self.out.geterror()}")
 

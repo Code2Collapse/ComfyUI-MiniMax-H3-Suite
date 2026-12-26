@@ -308,7 +308,6 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
                     color_strength=float(color_match_strength),
                     levels=max(1, min(int(pyramid_levels), 6)),
                 )
-                blended[mc_rs <= 0.5] = p_roi[mc_rs <= 0.5]
 
             out[i, y0:y1, x0:x1] = torch.from_numpy(blended).to(out.device)
 

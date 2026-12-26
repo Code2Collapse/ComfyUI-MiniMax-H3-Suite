@@ -273,7 +273,7 @@ def _apply_transform(images, start, end, a, b, device, is_hdr=None):
         rgb = view[..., :3].to(device)
         corrected = torch.matmul(rgb, a32) + b32
         if is_hdr:
-            new = corrected
+            new = corrected.clamp_min(0.0) if (rgb.numel() > 0 and float(rgb.min().item()) >= 0.0) else corrected
         else:
             luma = torch.sum(rgb * lw, dim=-1, keepdim=True)
             hw = ((luma - _HL_LO) / max(_HL_HI - _HL_LO, 1e-6)).clamp(0.0, 1.0)
@@ -842,6 +842,9 @@ def _gpu_optical_flow(
 ):
     src = _image_to_gray(source)
     tgt = _image_to_gray(target)
+    if _is_hdr_tensor(source) or _is_hdr_tensor(target):
+        src = torch.sign(src) * torch.log1p(src.abs())
+        tgt = torch.sign(tgt) * torch.log1p(tgt.abs())
     original_h, original_w = src.shape[-2:]
     src_pyr = [src]
     tgt_pyr = [tgt]
@@ -926,17 +929,31 @@ def _local_color_match(
     h, w = x.shape[-2:]
     gh = max(1, min(grid, h))
     gw = max(1, min(grid, w))
-    xm = F.adaptive_avg_pool2d(x, (gh, gw))
-    rm = F.adaptive_avg_pool2d(r, (gh, gw))
-    diff = F.interpolate(
-        rm - xm,
-        size=(h, w),
-        mode="bilinear",
-        align_corners=False,
-    )
-    corrected = x + diff * strength
-    if not is_hdr:
-        corrected = corrected.clamp(0.0, 1.0)
+    if is_hdr:
+        sx = torch.sign(x) * torch.log1p(x.abs())
+        sr = torch.sign(r) * torch.log1p(r.abs())
+        xm = F.adaptive_avg_pool2d(sx, (gh, gw))
+        rm = F.adaptive_avg_pool2d(sr, (gh, gw))
+        diff = F.interpolate(
+            rm - xm,
+            size=(h, w),
+            mode="bilinear",
+            align_corners=False,
+        )
+        c_log = sx + diff * strength
+        corrected = torch.sign(c_log) * torch.expm1(c_log.abs().clamp_max(12.0))
+        if float(x.min().item()) >= 0.0:
+            corrected = corrected.clamp_min(0.0)
+    else:
+        xm = F.adaptive_avg_pool2d(x, (gh, gw))
+        rm = F.adaptive_avg_pool2d(r, (gh, gw))
+        diff = F.interpolate(
+            rm - xm,
+            size=(h, w),
+            mode="bilinear",
+            align_corners=False,
+        )
+        corrected = (x + diff * strength).clamp(0.0, 1.0)
     out = orig.clone()
     out[..., :3] = corrected.squeeze(0).permute(1, 2, 0)
     return out

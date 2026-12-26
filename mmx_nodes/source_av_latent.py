@@ -95,7 +95,7 @@ def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
         # Keep every latent token with >= 35% active mask at full 1.0 so DifferentialDenoise never freezes
         # interior subject geometry (e.g. upper simian muzzle) to the driving plate during high-sigma layout steps;
         # only the outermost feathered skirt (< 0.35) remains as partial tokens for a smooth seam transition.
-        core = (m >= 0.35).float()
+        core = (m >= 0.90).float()
         out_core = MiniMaxH3_MaskToLatentSpace.execute(masks=core, compression={"compression": "auto"},
                                                        spatial_method="max", temporal_method="max",
                                                        grow_spatial=0, grow_temporal=0, vae=video_vae)
@@ -117,14 +117,18 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
         raise ValueError(
             f"H3 Source AV Latent: {n} frames is not a length H3 encodes (17k+5). The VAE would silently drop the "
             f"tail. Trim to {down} or pad to {up} frames first (AV Handles / H3 Frame Handles do this and trim back).")
+    mask_is_latent = False
     if mask is not None:
-        if mask.ndim == 2:
-            mask = mask[None].expand(n, -1, -1)
-        if mask.shape[0] == 1 and n > 1:
-            mask = mask.expand(n, -1, -1)
-        if tuple(mask.shape) != (n, h, w):
-            raise ValueError(f"H3 Source AV Latent: the mask is {tuple(mask.shape)} but the frames are {n}x{h}x{w}. "
-                             "Give one mask per frame at the frame size (crop the mask with the frames).")
+        if mask.ndim == 3 and mask.shape[0] != n and (mask.shape[1], mask.shape[2]) != (h, w):
+            mask_is_latent = True
+        else:
+            if mask.ndim == 2:
+                mask = mask[None].expand(n, -1, -1)
+            if mask.shape[0] == 1 and n > 1:
+                mask = mask.expand(n, -1, -1)
+            if tuple(mask.shape) != (n, h, w):
+                raise ValueError(f"H3 Source AV Latent: the mask is {tuple(mask.shape)} but the frames are {n}x{h}x{w}. "
+                                 "Give one mask per frame at the frame size (crop the mask with the frames).")
     pad_r, pad_b = (-w) % geo.LATENT_STRIDE, (-h) % geo.LATENT_STRIDE
     notes = []
     if pad_r or pad_b:
@@ -137,7 +141,7 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
                 f"divisible_by), or set size_policy to 'pad right/bottom (recorded)'.")
         x = torch.nn.functional.pad(images[..., :3].movedim(-1, 1), (0, pad_r, 0, pad_b), mode="replicate")
         images = x.movedim(1, -1)
-        if mask is not None:
+        if mask is not None and not mask_is_latent:
             mask = torch.nn.functional.pad(mask, (0, pad_r, 0, pad_b), value=0.0)
         notes.append(f"padded {w}x{h} -> {w + pad_r}x{h + pad_b} at the right/bottom (pad pixels kept, never edited)")
     elif w % geo.TOKEN_PX or h % geo.TOKEN_PX:
@@ -157,11 +161,26 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
         if note:
             notes.append(note)
     else:
-        a = torch.zeros((1, 32, 2, ticks), dtype=video.dtype, device=video.device)
-        notes.append(f"no audio connected: {ticks} ticks of silent latent")
+        if audio_vae is not None:
+            vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+            silent_samples = max(1, int(round(n / geo.FPS * vae_sr)))
+            silent_audio = {
+                "waveform": torch.zeros((1, 2, silent_samples), dtype=torch.float32),
+                "sample_rate": vae_sr,
+            }
+            try:
+                a = _encode_audio(audio_vae, silent_audio)
+                a, _ = fit_audio_ticks(a, ticks)
+                notes.append(f"no audio connected: {ticks} ticks of encoded silence")
+            except Exception:
+                a = torch.zeros((1, 32, 2, ticks), dtype=video.dtype, device=video.device)
+                notes.append(f"no audio connected: {ticks} ticks of silent latent")
+        else:
+            a = torch.zeros((1, 32, 2, ticks), dtype=video.dtype, device=video.device)
+            notes.append(f"no audio connected: {ticks} ticks of silent latent")
 
     if mask is not None:
-        vm = latent_video_mask(mask.float(), video_vae)
+        vm = mask.float() if (mask_is_latent and tuple(mask.shape) == (T, lh, lw)) else latent_video_mask(mask.float(), video_vae)
         if tuple(vm.shape) != (T, lh, lw):
             raise ValueError(f"H3 Source AV Latent: the reduced mask is {tuple(vm.shape)} but the latent is "
                              f"{(T, lh, lw)} - the VAE's grouping and its encode disagree; report this.")

@@ -29,7 +29,7 @@ LOG = logging.getLogger("MiniMaxSuite.tiled_diffusion")
 WEIGHTS = ("trapezoid", "gaussian", "uniform")
 KILL_SWITCH = "MMX_TILED_DIFFUSION"
 # DIFFUSION_MODEL step caches would take the tiles of one step for consecutive steps.
-STEP_CACHE_KEYS = ("minimax_h3_first_block_cache", "minimax_h3_block_cache_t8")
+STEP_CACHE_KEYS = ("minimax_h3_first_block_cache", "minimax_h3_block_cache_t8", "spectrum_h3_active")
 MAX_PLANS = 8
 
 

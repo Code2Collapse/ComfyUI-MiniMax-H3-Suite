@@ -199,6 +199,9 @@ class RefRopePhase:
         self._cache = None  # (source layout, refs id, rewritten layout): one rewrite per sampling run / window
         self.rewritten_blocks = 0
 
+    def clear_cache(self):
+        self._cache = None
+
     def __call__(self, executor, *args, **kwargs):
         payload = kwargs.get("minimax_payload")
         if self.mode == "off" or not payload or not payload.get("refs") or len(args) < 3:
@@ -233,6 +236,13 @@ def apply(model, mode):
     if mode == "off":
         return model
     m = model.clone()
+    wrapper = RefRopePhase(mode)
     m.remove_wrappers_with_key(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY)
-    m.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY, RefRopePhase(mode))
+    m.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY, wrapper)
+    try:
+        cb = getattr(comfy.patcher_extension, "CallbacksMP", None)
+        if cb is not None and hasattr(m, "add_callback_with_key"):
+            m.add_callback_with_key(cb.ON_CLEANUP, WRAPPER_KEY + "_cleanup", lambda *a, **kw: wrapper.clear_cache())
+    except Exception:  # noqa: BLE001 - standalone / mock models
+        pass
     return m

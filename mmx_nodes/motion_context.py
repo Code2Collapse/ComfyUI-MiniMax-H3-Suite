@@ -145,7 +145,10 @@ class MiniMaxH3_MotionContext(io.ComfyNode):
             str(context_audio is not None),
         ]
         if context_frames is not None:
-            parts.append(hashlib.md5(context_frames.cpu().numpy().tobytes()).hexdigest())
+            cf = context_frames
+            n_cf = int(cf.shape[0]) if cf.ndim >= 1 else 1
+            sample_cf = cf[:: max(1, n_cf // 4), ::8, ::8].contiguous() if cf.ndim >= 3 else cf
+            parts.append(f"{tuple(cf.shape)}:{cf.dtype}:" + hashlib.md5(sample_cf.cpu().numpy().tobytes()).hexdigest())
         if context_latent is not None:
             samples = context_latent.get("samples")
             if hasattr(samples, "tensors"):

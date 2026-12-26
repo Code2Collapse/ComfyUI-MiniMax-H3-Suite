@@ -21,6 +21,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import multiprocessing
 import os
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -138,54 +139,248 @@ def _warp_tri_smooth(
     roi[sel] = warped[sel]
 
 
+_GMR_LOCK = threading.Lock()
+_GMR_MODEL_CACHE: dict[str, Any] = {}
+
+
+def _get_gmr_model(gmr_dir: str) -> Any:
+    """Lazily load and cache a single GMRModel per normalized directory.
+
+    Reusing one LiteRT/XNNPACK model instance avoids concurrent accelerator
+    registration errors, os.environ mutations, thread leaks, and C++ destructor
+    futex deadlocks across repeated ComfyUI runs.
+    """
+    key = os.path.realpath(os.path.abspath(gmr_dir))
+    gm = _GMR_MODEL_CACHE.get(key)
+    if gm is None:
+        from gnm.prediction.predictors import gmr
+
+        gm = gmr.GMRModel.from_custom_dir(
+            key, signature="inference_with_camera_to_image", accelerator="cpu"
+        )
+        _GMR_MODEL_CACHE[key] = gm
+    return gm
+
+
 def _gmr_worker(args: tuple) -> list[tuple]:
     indices, frames_u8, boxes, gmr_dir = args
-    os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-    os.environ["OMP_NUM_THREADS"] = "4"
-    from gnm.prediction.predictors import gmr
     from gnm.prediction.predictors.core import camera, rectangle
 
-    gm = gmr.GMRModel.from_custom_dir(gmr_dir, signature="inference_with_camera_to_image", accelerator="cpu")
+    with _GMR_LOCK:
+        gm = _get_gmr_model(gmr_dir)
+        out = []
+        for fi, img, bx in zip(indices, frames_u8, boxes):
+            h, w = img.shape[:2]
+            x0, y0, bw, bh = [float(v) for v in bx]
+            box = rectangle.Rectangle(top_left=np.array([x0, y0], np.float32), size=np.array([bw, bh], np.float32))
+            intr = camera.PinholeIntrinsics.from_image_sizes([(w, h)])
+            rg = gm.roi_from_box(box)
+            gp = gm.predict_from_rois([img], [rg], camera_to_image=intr.crop([rg]))
+            K = np.asarray(intr.camera_to_image[0], dtype=np.float32)
+            out.append((
+                fi,
+                np.asarray(gp.identity[0], dtype=np.float32).reshape(-1),
+                np.asarray(gp.expression[0], dtype=np.float32).reshape(-1),
+                np.asarray(gp.rotations[0], dtype=np.float32).reshape(-1, 3),
+                np.asarray(gp.translation[0], dtype=np.float32).reshape(-1),
+                K,
+            ))
+        return out
 
-    out = []
-    for fi, img, bx in zip(indices, frames_u8, boxes):
-        h, w = img.shape[:2]
-        x0, y0, bw, bh = [float(v) for v in bx]
-        box = rectangle.Rectangle(top_left=np.array([x0, y0], np.float32), size=np.array([bw, bh], np.float32))
-        intr = camera.PinholeIntrinsics.from_image_sizes([(w, h)])
-        rg = gm.roi_from_box(box)
-        gp = gm.predict_from_rois([img], [rg], camera_to_image=intr.crop([rg]))
-        K = np.asarray(intr.camera_to_image[0], dtype=np.float32)
-        out.append((
-            fi,
-            np.asarray(gp.identity[0], dtype=np.float32).reshape(-1),
-            np.asarray(gp.expression[0], dtype=np.float32).reshape(-1),
-            np.asarray(gp.rotations[0], dtype=np.float32).reshape(-1, 3),
-            np.asarray(gp.translation[0], dtype=np.float32).reshape(-1),
-            K,
-        ))
-    return out
+
+_MP_LANDMARKER_CACHE: dict[str, Any] = {}
+_MP_LOCK = threading.Lock()
+DEFAULT_MP_TASK_CANDIDATES = (
+    "/home/alchemy/Desktop/ComfyUI/comfyui/models/mediapipe/face_landmarker.task",
+    "/mnt/data/comfyui-models/mediapipe/face_landmarker.task",
+)
 
 
-def _track_yunet_boxes(frames_u8: list[np.ndarray], yunet_path: str | None) -> list[np.ndarray]:
-    """Single-pass temporally-smoothed face ROI tracking across all frames (no worker-chunk jumps)."""
+def _find_mp_task_path() -> str:
+    for cand in DEFAULT_MP_TASK_CANDIDATES:
+        if os.path.isfile(cand):
+            return cand
+    try:
+        import folder_paths
+        mroot = getattr(folder_paths, "models_dir", "") or ""
+        p = os.path.join(mroot, "mediapipe", "face_landmarker.task")
+        if os.path.isfile(p):
+            return p
+    except Exception:
+        pass
+    return ""
+
+
+def _get_mp_landmarker() -> Any | None:
+    task_path = _find_mp_task_path()
+    if not task_path:
+        return None
+    det = _MP_LANDMARKER_CACHE.get(task_path)
+    if det is None:
+        try:
+            from mediapipe.tasks import python as mp_py
+            from mediapipe.tasks.python import vision as mp_vis
+            opts = mp_vis.FaceLandmarkerOptions(
+                base_options=mp_py.BaseOptions(model_asset_path=task_path),
+                num_faces=1,
+                min_face_detection_confidence=0.20,
+                min_face_presence_confidence=0.20,
+            )
+            det = mp_vis.FaceLandmarker.create_from_options(opts)
+            _MP_LANDMARKER_CACHE[task_path] = det
+        except Exception:
+            return None
+    return det
+
+
+_MP_OUTER_LIP_IDX = (61, 40, 37, 0, 267, 270, 291, 321, 314, 17, 84, 91)
+_MP_INNER_LIP_IDX = (78, 81, 13, 311, 308, 402, 14, 178)
+_MP_TO_68_IDX = (
+    # Jaw 0..16
+    234, 93, 132, 58, 172, 136, 150, 149, 152, 378, 379, 365, 397, 288, 361, 323, 454,
+    # Left brow 17..21, Right brow 22..26
+    70, 63, 105, 66, 107, 336, 296, 334, 293, 300,
+    # Nose bridge 27..30, Nose base 31..35
+    168, 197, 5, 4, 98, 97, 2, 326, 327,
+    # Left eye 36..41, Right eye 42..47
+    33, 160, 158, 133, 153, 144, 362, 385, 387, 263, 373, 380,
+    # Outer lip 48..59, Inner lip 60..67
+    61, 40, 37, 0, 267, 270, 291, 321, 314, 17, 84, 91,
+    78, 81, 13, 311, 308, 402, 14, 178,
+)
+
+
+def _mp_face_pts68(img_u8: np.ndarray) -> np.ndarray | None:
+    """Extract pixel-accurate 0-lag dlib-68 landmarks from cached MediaPipe FaceLandmarker."""
+    h, w = img_u8.shape[:2]
+    with _MP_LOCK:
+        det = _get_mp_landmarker()
+        if det is None:
+            return None
+        try:
+            import mediapipe as mp
+            res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img_u8)))
+            if not res.face_landmarks:
+                return None
+            lm = res.face_landmarks[0]
+            pts = np.array([[lm[idx].x * w, lm[idx].y * h] for idx in _MP_TO_68_IDX], dtype=np.float32)
+            if not np.isfinite(pts).all():
+                return None
+            eye_y = 0.5 * (float(pts[36:42, 1].mean()) + float(pts[42:48, 1].mean()))
+            mouth_y = float(pts[48:68, 1].mean())
+            iod = float(np.linalg.norm(pts[36:42].mean(axis=0) - pts[42:48].mean(axis=0)))
+            if mouth_y <= eye_y or iod < 0.04 * float(min(w, h)):
+                return None
+            return pts
+        except Exception:
+            return None
+
+
+def _mp_lip_pts20(img_u8: np.ndarray) -> np.ndarray | None:
+    """Extract exact pixel-level dlib-68 [48..67] outer+inner lip coordinates via cached MediaPipe FaceLandmarker."""
+    h, w = img_u8.shape[:2]
+    with _MP_LOCK:
+        det = _get_mp_landmarker()
+        if det is None:
+            return None
+        try:
+            import mediapipe as mp
+            res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img_u8)))
+            if not res.face_landmarks:
+                return None
+            lm = res.face_landmarks[0]
+            pts = np.array(
+                [[lm[idx].x * w, lm[idx].y * h] for idx in (_MP_OUTER_LIP_IDX + _MP_INNER_LIP_IDX)],
+                dtype=np.float32,
+            )
+            if not np.isfinite(pts).all():
+                return None
+            return pts
+        except Exception:
+            return None
+
+
+def _lip_aperture_from_pts68(pts68: np.ndarray) -> float:
+    """Exact 3-pair inner-lip vertical opening normalized by mouth width (0-lag pixel measurement)."""
+    mw = max(1.0, float(np.linalg.norm(pts68[54] - pts68[48])))
+    v_open = (
+        float(np.linalg.norm(pts68[61] - pts68[67]))
+        + float(np.linalg.norm(pts68[62] - pts68[66]))
+        + float(np.linalg.norm(pts68[63] - pts68[65]))
+    ) / 3.0
+    return v_open / mw
+
+
+def _detect_face_box_single(
+    img_u8: np.ndarray,
+    yunet_hi: Any | None,
+    yunet_lo: Any | None,
+    prev_box: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Detect expanded face bbox [x0, y0, bw, bh]: YuNet 0.45 -> YuNet 0.20 -> cached MediaPipe FaceLandmarker."""
+    h, w = img_u8.shape[:2]
+    bgr = cv2.cvtColor(img_u8, cv2.COLOR_RGB2BGR)
+    for yunet in (yunet_hi, yunet_lo):
+        if yunet is None:
+            continue
+        try:
+            yunet.setInputSize((w, h))
+            _, dets = yunet.detect(bgr)
+        except Exception:
+            dets = None
+        if dets is not None and len(dets) > 0:
+            if prev_box is not None and len(dets) > 1:
+                pcx = prev_box[0] + 0.5 * prev_box[2]
+                pcy = prev_box[1] + 0.5 * prev_box[3]
+                dcx = dets[:, 0] + 0.5 * dets[:, 2]
+                dcy = dets[:, 1] + 0.5 * dets[:, 3]
+                best = dets[int(np.argmin((dcx - pcx) ** 2 + (dcy - pcy) ** 2))]
+            else:
+                best = dets[int(np.argmax(dets[:, 2] * dets[:, 3]))]
+            x, y, bw, bh = [float(v) for v in best[:4]]
+            return np.array([x - 0.12 * bw, y - 0.18 * bh, bw * 1.24, bh * 1.28], dtype=np.float32)
+
+    with _MP_LOCK:
+        det = _get_mp_landmarker()
+        if det is not None:
+            try:
+                import mediapipe as mp
+                res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img_u8)))
+                if res.face_landmarks:
+                    lm = res.face_landmarks[0]
+                    xs = np.array([p.x * w for p in lm], dtype=np.float32)
+                    ys = np.array([p.y * h for p in lm], dtype=np.float32)
+                    x, y = float(xs.min()), float(ys.min())
+                    bw = max(16.0, float(xs.max() - x))
+                    bh = max(16.0, float(ys.max() - y))
+                    return np.array([x - 0.12 * bw, y - 0.18 * bh, bw * 1.24, bh * 1.28], dtype=np.float32)
+            except Exception:
+                pass
+    return None
+
+
+def _track_yunet_boxes(frames_u8: list[np.ndarray], yunet_path: str | None) -> tuple[list[np.ndarray], int]:
+    """Single-pass temporally-smoothed face ROI tracking with YuNet 0.45 -> 0.20 -> MediaPipe fallback."""
     n = len(frames_u8)
-    yunet = None
+    yunet_hi = None
+    yunet_lo = None
     if yunet_path and hasattr(cv2, "FaceDetectorYN"):
         try:
-            yunet = cv2.FaceDetectorYN.create(yunet_path, "", (320, 320), 0.45, 0.3, 5000)
+            yunet_hi = cv2.FaceDetectorYN.create(yunet_path, "", (320, 320), 0.45, 0.3, 5000)
         except Exception:
-            yunet = None
+            yunet_hi = None
+        try:
+            yunet_lo = cv2.FaceDetectorYN.create(yunet_path, "", (320, 320), 0.20, 0.3, 5000)
+        except Exception:
+            yunet_lo = None
     raw_boxes: list[np.ndarray | None] = [None] * n
+    prev_box: np.ndarray | None = None
     for i, img in enumerate(frames_u8):
-        h, w = img.shape[:2]
-        if yunet is not None:
-            yunet.setInputSize((w, h))
-            _, dets = yunet.detect(cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
-            if dets is not None and len(dets) > 0:
-                best = dets[int(np.argmax(dets[:, 2] * dets[:, 3]))]
-                x, y, bw, bh = [float(v) for v in best[:4]]
-                raw_boxes[i] = np.array([x - 0.12 * bw, y - 0.18 * bh, bw * 1.24, bh * 1.28], dtype=np.float32)
+        box_i = _detect_face_box_single(img, yunet_hi, yunet_lo, prev_box=prev_box)
+        if box_i is not None:
+            raw_boxes[i] = box_i
+            prev_box = box_i
+    detected_count = sum(1 for b in raw_boxes if b is not None)
     # Forward/backward fill any missed frames
     first_valid = next((b for b in raw_boxes if b is not None), None)
     if first_valid is None:
@@ -216,7 +411,7 @@ def _track_yunet_boxes(frames_u8: list[np.ndarray], yunet_path: str | None) -> l
         bw = max(32.0, min(float(w) * 1.4, float(filled[i, 2])))
         bh = max(32.0, min(float(h) * 1.4, float(filled[i, 3])))
         out_boxes.append(np.array([x0, y0, bw, bh], dtype=np.float32))
-    return out_boxes
+    return out_boxes, detected_count
 
 
 def solve_frames_gnm_v4(
@@ -241,36 +436,38 @@ def solve_frames_gnm_v4(
         cv2.resize(f, (ww, wh), interpolation=cv2.INTER_AREA) if (f.shape[1] != ww or f.shape[0] != wh) else f
         for f in frames_u8
     ]
-    all_boxes = _track_yunet_boxes(small, yunet_path)
+    all_boxes, detected_count = _track_yunet_boxes(small, yunet_path)
 
-    nw = max(1, min(int(workers), n, 8))
-    chunks = []
-    step = (n + nw - 1) // nw
-    for wi in range(nw):
-        a, b = wi * step, min(n, (wi + 1) * step)
-        if a < b:
-            chunks.append((list(range(a, b)), small[a:b], all_boxes[a:b], gmr_dir))
+    # Execute sequentially under _GMR_LOCK using the cached singleton GMRModel so
+    # LiteRT/XNNPACK never races on concurrent accelerator registration or leaks threads.
+    # `workers` is retained in the signature for 100% API compatibility.
+    _ = workers
+    from gnm.prediction.predictors.core import camera, rectangle
 
     results = []
-    if len(chunks) == 1:
-        if interrupt_cb is not None:
-            interrupt_cb()
-        results.extend(_gmr_worker(chunks[0]))
-    else:
-        ctx = multiprocessing.get_context("spawn")
-        ex = cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=ctx)
-        try:
-            futs = [ex.submit(_gmr_worker, c) for c in chunks]
-            for fut in cf.as_completed(futs):
-                if interrupt_cb is not None:
-                    interrupt_cb()
-                results.extend(fut.result())
-        except BaseException:
-            ex.shutdown(wait=False, cancel_futures=True)
-            raise
-        else:
-            ex.shutdown(wait=True)
-    results.sort(key=lambda r: r[0])
+    with _GMR_LOCK:
+        gm = _get_gmr_model(gmr_dir)
+        for fi, img, bx in zip(range(n), small, all_boxes):
+            if interrupt_cb is not None:
+                interrupt_cb()
+            h, w = img.shape[:2]
+            x0, y0, bw, bh = [float(v) for v in bx]
+            box = rectangle.Rectangle(
+                top_left=np.array([x0, y0], np.float32),
+                size=np.array([bw, bh], np.float32),
+            )
+            intr = camera.PinholeIntrinsics.from_image_sizes([(w, h)])
+            rg = gm.roi_from_box(box)
+            gp = gm.predict_from_rois([img], [rg], camera_to_image=intr.crop([rg]))
+            K = np.asarray(intr.camera_to_image[0], dtype=np.float32)
+            results.append((
+                fi,
+                np.asarray(gp.identity[0], dtype=np.float32).reshape(-1),
+                np.asarray(gp.expression[0], dtype=np.float32).reshape(-1),
+                np.asarray(gp.rotations[0], dtype=np.float32).reshape(-1, 3),
+                np.asarray(gp.translation[0], dtype=np.float32).reshape(-1),
+                K,
+            ))
 
     ids = np.stack([r[1] for r in results], axis=0)
     exprs = np.stack([r[2] for r in results], axis=0)
@@ -288,6 +485,7 @@ def solve_frames_gnm_v4(
         "rotations": rots,
         "translation": trans,
         "K": Ks,
+        "detected_count": np.array([detected_count], dtype=np.int32),
     }
 
 
@@ -333,67 +531,93 @@ def _seamless_lab_laplacian_blend(
     *,
     feather_px: float = 16.0,
     color_strength: float = 0.85,
-    levels: int = 4,
+    levels: int = 5,
 ) -> np.ndarray:
-    """Zero-seam boundary-ring CIE-Lab (SDR) / float32 linear (HDR) color/luminance transfer + strictly inward
-    continuous Laplacian multi-band blend. Eliminates hard cutout steps along mask edges while keeping interior
-    pores & lips sharp and every pixel where mask_f32 == 0 bit-for-bit identical to plate_f32."""
+    """Zero-seam same-pixel interior CIE-Lab (SDR) / float32 linear (HDR) color + low-frequency directional
+    relighting transfer + strictly inward continuous Laplacian multi-band blend.
+
+    Unlike outer-ring matching (which samples jet-black hair/beard outside the face oval and drags skin
+    darker), alignment is computed strictly inside the eroded interior core on matching anatomical pixels,
+    eliminating dark cutout halos while preserving high-frequency de-aged skin/fangs and keeping every pixel
+    where mask_f32 <= 1e-4 bit-for-bit identical to plate_f32."""
     h, w = plate_f32.shape[:2]
     is_hdr = bool(
-        plate_f32.max() > 1.05 or plate_f32.min() < -0.01
-        or warped_f32.max() > 1.05 or warped_f32.min() < -0.01
+        plate_f32.max() > 1.001 or plate_f32.min() < -0.001
+        or warped_f32.max() > 1.001 or warped_f32.min() < -0.001
     )
     mask_c = np.clip(mask_f32.astype(np.float32), 0.0, 1.0)
     support = (mask_c > 1e-4).astype(np.uint8)
-    if int(support.sum()) < 32:
+    sup_area = int(support.sum())
+    if sup_area < 32:
         return plate_f32.copy()
 
-    # 1. Sample ONLY the outer boundary ring on plate vs inner boundary ring on warped (never pulls background!)
-    ring_r = max(8, min(32, int(round(max(feather_px, 10.0) * 1.4))))
-    k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ring_r + 1, 2 * ring_r + 1))
-    outer_ring = (cv2.dilate(support, k_ring) > 0) & (support == 0)
-    inner_ring = (support > 0) & (cv2.erode(support, k_ring) == 0)
-    if int(inner_ring.sum()) < 32:
-        inner_ring = support > 0
+    # 1. Same-pixel interior core alignment (NEVER samples dark hair/beard outside face_hull!)
+    core_r = max(4, min(20, int(round(0.06 * np.sqrt(float(sup_area))))))
+    k_core = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * core_r + 1, 2 * core_r + 1))
+    core = cv2.erode(support, k_core) > 0
+    if int(core.sum()) < 32:
+        core = support > 0
 
+    sup_f = support.astype(np.float32)
+    sigma_light = max(14.0, 0.14 * float(np.sqrt(float(sup_area))))
     src_matched = warped_f32.astype(np.float32)
-    if int(outer_ring.sum()) >= 32 and color_strength > 1e-4:
+
+    if color_strength > 1e-4:
+        cs = float(np.clip(color_strength, 0.0, 1.0))
         if not is_hdr:
             p_lab = cv2.cvtColor(np.clip(plate_f32, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
             w_lab = cv2.cvtColor(np.clip(warped_f32, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
             m_lab = w_lab.copy()
             for ch in range(3):
-                t_mean = float(p_lab[..., ch][outer_ring].mean())
-                t_std = float(p_lab[..., ch][outer_ring].std()) + 1e-4
-                s_mean = float(w_lab[..., ch][inner_ring].mean())
-                s_std = float(w_lab[..., ch][inner_ring].std()) + 1e-4
-                ratio = float(np.clip(t_std / s_std, 0.72, 1.38))
-                xfer = (w_lab[..., ch] - s_mean) * ratio + t_mean
-                m_lab[..., ch] = w_lab[..., ch] * (1.0 - color_strength) + xfer * color_strength
+                pv = p_lab[..., ch][core]
+                wv = w_lab[..., ch][core]
+                t_med = float(np.median(pv))
+                s_med = float(np.median(wv))
+                t_iqr = float(np.percentile(pv, 75) - np.percentile(pv, 25)) / 1.349 + 1e-4
+                s_iqr = float(np.percentile(wv, 75) - np.percentile(wv, 25)) / 1.349 + 1e-4
+                ratio = float(np.clip(t_iqr / s_iqr, 0.78, 1.28))
+                xfer = (w_lab[..., ch] - s_med) * ratio + t_med
+                m_lab[..., ch] = w_lab[..., ch] * (1.0 - cs) + xfer * cs
+            # Low-frequency spatial directional relighting strictly on Lab L (preserves pores, smoothness & fangs)
+            diff_l = (p_lab[..., 0] - m_lab[..., 0]) * sup_f
+            den_l = np.maximum(cv2.GaussianBlur(sup_f, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light), 1e-4)
+            lf_delta = cv2.GaussianBlur(diff_l, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light) / den_l
+            lf_delta = np.clip(lf_delta, -18.0, 18.0)
+            m_lab[..., 0] = np.clip(m_lab[..., 0] + (0.85 * cs) * lf_delta, 0.0, 100.0)
             src_matched = np.clip(cv2.cvtColor(m_lab, cv2.COLOR_Lab2RGB), 0.0, 1.0).astype(np.float32)
         else:
             p_lin = plate_f32.astype(np.float32)
             w_lin = warped_f32.astype(np.float32)
             m_lin = w_lin.copy()
             for ch in range(3):
-                t_mean = float(p_lin[..., ch][outer_ring].mean())
-                t_std = float(p_lin[..., ch][outer_ring].std()) + 1e-4
-                s_mean = float(w_lin[..., ch][inner_ring].mean())
-                s_std = float(w_lin[..., ch][inner_ring].std()) + 1e-4
-                ratio = float(np.clip(t_std / s_std, 0.72, 1.38))
-                xfer = (w_lin[..., ch] - s_mean) * ratio + t_mean
-                m_lin[..., ch] = w_lin[..., ch] * (1.0 - color_strength) + xfer * color_strength
-            src_matched = m_lin
+                pv = p_lin[..., ch][core]
+                wv = w_lin[..., ch][core]
+                t_med = float(np.median(pv))
+                s_med = float(np.median(wv))
+                t_iqr = float(np.percentile(pv, 75) - np.percentile(pv, 25)) / 1.349 + 1e-4
+                s_iqr = float(np.percentile(wv, 75) - np.percentile(wv, 25)) / 1.349 + 1e-4
+                ratio = float(np.clip(t_iqr / s_iqr, 0.78, 1.28))
+                xfer = (w_lin[..., ch] - s_med) * ratio + t_med
+                m_lin[..., ch] = w_lin[..., ch] * (1.0 - cs) + xfer * cs
+            # Masked low-frequency linear luminance gain ratio (preserves HDR > 1.0 highlights without clamping)
+            p_y = np.maximum(0.2126 * p_lin[..., 0] + 0.7152 * p_lin[..., 1] + 0.0722 * p_lin[..., 2], 1e-5)
+            m_y = np.maximum(0.2126 * m_lin[..., 0] + 0.7152 * m_lin[..., 1] + 0.0722 * m_lin[..., 2], 1e-5)
+            den_l = np.maximum(cv2.GaussianBlur(sup_f, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light), 1e-4)
+            p_lf = cv2.GaussianBlur(p_y * sup_f, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light) / den_l
+            m_lf = cv2.GaussianBlur(m_y * sup_f, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light) / den_l
+            gain_lf = np.clip(p_lf / np.maximum(m_lf, 1e-5), 0.55, 1.80)
+            gain_lf = 1.0 + (0.85 * cs) * (gain_lf - 1.0)
+            src_matched = m_lin * gain_lf[..., None]
 
-    # 2. Strictly inward continuous smoothstep mask (zero bleed outside support, zero step across mask == 0.25)
+    # 2. Strictly inward continuous smoothstep mask (zero bleed outside support, smooth wide blend)
     dist = cv2.distanceTransform(support, cv2.DIST_L2, 5)
-    feath = max(6.0, float(feather_px) * 1.35)
+    feath = max(12.0, float(feather_px) * 1.6)
     inward = np.clip(dist / feath, 0.0, 1.0).astype(np.float32)
     inward = inward * inward * (3.0 - 2.0 * inward)
     soft_m = inward * mask_c
 
-    # 3. Multi-band Laplacian pyramid blend (low-freq lighting blends wide; high-freq pores stay crisp!)
-    lv = max(2, min(int(levels), int(np.floor(np.log2(max(16, min(h, w))))) - 2))
+    # 3. Multi-band Laplacian pyramid blend (low-freq lighting blends wide; high-freq pores/fangs stay crisp!)
+    lv = max(2, min(max(int(levels), 5), int(np.floor(np.log2(max(16, min(h, w))))) - 2))
     gp_p = [plate_f32.astype(np.float32)]
     gp_s = [src_matched.astype(np.float32)]
     gp_m = [soft_m.astype(np.float32)]
@@ -410,13 +634,14 @@ def _seamless_lab_laplacian_blend(
         gm = gp_m[li][..., None]
         out = cv2.pyrUp(out, dstsize=(tw, th)) + (lp_s * gm + lp_p * (1.0 - gm))
 
-    # 4. Continuous boundary taper: eliminates coarse-pyramid step right next to support == 0 while staying bit-exact outside
-    taper_w = max(2.0, min(8.0, feath * 0.40))
+    # 4. Continuous boundary taper: eliminates coarse-pyramid step near support == 0 while staying bit-exact outside
+    taper_w = max(2.0, min(10.0, feath * 0.40))
     t_dist = np.clip(dist / taper_w, 0.0, 1.0).astype(np.float32)
     t_dist = t_dist * t_dist * (3.0 - 2.0 * t_dist)
     t_mask = mask_c * mask_c * (3.0 - 2.0 * mask_c)
     taper = t_dist * t_mask
     out = plate_f32.astype(np.float32) + (out - plate_f32.astype(np.float32)) * taper[..., None]
+    out = np.where((mask_c > 1e-4)[..., None], out, plate_f32.astype(np.float32))
     if not is_hdr:
         out = np.clip(out, 0.0, 1.0)
     return out.astype(np.float32)
@@ -458,11 +683,19 @@ def build_gnm_v4_lip_proxy(
     faces = _mesh_faces(m)
 
     is_hdr = bool(
-        plate_np.max() > 1.05 or plate_np.min() < -0.01
-        or (ref_np is not None and (ref_np.max() > 1.05 or ref_np.min() < -0.01))
+        plate_np.max() > 1.001 or plate_np.min() < -0.001
+        or (ref_np is not None and (ref_np.max() > 1.001 or ref_np.min() < -0.001))
     )
     t_len, h, w = int(plate_np.shape[0]), int(plate_np.shape[1]), int(plate_np.shape[2])
-    frames_u8 = [np.clip(plate_np[i] * 255.0 + 0.5, 0, 255).astype(np.uint8) for i in range(t_len)]
+    if is_hdr:
+        p995 = max(1.0, float(np.percentile(np.maximum(plate_np, 0.0), 99.5)))
+        denom = max(1e-6, float(np.log1p(p995)))
+        frames_u8 = [
+            np.clip((np.log1p(np.maximum(plate_np[i], 0.0)) / denom) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            for i in range(t_len)
+        ]
+    else:
+        frames_u8 = [np.clip(plate_np[i] * 255.0 + 0.5, 0, 255).astype(np.uint8) for i in range(t_len)]
     solved = solve_frames_gnm_v4(frames_u8, gnm_dir=gnm_dir, workers=workers, interrupt_cb=interrupt_cb)
     if interrupt_cb is not None:
         interrupt_cb()
@@ -588,7 +821,11 @@ def build_gnm_v4_lip_proxy(
     funnels = np.zeros((t_len,), dtype=np.float32)
     try:
         from gnm.shape.conversion.openxr import openxr_conversion
-        conv = openxr_conversion.OpenXRConversion.from_remote(gnm_numpy.GNMMajorVersion.V4)
+        global _OPENXR_CONV_CACHE
+        conv = globals().get("_OPENXR_CONV_CACHE")
+        if conv is None:
+            conv = openxr_conversion.OpenXRConversion.from_remote(gnm_numpy.GNMMajorVersion.V4)
+            globals()["_OPENXR_CONV_CACHE"] = conv
         ox = np.clip(np.asarray(conv.pca_to_openxr(exprs), dtype=np.float32), 0.0, 1.0)
         funnels = ox[:, [34, 35, 36, 37]].mean(axis=1)
     except Exception:
@@ -775,58 +1012,136 @@ def build_gnm_v4_lip_proxy(
             return pts
 
         plate_pts68 = np.empty((t_len, 68, 2), dtype=np.float32)
+        mp_pinned = np.zeros((t_len,), dtype=bool)
         for i in range(t_len):
+            mp68 = _mp_face_pts68(frames_u8[i])
+            if mp68 is not None:
+                plate_pts68[i] = mp68
+                mp_pinned[i] = True
+                continue
             vi = np.asarray(m(identity=med_id, expression=exprs[i], rotations=rots[i], translation=trans[i]), dtype=np.float32)
             uvi, _ = _project_vertices(vi, Ks[i])
-            plate_pts68[i] = _gnm_uv_to_68(uvi)
+            p68 = _gnm_uv_to_68(uvi)
+            mp_lip = _mp_lip_pts20(frames_u8[i])
+            if mp_lip is not None:
+                eye_y_i = 0.5 * (float(p68[36:42, 1].mean()) + float(p68[42:48, 1].mean()))
+                if float(mp_lip[:, 1].mean()) > eye_y_i:
+                    p68[48:68] = mp_lip
+                    mp_pinned[i] = True
+            plate_pts68[i] = p68
+
+        # Replace GNM-damped aperture with exact 0-lag pixel aperture on every MediaPipe-pinned frame
+        aps = np.array(
+            [
+                _lip_aperture_from_pts68(plate_pts68[i]) if mp_pinned[i] else float(aps[i])
+                for i in range(t_len)
+            ],
+            dtype=np.float32,
+        )
 
         ref_idx = max(0, min(t_len - 1, int(ref_frame_index)))
         anc_p68 = plate_pts68[ref_idx]
 
-        ref_r = cv2.resize(ref_np, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32) if ref_np.shape[:2] != (h, w) else ref_np.astype(np.float32)
-        ref_scale = max(1.0, float(np.percentile(ref_r, 99.5))) if is_hdr else 1.0
+        # Detect face on ref_np at NATIVE resolution BEFORE resizing so wide/full-body references (e.g. SC_78 v002)
+        # are cropped to match the plate's face framing instead of shrinking into a tiny head or hitting the chest!
+        ref_nat_f = ref_np.astype(np.float32)
+        rn_h, rn_w = ref_nat_f.shape[:2]
+        ref_scale = max(1.0, float(np.percentile(ref_nat_f, 99.5))) if is_hdr else 1.0
+        ref_nat_u8 = np.clip((ref_nat_f / ref_scale) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        yunet_p = find_yunet_path()
+        yh = cv2.FaceDetectorYN.create(yunet_p, "", (320, 320), 0.45, 0.3, 5000) if (yunet_p and hasattr(cv2, "FaceDetectorYN")) else None
+        yl = cv2.FaceDetectorYN.create(yunet_p, "", (320, 320), 0.20, 0.3, 5000) if (yunet_p and hasattr(cv2, "FaceDetectorYN")) else None
+        ref_box_nat = _detect_face_box_single(ref_nat_u8, yh, yl)
+
+        # Compare plate face framing (from anc_p68) vs native ref face bbox
+        anc_w_span = max(8.0, float(anc_p68[:, 0].max() - anc_p68[:, 0].min()))
+        anc_h_span = max(8.0, float(anc_p68[:, 1].max() - anc_p68[:, 1].min()))
+        plate_face_frac = max(anc_w_span / max(1.0, float(w)), anc_h_span / max(1.0, float(h)))
+
+        ref_r = cv2.resize(ref_nat_f, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32) if ref_nat_f.shape[:2] != (h, w) else ref_nat_f
+        if ref_box_nat is not None:
+            rx0, ry0, rbw, rbh = [float(v) for v in ref_box_nat]
+            ref_face_frac = max(rbw / max(1.0, float(rn_w)), rbh / max(1.0, float(rn_h)))
+            aspect_mismatch = abs((rn_w / max(1.0, float(rn_h))) - (w / max(1.0, float(h)))) > 0.12
+            if (ref_face_frac < 0.38 and plate_face_frac > 0.42) or (ref_face_frac < 0.65 * plate_face_frac) or aspect_mismatch:
+                rcx, rcy = rx0 + 0.5 * rbw, ry0 + 0.5 * rbh
+                # Match plate's relative face-to-canvas scale using crop centered on the detected ref face
+                tgt_crop_h = max(rbh * 1.15, rbh / max(0.35, min(0.85, plate_face_frac)))
+                tgt_crop_w = tgt_crop_h * (float(w) / max(1.0, float(h)))
+                cx0 = max(0, min(rn_w - 8, int(round(rcx - 0.5 * tgt_crop_w))))
+                cy0 = max(0, min(rn_h - 8, int(round(rcy - 0.5 * tgt_crop_h))))
+                cx1 = min(rn_w, max(cx0 + 8, int(round(cx0 + tgt_crop_w))))
+                cy1 = min(rn_h, max(cy0 + 8, int(round(cy0 + tgt_crop_h))))
+                if (cx1 - cx0) >= 32 and (cy1 - cy0) >= 32:
+                    ref_r = cv2.resize(ref_nat_f[cy0:cy1, cx0:cx1], (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+
         ref_u8 = np.clip((ref_r / ref_scale) * 255.0 + 0.5, 0, 255).astype(np.uint8)
-        ref_sol = solve_frames_gnm_v4([ref_u8], gnm_dir=gnm_dir, workers=1, interrupt_cb=interrupt_cb)
-        if len(ref_sol.get("identity", [])) > 0:
-            v_ref = np.asarray(m(
-                identity=ref_sol["identity"][0], expression=ref_sol["expression"][0],
-                rotations=ref_sol["rotations"][0], translation=ref_sol["translation"][0],
-            ), dtype=np.float32)
-            uv_ref, _ = _project_vertices(v_ref, ref_sol["K"][0])
-            ref_p68 = _gnm_uv_to_68(uv_ref)
+        ref_mp68 = _mp_face_pts68(ref_u8)
+        if ref_mp68 is not None:
+            ref_p68 = ref_mp68
         else:
-            ref_p68 = anc_p68.copy()
+            ref_sol = solve_frames_gnm_v4([ref_u8], gnm_dir=gnm_dir, workers=1, interrupt_cb=interrupt_cb)
+            ref_det_ok = int(ref_sol.get("detected_count", [0])[0]) > 0
+            if ref_det_ok and len(ref_sol.get("identity", [])) > 0:
+                v_ref = np.asarray(m(
+                    identity=ref_sol["identity"][0], expression=ref_sol["expression"][0],
+                    rotations=ref_sol["rotations"][0], translation=ref_sol["translation"][0],
+                ), dtype=np.float32)
+                uv_ref, _ = _project_vertices(v_ref, ref_sol["K"][0])
+                cand_p68 = _gnm_uv_to_68(uv_ref)
+                eye_y_c = 0.5 * (float(cand_p68[36:42, 1].mean()) + float(cand_p68[42:48, 1].mean()))
+                mouth_y_c = float(cand_p68[48:68, 1].mean())
+                iod_c = float(np.linalg.norm(cand_p68[36:42].mean(axis=0) - cand_p68[42:48].mean(axis=0)))
+                if mouth_y_c > eye_y_c and iod_c >= 0.05 * float(min(w, h)):
+                    ref_p68 = cand_p68
+                else:
+                    ref_p68 = anc_p68.copy()
+            else:
+                ref_p68 = anc_p68.copy()
+
+            # Pin ref_p68[48:68] to the exact same MediaPipe lip contour definition as plate_pts68
+            ref_mp_lip = _mp_lip_pts20(ref_u8)
+            if ref_mp_lip is not None:
+                ref_eye_y = 0.5 * (float(ref_p68[36:42, 1].mean()) + float(ref_p68[42:48, 1].mean()))
+                if float(ref_mp_lip[:, 1].mean()) > ref_eye_y:
+                    ref_p68[48:68] = ref_mp_lip
 
         # Clean ONLY the inner-lip opening + 0.024*IOD upper-tooth rim via TELEA inpaint + lip-ring
-        # luma cap so ZERO bright upper-tooth slivers bleed into tight 'O' vowels (f46..f50) or closed
-        # bilabials, while preserving 100% of the sculpted outer lip vermilion & skin pores!
-        ref_iod = max(20.0, float(np.linalg.norm(ref_p68[36:42].mean(axis=0) - ref_p68[42:48].mean(axis=0))))
-        ref_in_poly = ref_p68[60:68].copy()
-        ref_in_poly[1:4, 1] -= 0.024 * ref_iod
-        ref_in_mask = np.zeros((h, w), dtype=np.uint8)
-        cv2.fillPoly(ref_in_mask, [np.round(ref_in_poly).astype(np.int32)], 255)
-        if int((ref_in_mask > 0).sum()) > 10:
-            dil_k = max(5, int(round(0.022 * ref_iod)) * 2 + 1)
-            inp_r = max(5, int(round(0.042 * ref_iod)))
-            ref_in_dil = cv2.dilate(ref_in_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k)))
-            lip_guard = np.zeros((h, w), dtype=np.uint8)
-            cv2.fillPoly(lip_guard, [np.round(ref_p68[48:60]).astype(np.int32)], 255)
-            ref_in_dil = cv2.bitwise_and(ref_in_dil, lip_guard)
-            ref_clean_f = (cv2.inpaint(ref_u8, ref_in_dil, inp_r, cv2.INPAINT_TELEA).astype(np.float32) / 255.0) * ref_scale
-            lip_ring = (lip_guard > 0) & (ref_in_dil == 0)
-            if int(lip_ring.sum()) > 20:
-                ring_rgb = ref_r[lip_ring]
-                ring_med = np.median(ring_rgb, axis=0)
-                ring_luma = float(0.2126 * ring_med[0] + 0.7152 * ring_med[1] + 0.0722 * ring_med[2])
-                cl_luma = 0.2126 * ref_clean_f[..., 0] + 0.7152 * ref_clean_f[..., 1] + 0.0722 * ref_clean_f[..., 2]
-                over = np.maximum(cl_luma, 1e-5)
-                scale_cap = np.where(cl_luma > ring_luma * 1.00, (ring_luma * 1.00) / over, 1.0)[..., None]
-                ref_clean_f = ref_clean_f * scale_cap
-                if not is_hdr:
-                    ref_clean_f = np.clip(ref_clean_f, 0.0, 1.0)
-            blur_k = max(3, int(round(0.012 * ref_iod)) * 2 + 1)
-            m_cl = cv2.GaussianBlur(ref_in_dil.astype(np.float32) / 255.0, (blur_k, blur_k), 0)[..., None]
-            ref_work = ref_clean_f * m_cl + ref_r * (1.0 - m_cl)
+        # luma cap when keep_inner_mouth=True (human face/head swaps where real plate teeth fill the
+        # opening). When keep_inner_mouth=False (creature/simian fang refs like SC_78 v003), keep
+        # 100% of ref_r untouched so sculpted upper & lower canine fangs are preserved intact!
+        if keep_inner_mouth:
+            ref_iod = max(20.0, float(np.linalg.norm(ref_p68[36:42].mean(axis=0) - ref_p68[42:48].mean(axis=0))))
+            ref_in_poly = ref_p68[60:68].copy()
+            ref_in_poly[1:4, 1] -= 0.048 * ref_iod
+            ref_in_poly[5:8, 1] += 0.038 * ref_iod
+            ref_in_mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(ref_in_mask, [np.round(ref_in_poly).astype(np.int32)], 255)
+            ref_v_open = float(np.linalg.norm(ref_p68[66] - ref_p68[62]))
+            if int((ref_in_mask > 0).sum()) > 10 and ref_v_open > 0.025 * ref_iod:
+                dil_k = max(5, int(round(0.022 * ref_iod)) * 2 + 1)
+                inp_r = max(5, int(round(0.042 * ref_iod)))
+                ref_in_dil = cv2.dilate(ref_in_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k)))
+                lip_guard = np.zeros((h, w), dtype=np.uint8)
+                cv2.fillPoly(lip_guard, [np.round(ref_p68[48:60]).astype(np.int32)], 255)
+                ref_in_dil = cv2.bitwise_and(ref_in_dil, lip_guard)
+                ref_clean_f = (cv2.inpaint(ref_u8, ref_in_dil, inp_r, cv2.INPAINT_TELEA).astype(np.float32) / 255.0) * ref_scale
+                lip_ring = (lip_guard > 0) & (ref_in_dil == 0)
+                if int(lip_ring.sum()) > 20:
+                    ring_rgb = ref_r[lip_ring]
+                    ring_med = np.median(ring_rgb, axis=0)
+                    ring_luma = float(0.2126 * ring_med[0] + 0.7152 * ring_med[1] + 0.0722 * ring_med[2])
+                    cl_luma = 0.2126 * ref_clean_f[..., 0] + 0.7152 * ref_clean_f[..., 1] + 0.0722 * ref_clean_f[..., 2]
+                    over = np.maximum(cl_luma, 1e-5)
+                    scale_cap = np.where(cl_luma > ring_luma * 1.00, (ring_luma * 1.00) / over, 1.0)[..., None]
+                    ref_clean_f = ref_clean_f * scale_cap
+                    if not is_hdr:
+                        ref_clean_f = np.clip(ref_clean_f, 0.0, 1.0)
+                blur_k = max(3, int(round(0.012 * ref_iod)) * 2 + 1)
+                m_cl = cv2.GaussianBlur(ref_in_dil.astype(np.float32) / 255.0, (blur_k, blur_k), 0)[..., None]
+                ref_work = ref_clean_f * m_cl + ref_r * (1.0 - m_cl)
+            else:
+                ref_work = ref_r
         else:
             ref_work = ref_r
 
@@ -856,18 +1171,27 @@ def build_gnm_v4_lip_proxy(
             pts_t = plate_pts68[i].copy()
             iod_i = max(20.0, float(np.linalg.norm(pts_t[36:42].mean(axis=0) - pts_t[42:48].mean(axis=0))))
             ap_i = float(aps[i])
-            is_closed = ap_i < 0.036
-            is_tight_o = (0.036 <= ap_i < 0.088)
+            thr_mp = 0.032 if keep_inner_mouth else 0.058
+            is_closed = ap_i < (thr_mp if mp_pinned[i] else 0.036)
+            is_tight_o = ((thr_mp <= ap_i < 0.095) if mp_pinned[i] else (0.036 <= ap_i < 0.088))
 
             if is_closed:
                 # 100% flush pinch for closed bilabials (/p/, /b/, /m/) — zero gap, zero tooth leak!
-                snap = float(np.clip((0.036 - ap_i) / 0.015, 0.35, 1.0))
+                thr_c = thr_mp if mp_pinned[i] else 0.036
+                snap = float(np.clip((thr_c - ap_i) / 0.018, 0.45, 1.0))
                 for k in range(3):
                     mid_y = 0.5 * (pts_t[61 + k, 1] + pts_t[67 - k, 1])
                     pts_t[61 + k, 1] = pts_t[61 + k, 1] * (1.0 - snap) + mid_y * snap
                     pts_t[67 - k, 1] = pts_t[67 - k, 1] * (1.0 - snap) + mid_y * snap
 
-            dst_p68 = rmp._anatomy_preserving_target_pts(ref_p68, anc_p68, pts_t)
+            if keep_inner_mouth:
+                # Human face/head swap: map ALL 68 landmarks 1:1 onto the plate's exact 3D pose,
+                # scale, perspective, eye gaze, jaw contour, and lip shape (~0 px offset!).
+                dst_p68 = pts_t.copy()
+            else:
+                # Creature/simian muzzle swap (e.g. SC_78 v003): preserve reference muzzle & fang
+                # proportions while tracking plate 3D yaw foreshortening and lip motion.
+                dst_p68 = rmp._anatomy_preserving_target_pts(ref_p68, anc_p68, pts_t)
             dst_p80 = _extend_pts68_crown_and_chin(dst_p68, w, h)
             warped = rmp.warp_face_float32(ref_work, ref_p80, dst_p80, simplices)
 
@@ -902,7 +1226,7 @@ def build_gnm_v4_lip_proxy(
             else:
                 # Tight 'O' (0.036..0.075): zero dilation bloat so dark oval matches plate 1:1!
                 # Open speech/teeth (>= 0.075): smooth ramp up to eff_in_exp for crisp live teeth!
-                exp_i = 0.0 if ap_i < 0.075 else eff_in_exp * float(np.clip((ap_i - 0.075) / 0.045, 0.0, 1.0))
+                exp_i = 0.0 if ap_i < (0.11 if mp_pinned[i] else 0.075) else eff_in_exp * float(np.clip((ap_i - (0.11 if mp_pinned[i] else 0.075)) / 0.055, 0.0, 1.0))
                 in_m, v_open = rmp.build_inner_mouth_mask(
                     pts_t, w, h,
                     expand_px=exp_i,
@@ -918,18 +1242,29 @@ def build_gnm_v4_lip_proxy(
             if keep_inner_mouth and float(in_m.max()) > 1e-4:
                 warped = warped * (1.0 - in_m[..., None]) + plate_np[i] * in_m[..., None]
 
+            hull_pts = np.vstack([dst_p80[0:17], dst_p80[68:75][::-1], dst_p80[75:80]]).astype(np.int32)
+            face_hull = np.zeros((h, w), dtype=np.float32)
+            cv2.fillConvexPoly(face_hull, cv2.convexHull(hull_pts), 1.0)
+            blend_color_strength = max(0.88, exp_amt) if exp_amt > 1e-4 else 0.0
             if use_user_mask:
-                m_raw = mask_np[min(i, len(mask_np) - 1)]
+                m_raw = np.clip(mask_np[min(i, len(mask_np) - 1)].astype(np.float32), 0.0, 1.0)
+                m_base = m_raw * face_hull
+                base_area = float((m_base > 0.5).sum())
+                inset_px = max(6, min(14, int(round(max(float(mask_feather_px), 8.0) * 0.75))))
+                k_ins = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inset_px + 1, 2 * inset_px + 1))
+                m_ero = cv2.erode((m_raw > 0.5).astype(np.uint8), k_ins).astype(np.float32)
+                m_ins = m_ero * face_hull
+                if base_area > 0.0 and float((m_ins > 0.5).sum()) >= 0.40 * base_area:
+                    blend_m = m_ins
+                else:
+                    blend_m = m_base
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, m_raw, feather_px=max(float(mask_feather_px), 14.0), color_strength=0.0,
+                    plate_np[i], warped, blend_m, feather_px=max(float(mask_feather_px), 24.0), color_strength=blend_color_strength,
                 )
             else:
-                # Build an automatic smooth forehead-inclusive face oval so unmasked runs blend seamlessly too
-                hull_pts = np.vstack([dst_p80[0:17], dst_p80[68:75][::-1]]).astype(np.int32)
-                auto_m = np.zeros((h, w), dtype=np.float32)
-                cv2.fillConvexPoly(auto_m, cv2.convexHull(hull_pts), 1.0)
+                # Smooth forehead-inclusive face oval strictly confined inside valid warped triangles
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, auto_m, feather_px=max(float(mask_feather_px), 16.0), color_strength=0.0,
+                    plate_np[i], warped, face_hull, feather_px=max(float(mask_feather_px), 24.0), color_strength=blend_color_strength,
                 )
 
         return (proxy_out if is_hdr else np.clip(proxy_out, 0.0, 1.0)), inner_out, {

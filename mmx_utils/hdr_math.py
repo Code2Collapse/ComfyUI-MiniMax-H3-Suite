@@ -321,22 +321,24 @@ def guided_upsample(gain_lo: torch.Tensor, guide_hi: torch.Tensor, radius: int =
 def gain_map_join(draft_lin: torch.Tensor, regen_srgb: torch.Tensor, eps: float = 1e-3, radius: int = 4,
                   guide_eps: float = 1e-3):
     """Draft-resolution linear HDR + the Regenerate 4K output (sRGB) -> 4K linear HDR.
-    regen_lin = sRGB decode of the 4K frames; gain = hdr / max(downscale(regen_lin), eps) per channel; the gain is
-    upsampled with a guided filter on the 4K luma (in log2, so edges in shadows and highlights weigh alike); out =
-    regen_lin * gain. Both IMAGE [B, H, W, 3]; returns (hdr_4k, report). Nothing is clamped to 1."""
+    Uses scalar log-luma gain upsampled with a guided filter on 4K luma so saturated HDR primaries
+    (e.g. pure red fire) never explode in complementary channels."""
     if draft_lin.shape[0] != regen_srgb.shape[0]:
         raise ValueError(f"frame counts differ: draft HDR {draft_lin.shape[0]}, Regenerate output "
                          f"{regen_srgb.shape[0]} - trim them to the same frames first")
-    hdr = draft_lin[..., :3].float().permute(0, 3, 1, 2)
-    regen_lin = srgb_to_linear(regen_srgb[..., :3].float()).permute(0, 3, 1, 2)
+    hdr = torch.nan_to_num(draft_lin[..., :3].float(), nan=0.0, posinf=16384.0, neginf=0.0).clamp_min(0.0).permute(0, 3, 1, 2)
+    regen_lin = srgb_to_linear(regen_srgb[..., :3].float().clamp(0.0, 1.0)).permute(0, 3, 1, 2)
     h, w = hdr.shape[-2:]
-    down = torch.nn.functional.interpolate(regen_lin, size=(h, w), mode="area")
-    gain_lo = hdr / down.clamp_min(float(eps))
+    y_hdr = luma709(hdr.permute(0, 2, 3, 1))[:, None]
+    down_lin = torch.nn.functional.interpolate(regen_lin, size=(h, w), mode="area")
+    y_down = luma709(down_lin.permute(0, 2, 3, 1))[:, None]
+    log_gain_lo = torch.log2((y_hdr + float(eps)) / (y_down + float(eps))).clamp(-6.0, 10.0)
     guide = torch.log2(luma709(regen_lin.permute(0, 2, 3, 1)).clamp_min(1e-4))[:, None]
-    gain_hi = guided_upsample(gain_lo, guide, radius, guide_eps).clamp_min(0.0)
+    log_gain_hi = guided_upsample(log_gain_lo, guide, radius, guide_eps).clamp(-6.0, 10.0)
+    gain_hi = torch.exp2(log_gain_hi)
     out = (regen_lin * gain_hi).permute(0, 2, 3, 1).contiguous()
     rep = (f"gain-map join: draft {w}x{h} HDR + Regenerate {regen_lin.shape[-1]}x{regen_lin.shape[-2]} -> linear HDR; "
-           f"gain range {float(gain_lo.min()):.3g}..{float(gain_lo.max()):.3g}; output max "
+           f"gain range {float(torch.exp2(log_gain_lo).min()):.3g}..{float(torch.exp2(log_gain_lo).max()):.3g}; output max "
            f"{float(out.max()):.4g}x white (not clamped)")
     return out, rep
 
@@ -484,14 +486,20 @@ def dual_end_creative_hdr_32bit(
     r_ch, g_ch, b_ch = base_s[..., 0], base_s[..., 1], base_s[..., 2]
     rg_max = torch.maximum(r_ch, g_ch)
     rb_max = torch.maximum(r_ch, b_ch)
+    # Step 3: Chroma-key screen guard (gated by local spatial flatness so textured Peacock velvet/plumage is spared)
+    s_bchw = base_s.permute(0, 3, 1, 2)
+    loc_rng_key = (torch.nn.functional.max_pool2d(s_bchw, 5, 1, 2) + torch.nn.functional.max_pool2d(-s_bchw, 5, 1, 2)).amax(dim=1)
+    flat_bg = torch.clamp((0.06 - loc_rng_key) / 0.04, 0.0, 1.0)
     blue_key = (
         torch.clamp((b_ch - 1.55 * rg_max - 0.18) / 0.14, 0.0, 1.0)
-        * torch.clamp((0.48 - y_srgb) / 0.12, 0.0, 1.0)
+        * torch.clamp((0.65 - y_srgb) / 0.15, 0.0, 1.0)
+        * flat_bg
     )
     # Guard flat saturated studio green-screen backdrops (high G, very low R & B, non-white)
     green_key = (
         torch.clamp((g_ch - 1.75 * rb_max - 0.22) / 0.15, 0.0, 1.0)
-        * torch.clamp((0.25 - rb_max) / 0.12, 0.0, 1.0)
+        * torch.clamp((0.30 - rb_max) / 0.12, 0.0, 1.0)
+        * flat_bg
     )
     non_key = (1.0 - torch.maximum(blue_key, green_key)).clamp(0.0, 1.0)
 

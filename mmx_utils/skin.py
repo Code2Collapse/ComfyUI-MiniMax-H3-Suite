@@ -129,7 +129,7 @@ def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], 
 
 
 def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,
-                 seed: int) -> tuple[torch.Tensor, float]:
+                 seed: int, grain_mask: torch.Tensor | None = None) -> tuple[torch.Tensor, float]:
     """Grain shaped by the plate's luma-dependent noise level, scaled so the result's b0 RMS in the region
     reaches the plate's. Calibrated on b0 itself: the median-residual NLF also counts structure, so using its
     difference directly added only a fraction of what the plate has (measured on the NASA plate, 2026-12-14)."""
@@ -150,7 +150,8 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
     if unit <= 1e-8:
         return result, 0.0
     k = need / unit
-    return result[..., :3].float() + g * k * region[..., None], need
+    gm = region if grain_mask is None else grain_mask.float().clamp(0, 1)
+    return result[..., :3].float() + g * k * gm[..., None], need
 
 
 def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
@@ -240,7 +241,8 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     info["colour_shift_8bit"] = shift
 
     if grain:                                                     # 5: fresh grain up to the plate's b0
-        out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed))
+        out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed),
+                                  grain_mask=alpha.float().clamp(0, 1))
         info["grain_added_b0_rms"] = round(added, 5)
 
     a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted
@@ -256,8 +258,8 @@ def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor) -> torch.Tens
     its highlights (L9.564). The ceiling follows the PLATE only: the generated crop comes from the float Lanczos
     resize, whose ringing overshoots 1.0 on SDR footage (review: up to 1.10), and the old code clamped that away.
     SDR plates: the old clamp(0, 1), bit for bit."""
-    lo = min(0.0, float(p.min()) if p.numel() else 0.0)
-    hi = max(1.0, float(p.max()) if p.numel() else 1.0)
+    lo = min(0.0, float(p.min()) if p.numel() else 0.0, float(gen.min()) if gen.numel() else 0.0)
+    hi = max(1.0, float(p.max()) if p.numel() else 1.0, float(gen.max()) if gen.numel() else 1.0)
     res = res.clamp(lo, hi)
     if gen.shape[-1] > 3:
         res = torch.cat([res, gen[..., 3:].float().clamp(0, 1)], dim=-1)
@@ -286,15 +288,22 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
     """Every frame, inside its box, at plate size. fresh_grain off = the same seed every frame."""
     res = out.clone()
     infos = []
+    ih, iw = int(out.shape[1]), int(out.shape[2])
     for i, b in enumerate(boxes):
         _c2c_interrupt_check()  # L9.525 Stop button
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(iw, x + w), min(ih, y + h)
+        if x1 <= x0 or y1 <= y0:
+            infos.append({"frame": i, "skipped": "out_of_bounds"})
+            continue
+        sx0, sy0, sx1, sy1 = x0 - x, y0 - y, x1 - x, y1 - y
         seed = int(grain_seed) + (i if fresh_grain else 0)
-        pl = plate[i, y:y + h, x:x + w].to(out.device)          # L9.564: only this frame's box goes to the device
-        new, info = skin_frame(out[i, y:y + h, x:x + w], pl, alphas[i], mode,
+        pl = plate[i, y0:y1, x0:x1].to(out.device)          # L9.564: only this frame's box goes to the device
+        a_sub = alphas[i][sy0:sy1, sx0:sx1]
+        new, info = skin_frame(out[i, y0:y1, x0:x1], pl, a_sub, mode,
                                strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
                                seed=seed, flow_fn=flow_fn)
-        res[i, y:y + h, x:x + w] = new
+        res[i, y0:y1, x0:x1] = new
         info["frame"] = i
         infos.append(info)
     return res, infos

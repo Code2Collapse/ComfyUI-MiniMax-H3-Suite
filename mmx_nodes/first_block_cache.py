@@ -296,7 +296,17 @@ class MiniMaxH3_FirstBlockCache(io.ComfyNode):
                 f"have a tail to reuse, but this model has {block_count}.")
 
         options = getattr(model, "model_options", {}) or {}
+        if options.get("spectrum_h3_binding") is not None:
+            raise ValueError(
+                "H3 First-Block Cache cannot run together with Spectrum Apply MiniMax H3. "
+                "Use only one acceleration node."
+            )
         transformer_options = options.get("transformer_options", {}) or {}
+        if transformer_options.get("spectrum_h3_active"):
+            raise ValueError(
+                "H3 First-Block Cache cannot run together with Spectrum Apply MiniMax H3. "
+                "Use only one acceleration node."
+            )
         for key, other in CONFLICTS.items():
             if key in transformer_options:
                 raise ValueError(

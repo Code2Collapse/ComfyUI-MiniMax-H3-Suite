@@ -69,6 +69,7 @@ function updateHeader(st) {
     st.line1.textContent = "Run the node to see the window plan";
     st.line2.textContent = "";
     st.pill.textContent = "—";
+    st.pill.classList.remove("c2c-ui-chart__pill--ok");
     return;
   }
   const p = st.plan;
@@ -166,7 +167,7 @@ function draw(st) {
   const s = wins[Math.min(st.sel, wins.length - 1)];
   st.info.textContent =
     `#${s.index}  ${s.start}-${s.end} (${s.frames}f)  ·  ${s.latent_rows} rows  ` +
-    `·  rope ${s.rope_offset.toFixed(2)}` + (s.short_tail ? "  ·  SHORT TAIL" : "");
+    `·  rope ${Number.isFinite(s.rope_offset) ? s.rope_offset.toFixed(2) : "—"}` + (s.short_tail ? "  ·  SHORT TAIL" : "");
   if (st._lastPlotH !== cssH) {
     st._lastPlotH = cssH;
     st.node?.setDirtyCanvas?.(true, true);
@@ -262,7 +263,7 @@ function build(node) {
   st.paint = () => draw(st);
 
   const panelWidget = mountPanel(node, "mmx_context_view", root, { minHeight: MIN_H });
-  panelWidget.computeSize = (w) => [w, CHROME_H + plotHeight(st) + 8];
+  panelWidget.computeSize = (w) => [Number.isFinite(w) ? w : (node.size?.[0] || 380), CHROME_H + plotHeight(st) + 8];
   panelWidget.onPanelResize = () => st.paint();
   st.zoomOff = installZoomRepaint(node, () => st.paint(), "_c2cW6Zoom");
 

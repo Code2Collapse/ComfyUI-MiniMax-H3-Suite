@@ -424,15 +424,16 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 f"NOTE: {100 * outside:.0f}% of the drawn face line points lie outside the mask. H3 keeps the plate "
                 "there, so those lines cannot move anything."
                 + (" Choose swap_scope lower_face if the chin must move." if swap_scope == "lips" and drive_jaw else ""))
+        eff_gate = min(float(confidence_gate), 0.05)
         if swap_scope in ("face", "head", "person") and not has_pupils(
-                kps, confidence_gate):
+                kps, eff_gate):
             lines.append(
                 "No pupils in this pose: eye DIRECTION will not be driven. The "
                 "eyes still blink and squint from the lid contours, but they "
                 "will not look where the dupe looks. Pupils need an "
                 "OpenPose-family face detection (70 face points, not 68).")
         if swap_scope in FACE_SCOPES and not has_face(
-                kps, confidence_gate):
+                kps, eff_gate):
             lines.append(
                 "WARNING: this scope needs face landmarks and none passed the "
                 "gate, so nothing will drive the expression. Check the "

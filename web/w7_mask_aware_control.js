@@ -75,7 +75,7 @@ function channels(node) {
 function regime(preserved, softness) {
   if (preserved >= 0.999) {
     return {
-      tone: "error",
+      tone: "danger",
       title: "the fix is switched off",
       body:
         "preserved_strength is 1.0, so the mask is ignored and the control " +
@@ -252,7 +252,7 @@ function build(node) {
   chart.el.querySelector(".c2c-ui-chart__plot-wrap").style.height = "150px";
 
   let need = PANEL_MIN;
-  panelWidget.computeSize = (w) => [w, need + 2 * PANEL_MARGIN];
+  panelWidget.computeSize = (w) => [Number.isFinite(w) ? w : (node.size?.[0] || 380), need + 2 * PANEL_MARGIN];
   if (panelWidget.options) panelWidget.options.getMinHeight = () => need + 2 * PANEL_MARGIN;
   st.fit = () => {
     if (st.dead || app?.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;

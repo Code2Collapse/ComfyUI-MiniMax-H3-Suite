@@ -329,6 +329,18 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
         out["img"].add_(skip, alpha=self.strength * self._sched)
         return out
 
+    def cleanup(self):
+        self._region_rows = None
+        self._lip_rows = None
+        self._lip_frame_weights = None
+        self._gate = None
+        self._gate_key = None
+        self._denoise_mask = None
+        self.control_stream = None
+        self.pristine_stream = None
+        if hasattr(super(), "cleanup"):
+            super().cleanup()
+
 
 class MiniMaxH3_MaskAwareControlNet(io.ComfyNode):
     @classmethod

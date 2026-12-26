@@ -113,6 +113,7 @@ function updateHeader(st) {
   if (!st.plan?.boxes?.length) {
     st.summary.textContent = "Run the node to see its crop plan";
     st.pill.textContent = "—";
+    st.pill.classList.remove("c2c-ui-chart__pill--ok");
     return;
   }
   const plan = st.plan;
@@ -300,7 +301,7 @@ function buildDom(node) {
   syncLegendColours(st, planPalette(root));
 
   const panelWidget = mountPanel(node, "mmx_crop_plan_view", root, { minHeight: MIN_H });
-  panelWidget.computeSize = (w) => [w, node._mmxW5Collapsed ? 0 : MIN_H + 8];
+  panelWidget.computeSize = (w) => [Number.isFinite(w) ? w : (node.size?.[0] || 380), node._mmxW5Collapsed ? 0 : MIN_H + 8];
   panelWidget.onPanelResize = () => st.paint();
   st.zoomOff = installZoomRepaint(node, () => st.paint(), "_c2cW5Zoom");
 

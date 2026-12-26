@@ -223,8 +223,15 @@ def retention_for_sigma(sigma: float) -> float:
 
 # ── profile measurement ────────────────────────────────────────────────────
 
-def _band_index(luma: torch.Tensor) -> torch.Tensor:
-    return (luma.clamp(0.0, 1.0) * N_BANDS).long().clamp(0, N_BANDS - 1)
+def _norm_luma_01(luma: torch.Tensor, luma_peak: float = 1.0) -> torch.Tensor:
+    if float(luma_peak) <= 1.001:
+        return luma.clamp(0.0, 1.0)
+    denom = max(math.log1p(float(luma_peak)), 1e-6)
+    return (torch.log1p(luma.clamp_min(0.0)) / denom).clamp(0.0, 1.0)
+
+
+def _band_index(luma: torch.Tensor, luma_peak: float = 1.0) -> torch.Tensor:
+    return (_norm_luma_01(luma, luma_peak) * N_BANDS).long().clamp(0, N_BANDS - 1)
 
 
 def _fill_bands(vals: list[float | None]) -> list[float]:
@@ -253,6 +260,7 @@ def measure_profile(
     images: torch.Tensor,
     select: torch.Tensor,
     sigma_override: dict[str, float] | None = None,
+    luma_peak: float | None = None,
 ) -> dict[str, Any]:
     """Grain profile of ``images`` [B,H,W,>=3] on ``select`` [B,H,W] bool pixels.
 
@@ -301,8 +309,13 @@ def measure_profile(
         sel[:, -border:] = False
         sel[:, :, :border] = False
         sel[:, :, -border:] = False
-    bands = _band_index(den_luma)
-    out: dict[str, Any] = {"pixels": int(sel.sum()), "components": {}}
+    if luma_peak is not None:
+        peak = float(luma_peak) if float(luma_peak) > 1.001 else 1.0
+    else:
+        max_dl = float(den_luma.max().item()) if den_luma.numel() else 0.0
+        peak = max_dl if max_dl > 1.001 else 1.0
+    bands = _band_index(den_luma, peak)
+    out: dict[str, Any] = {"pixels": int(sel.sum()), "luma_peak": round(peak, 6), "components": {}}
     for ci, name in enumerate(_COMPONENTS):
         r_c = res[:, ci]
         if sigma_override is not None and name in sigma_override:
@@ -349,11 +362,11 @@ def measure_profile(
 
 # ── synthesis ──────────────────────────────────────────────────────────────
 
-def _interp_bands(luma: torch.Tensor, band_vals: list[float]) -> torch.Tensor:
+def _interp_bands(luma: torch.Tensor, band_vals: list[float], luma_peak: float = 1.0) -> torch.Tensor:
     """Piecewise-linear lookup between band CENTRES; flat beyond the ends."""
     centres = (torch.arange(N_BANDS, dtype=torch.float32, device=luma.device) + 0.5) / N_BANDS
     vals = torch.tensor(band_vals, dtype=torch.float32, device=luma.device)
-    pos = ((luma.clamp(0.0, 1.0) - centres[0]) * N_BANDS).clamp(0.0, N_BANDS - 1.0)
+    pos = ((_norm_luma_01(luma, luma_peak) - centres[0]) * N_BANDS).clamp(0.0, N_BANDS - 1.0)
     lo = pos.floor().long().clamp(0, N_BANDS - 1)
     hi = (lo + 1).clamp(max=N_BANDS - 1)
     t = pos - lo.float()
@@ -387,6 +400,7 @@ def synthesize_grain(
     luma_cpu = reference_luma.detach().float().cpu()
     frames = []
     static = None
+    peak = float(plate_profile.get("luma_peak", 1.0))
     for i in range(b):
         _c2c_interrupt_check()  # L9.525 Stop button
         if not temporal and static is not None:
@@ -398,7 +412,7 @@ def synthesize_grain(
             )  # [H,W,3]
             if not temporal:
                 static = unit
-        amp = torch.stack([_interp_bands(luma_cpu[i], missing[c]) for c in _COMPONENTS], dim=-1)
+        amp = torch.stack([_interp_bands(luma_cpu[i], missing[c], luma_peak=peak) for c in _COMPONENTS], dim=-1)
         frames.append(from_opponent(unit * amp))
     return torch.stack(frames, dim=0)
 
@@ -460,12 +474,16 @@ def grain_match(
 
     outside = a <= 0.0
     inside = mask > 0.5
-    plate_prof = measure_profile(plate, outside)
+    p_max = float(plate[..., :3].max().item()) if plate.numel() else 0.0
+    g_max = float(generated[..., :3].max().item()) if generated.numel() else 0.0
+    raw_peak = max(p_max, g_max)
+    shared_peak = raw_peak if raw_peak > 1.001 else 1.0
+    plate_prof = measure_profile(plate, outside, luma_peak=shared_peak)
     if plate_prof["pixels"] < MIN_BAND_PIXELS:
         return generated, zeros, {"skipped": "no plate pixels outside the mask to measure grain on",
                                   "plate": plate_prof}
     sizes = {c: plate_prof["components"][c]["sigma_px"] for c in _COMPONENTS}
-    gen_prof = measure_profile(generated, inside, sigma_override=sizes)
+    gen_prof = measure_profile(generated, inside, sigma_override=sizes, luma_peak=shared_peak)
     missing: dict[str, list[float]] = {}
     for c in _COMPONENTS:
         p = plate_prof["components"][c]["band_std"]

@@ -50,13 +50,21 @@ def _luma(img_nchw: torch.Tensor) -> torch.Tensor:
     return (0.2126 * img_nchw[:, 0:1] + 0.7152 * img_nchw[:, 1:2] + 0.0722 * img_nchw[:, 2:3])
 
 
+def _perceptual_luma_proxy(img_nchw: torch.Tensor) -> torch.Tensor:
+    """Fixed-scale perceptual luma proxy in [0, 1] so a single 100x HDR glint never crushes dark feathers."""
+    y = _luma(img_nchw).clamp_min(0.0)
+    if float(y.max().item()) > 1.001:
+        return torch.log1p(y * 4.0) / math.log1p(4.0 * 16.0)
+    return y.clamp(0.0, 1.0)
+
+
 def _structure_coherence(img_nchw: torch.Tensor) -> torch.Tensor:
     """Structure-tensor orientation coherence [N, 1, H, W] in [0, 1].
 
     Returns ~1.0 along aligned linear structures (feather barbules, fur shafts, covert bars)
     and ~0.0 on flat sky or isotropic grain/noise.
     """
-    y = _luma(img_nchw)
+    y = _perceptual_luma_proxy(img_nchw)
     # 3x3 Scharr gradients
     kx = torch.tensor([[-3.0, 0.0, 3.0], [-10.0, 0.0, 10.0], [-3.0, 0.0, 3.0]],
                       device=y.device, dtype=y.dtype).view(1, 1, 3, 3) / 32.0
@@ -81,9 +89,7 @@ def _structure_coherence(img_nchw: torch.Tensor) -> torch.Tensor:
 
 def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80) -> torch.Tensor:
     """Detect pixels bordering bright backlit sky/highlights [N, 1, H, W] in [0, 1]."""
-    y = _luma(img_nchw)
-    if float(y.max().item()) > 1.001:
-        y = torch.log1p(y.clamp_min(0.0)) / torch.log1p(y.max().clamp_min(1.0))
+    y = _perceptual_luma_proxy(img_nchw)
     bright = ((y - float(threshold)) / max(0.05, 1.0 - float(threshold))).clamp(0.0, 1.0)
     # Dilate bright highlight region by 5px so adjacent dark feather rims are protected
     near_bright = F.max_pool2d(F.pad(bright, (4, 4, 4, 4), mode="replicate"), kernel_size=9, stride=1)
@@ -98,14 +104,13 @@ def _compute_flow_and_occ(prev_hwc: np.ndarray, curr_hwc: np.ndarray) -> tuple[n
         import cv2
     except Exception:  # noqa: BLE001
         return None
-    # Log-compress HDR inputs so DIS/Farneback flow tracks highlight texture instead of clamping at 1.0.
-    y0 = 0.2126 * prev_hwc[..., 0] + 0.7152 * prev_hwc[..., 1] + 0.0722 * prev_hwc[..., 2]
-    y1 = 0.2126 * curr_hwc[..., 0] + 0.7152 * curr_hwc[..., 1] + 0.0722 * curr_hwc[..., 2]
-    peak = max(float(y0.max()), float(y1.max()))
-    if peak > 1.001:
-        denom = max(1e-6, float(np.log1p(peak)))
-        y0 = np.log1p(np.maximum(y0, 0.0)) / denom
-        y1 = np.log1p(np.maximum(y1, 0.0)) / denom
+    # Fixed-scale perceptual log compression so one 100x glint never squashes dark feathers into 28 uint8 levels.
+    y0 = np.maximum(0.0, 0.2126 * prev_hwc[..., 0] + 0.7152 * prev_hwc[..., 1] + 0.0722 * prev_hwc[..., 2])
+    y1 = np.maximum(0.0, 0.2126 * curr_hwc[..., 0] + 0.7152 * curr_hwc[..., 1] + 0.0722 * curr_hwc[..., 2])
+    if max(float(y0.max()), float(y1.max())) > 1.001:
+        denom = float(np.log1p(4.0 * 16.0))
+        y0 = np.log1p(y0 * 4.0) / denom
+        y1 = np.log1p(y1 * 4.0) / denom
     g0 = np.clip(y0 * 255.0, 0, 255).astype(np.uint8)
     g1 = np.clip(y1 * 255.0, 0, 255).astype(np.uint8)
 
@@ -158,7 +163,8 @@ def _warp_nchw(x_1chw: torch.Tensor, flow_bwd_hw2: np.ndarray) -> torch.Tensor:
     gx = 2.0 * ((xx + fl[..., 0]) / max(1.0, float(w - 1))) - 1.0
     gy = 2.0 * ((yy + fl[..., 1]) / max(1.0, float(h - 1))) - 1.0
     grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)
-    return F.grid_sample(x_1chw.float(), grid, mode="bicubic", padding_mode="border", align_corners=True)
+    mode = "bilinear" if float(x_1chw.abs().max().item()) > 1.01 else "bicubic"
+    return F.grid_sample(x_1chw.float(), grid, mode=mode, padding_mode="border", align_corners=True)
 
 
 def process_micro_detail_lock(

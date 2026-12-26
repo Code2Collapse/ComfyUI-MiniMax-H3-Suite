@@ -289,6 +289,8 @@ def hard_keyframes(latent, vae, images, positions, indexing="1-based", crop="dis
                          "with H3 Set AV Noise Mask, or clear it, before adding keyframes.")
     vmask = ex_v.float().clone() if ex_v is not None else torch.ones((1, 1, t, h, w))
     amask = ex_a.float().clone() if ex_a is not None else torch.ones((1, 1, 2, int(a.shape[-1])))
+    if vmask.ndim == 5 and vmask.shape[1] > 1:
+        vmask = vmask[:, :1]
     if tuple(vmask.shape) != (1, 1, t, h, w):
         raise ValueError(f"{what}: the incoming video mask {tuple(vmask.shape)} does not match the latent "
                          f"{(1, 1, t, h, w)}.")

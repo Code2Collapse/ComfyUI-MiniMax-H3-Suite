@@ -1256,7 +1256,7 @@ class WindowsWrapper:
                     model = guider.model_patcher.model
                     model.latent_shapes = latent_shapes
                     x0 = model.process_latent_in(comfy.utils.pack_latents([out_v, out_a])[0])
-                    callback(min(steps - 1, (wi + 1) * steps // len(windows) - 1), x0, x0, steps)
+                    callback(max(0, min(steps - 1, (wi + 1) * steps // max(1, len(windows)) - 1)), x0, x0, steps)
         finally:
             guider.conds = base_conds
         return comfy.utils.pack_latents([out_v, out_a])[0]
