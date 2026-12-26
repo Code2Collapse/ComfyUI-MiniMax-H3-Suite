@@ -125,22 +125,37 @@ def draft_size(preset, src_w, src_h):
 
 
 def output_size(resolution, width, height):
-    """(computed W, computed H, kept W, kept H) for a draft of width x height."""
+    """(computed W, computed H, kept W, kept H) for a draft of width x height.
+
+    Keeps the canonical 16:9 (or 9:16 portrait) preset sizes when input aspect is within 6% of 16:9;
+    otherwise preserves the input aspect ratio at the preset's pixel budget (snapped to 32 px).
+    """
     if resolution not in RESOLUTIONS:
         raise ValueError(f"resolution must be one of {', '.join(RESOLUTIONS)}, got {resolution!r}")
     w, h, keep = RESOLUTIONS[resolution]
-    if height > width:
-        return h, w, keep, w
-    return w, h, w, keep
+    src_w = max(1, int(width))
+    src_h = max(1, int(height))
+    src_ar_long = max(src_w, src_h) / min(src_w, src_h)
+    target_ar_16_9 = 16.0 / 9.0
+    if abs(src_ar_long - target_ar_16_9) / target_ar_16_9 <= 0.06:
+        if src_h > src_w:
+            return h, w, keep, w
+        return w, h, w, keep
+    area = float(w * h)
+    ar = float(src_w) / float(src_h)
+    tw = max(32, int(round(math.sqrt(area * ar) / 32.0)) * 32)
+    th = max(32, int(round(math.sqrt(area / ar) / 32.0)) * 32)
+    return tw, th, tw, th
 
 
 def upscale_passes(lat_w, lat_h, resolution):
     """[(W, H), ...] target sizes in px for the upscaler passes, plus (computed W, H, kept W, H).
     A target above 2K (oriented) from an input below it goes through 2K first (upstream rule)."""
-    tw, th, kw, kh = output_size(resolution, lat_w * 16, lat_h * 16)
-    cap_w, cap_h = orient(UPSCALER_MAX[:2], tw, th)
+    src_w, src_h = lat_w * 16, lat_h * 16
+    tw, th, kw, kh = output_size(resolution, src_w, src_h)
+    cap_w, cap_h = output_size("2k", src_w, src_h)[:2]
     steps = []
-    if th * tw > cap_w * cap_h and lat_h * lat_w * 256 < cap_w * cap_h:
+    if th * tw > cap_w * cap_h and src_h * src_w < cap_w * cap_h:
         steps.append((cap_w, cap_h))
     steps.append((tw, th))
     return steps, (tw, th, kw, kh)

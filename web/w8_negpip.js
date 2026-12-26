@@ -179,7 +179,7 @@ function build(node) {
     const headH = st.rows > 0 ? 18 : 0;
     const tableH = headH + Math.min(st.rows, MAX_ROWS) * rowH;
     const capH = 22;
-    return [w, 18 + tableH + capH + 4];
+    return [Number.isFinite(w) ? w : (node.size?.[0] || 380), 18 + tableH + capH + 4];
   };
 
   const repaint = () => rebuild(st, node);
@@ -195,10 +195,11 @@ function build(node) {
     };
   }
   const termsW = widgetByName(node, "terms");
-  if (termsW?.element) {
+  const termsEl = termsW?.inputEl || termsW?.element;
+  if (termsEl) {
     const onInput = () => repaint();
-    termsW.element.addEventListener("input", onInput);
-    st.detach = () => termsW.element.removeEventListener("input", onInput);
+    termsEl.addEventListener("input", onInput);
+    st.detach = () => termsEl.removeEventListener("input", onInput);
   }
 
   chainOnRemoved(node, () => {

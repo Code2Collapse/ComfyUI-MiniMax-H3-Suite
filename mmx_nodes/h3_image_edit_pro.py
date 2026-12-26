@@ -454,7 +454,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
             elif idx == 1:
                 r2s = float(max(0.0, min(1.0, ref2_strength)))
                 if r2s <= 0.01:
-                    if len(vision_images) > 1:
+                    if ref_image_3 is None and ref_image_4 is None and len(vision_images) > 1:
                         vision_images.pop(1)
                     continue
                 z_ref = z if r2s >= 0.99 else (z * r2s + _blur_latent_on_manifold(z, factor=8) * (1.0 - r2s))

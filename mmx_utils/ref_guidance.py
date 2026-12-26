@@ -96,7 +96,8 @@ class ReferenceGuidance:
             self.stats["passed"] += 1
             return executor(x, timestep, context, transformer_options, minimax_payload=minimax_payload, **kwargs)
         # no-ref first, then the real pass, so transformer_options["minimax_h3_layout"] ends as the full layout
-        out_noref = executor(x, timestep, context, transformer_options, minimax_payload=noref, **kwargs)
+        noref_opts = dict(transformer_options or {}, mmx_ref_guidance_noref=True)
+        out_noref = executor(x, timestep, context, noref_opts, minimax_payload=noref, **kwargs)
         if isinstance(out_noref, (list, tuple)):
             out_noref = [t.clone() for t in out_noref]         # core may reuse buffers under malloc graphs
         else:

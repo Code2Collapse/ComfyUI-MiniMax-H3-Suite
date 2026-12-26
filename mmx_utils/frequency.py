@@ -170,7 +170,7 @@ def detail_reinject_frame(
     if mode.lower() == "subtract":
         combined = lf_g + (p - lf)
     else:
-        safe = torch.where(lf >= 0.0, lf + float(eps), lf - float(eps))
+        safe = torch.where(lf >= 0.0, lf.clamp_min(float(eps)), lf.clamp_max(-float(eps)))
         combined = lf_g * (p / safe)
     target = g + (combined - g) * float(strength)
     out = g.clone()

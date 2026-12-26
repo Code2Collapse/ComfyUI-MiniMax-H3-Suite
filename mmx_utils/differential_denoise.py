@@ -196,6 +196,7 @@ def dual_clock_step_mask(
     motion_lock_bias: float = 0.0,
     t_linear: float | None = None,
     latent_shapes: list[torch.Size] | tuple[torch.Size, ...] | None = None,
+    snap_2x2_tokens: bool = False,
 ) -> torch.Tensor:
     """Time-to-Move (TTM, arXiv 2025) Dual-Clock regional per-step denoise mask.
 
@@ -206,8 +207,10 @@ def dual_clock_step_mask(
     from ``comfy.utils.pack_latents``) and ``latent_shapes`` is provided, unpacks the
     video and audio masks, applies the Dual-Clock TTM lock STRICTLY to the 5D video
     mask (broadcast cleanly across all 24 VAE channels on exact H3 ``(1,4,4,4,4)``
-    temporal frame groups), applies standard ``soft_step_mask`` to the audio mask,
-    and repacks back to ``[B, 1, N_video + N_audio]``.
+    temporal frame groups, snapped onto MiniMax H3's 2x2 DiT token grid so
+    ``MiniMaxH3.scale_latent_inpaint`` does not discard locked lip latents via amax
+    pooling!), applies standard ``soft_step_mask`` to the audio mask, and repacks
+    back to ``[B, 1, N_video + N_audio]``.
     """
     bias = float(min(max(motion_lock_bias, 0.0), 0.98))
     if motion_lock_mask is None or bias <= 1e-6:
@@ -230,6 +233,7 @@ def dual_clock_step_mask(
                             motion_lock_bias=bias,
                             t_linear=t_linear,
                             latent_shapes=None,
+                            snap_2x2_tokens=True,
                         )
                     )
                 else:
@@ -239,6 +243,23 @@ def dual_clock_step_mask(
 
     base = soft_step_mask(mask, threshold, softness, strength)
     ml = _align_motion_lock_mask(motion_lock_mask, base)
+
+    # MiniMax H3 pools denoise_mask onto 2x2 latent patches (32x32 px DiT tokens) using amax
+    # and computes x_blend_weight = (token_grid_mask - denoise_mask) / (1 - denoise_mask).
+    # Unsnapped sub-patch lip masks leave neighbor cells at 1.0, forcing x_blend_weight = 1.0
+    # and discarding the locked proxy latent! Snap ml uniformly over each 2x2 patch so every
+    # lip token stays 100% locked (token_grid_mask == 0, x_blend_weight == 0) while open_frac == 0,
+    # then opens smoothly in unison across all 4 sub-cells.
+    if snap_2x2_tokens and base.ndim == 5:
+        b_m, c_m, t_m, h_m, w_m = ml.shape
+        ph, pw = (-h_m) % 2, (-w_m) % 2
+        ml_4d = ml.reshape(b_m * c_m * t_m, 1, h_m, w_m)
+        if ph or pw:
+            ml_4d = torch.nn.functional.pad(ml_4d, (0, pw, 0, ph), mode="replicate")
+        tok = torch.nn.functional.max_pool2d(ml_4d, kernel_size=2, stride=2)
+        tok = ((tok - 0.15) / 0.20).clamp(0.0, 1.0)
+        snapped = tok.repeat_interleave(2, dim=-2).repeat_interleave(2, dim=-1)[..., :h_m, :w_m]
+        ml = snapped.reshape(b_m, c_m, t_m, h_m, w_m)
 
     # Smooth TTM gate over the early layout phase: 0 while t_now > (1 - bias), ramps to 1 as t_now falls
     cutoff = 1.0 - bias

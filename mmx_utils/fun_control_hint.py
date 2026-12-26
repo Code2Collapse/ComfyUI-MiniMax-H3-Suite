@@ -112,7 +112,7 @@ def visibility_from_mask(
     if mask is None:
         return None
     m = mask.reshape(-1, 1, mask.shape[-2], mask.shape[-1]).to(torch.float32)
-    idx = frame_indices(m.shape[0], frame_count).to(m.device)
+    idx = torch.arange(frame_count, device=m.device).clamp(max=max(0, m.shape[0] - 1))
     m = m[idx]
     return 1.0 - (m > 0.5).to(torch.float32)
 

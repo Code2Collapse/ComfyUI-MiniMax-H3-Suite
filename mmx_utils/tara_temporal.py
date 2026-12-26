@@ -153,6 +153,8 @@ def tara_redistribute_attention(
     *,
     mass_log: torch.Tensor | float = 0.0,
     id_logw: torch.Tensor | None = None,
+    pose_span_logw: dict[tuple[int, int], torch.Tensor] | None = None,
+    asymmetric_ref_spans: list[tuple[int, int]] | None = None,
     frame_chunk: int = 8,
 ) -> torch.Tensor:
     """Mass-conserving temporal diagonal attention for MiniMax H3 [B=1, H, S, D].
@@ -172,10 +174,28 @@ def tara_redistribute_attention(
     heads, dim = int(q.shape[1]), int(q.shape[3])
 
     out = torch.empty_like(q)
-    # Non-target queries (text, references, audio) run standard untouched attention.
-    for lo, hi in ((0, ta), (tb, S)):
-        if hi > lo:
-            out[:, :, lo:hi] = _flash_with_lse(q[:, :, lo:hi], k, v)[0]
+    # Non-target queries (text, references, audio) run standard untouched attention,
+    # except asymmetric_ref_spans which exclude target-video keys [ta, tb) to prevent drift leak.
+    asym_set = [(max(0, int(a)), min(S, int(b))) for a, b in (asymmetric_ref_spans or ()) if b > a]
+    if asym_set:
+        k_no_tgt = torch.cat([k[:, :, :ta], k[:, :, tb:]], dim=2) if (ta > 0 or tb < S) else k
+        v_no_tgt = torch.cat([v[:, :, :ta], v[:, :, tb:]], dim=2) if (ta > 0 or tb < S) else v
+        for lo, hi in ((0, ta), (tb, S)):
+            if hi <= lo:
+                continue
+            cuts_q = sorted({lo, hi, *[x for a, b in asym_set if a < hi and b > lo for x in (max(lo, a), min(hi, b))]})
+            for qa, qb in zip(cuts_q, cuts_q[1:]):
+                if qb <= qa:
+                    continue
+                is_asym = any(a <= qa and qb <= b for a, b in asym_set)
+                if is_asym:
+                    out[:, :, qa:qb] = _flash_with_lse(q[:, :, qa:qb], k_no_tgt, v_no_tgt)[0]
+                else:
+                    out[:, :, qa:qb] = _flash_with_lse(q[:, :, qa:qb], k, v)[0]
+    else:
+        for lo, hi in ((0, ta), (tb, S)):
+            if hi > lo:
+                out[:, :, lo:hi] = _flash_with_lse(q[:, :, lo:hi], k, v)[0]
 
     # Partition non-motion keys cleanly around [sa, sb) and any <Picture N> spans when id_logw is active.
     id_set = set(plan.identity_spans) if id_logw is not None else set()
@@ -195,6 +215,10 @@ def tara_redistribute_attention(
     dev_corr = [(off, lo, hi, logs.to(device=q.device)) for off, lo, hi, logs in plan.corrections]
 
     id_lw_dev = id_logw.to(device=q.device, dtype=torch.float32) if id_logw is not None else None
+    pose_dev = {
+        span: t.to(device=q.device, dtype=torch.float32)
+        for span, t in (pose_span_logw or {}).items()
+    }
     mass_t = mass_log.to(device=q.device, dtype=torch.float32) if isinstance(mass_log, torch.Tensor) else float(mass_log)
 
     for first in range(0, plan.frames, max(1, int(frame_chunk))):
@@ -214,6 +238,9 @@ def tara_redistribute_attention(
             part, pl = _flash_with_lse(query, k[:, :, lo:hi], v[:, :, lo:hi])
             if is_id and id_lw_dev is not None:
                 pl = pl + id_lw_dev[q0:q1].view(1, 1, -1)
+            p_span = pose_dev.get((lo, hi))
+            if p_span is not None:
+                pl = pl + p_span[q0:q1].view(1, 1, -1)
             rest = (part, pl) if rest is None else _lse_merge(rest[0], rest[1], part, pl)
 
         # 3. Positive local diagonal corrections on <Video 1> (t_ref ≈ t_target).

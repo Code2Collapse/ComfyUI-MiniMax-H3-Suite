@@ -232,7 +232,7 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
             s3 = sigmas[-2:].clone()
         elif len(base_sigmas) >= 3:
             s1 = sigmas[:2].clone()
-            s2 = sigmas[1:2].clone()
+            s2 = sigmas[1:].clone()
             s3 = sigmas[1:].clone()
         else:
             s1 = sigmas.clone()

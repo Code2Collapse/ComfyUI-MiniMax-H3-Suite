@@ -70,8 +70,22 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
         if r.shape[-2:] != (H, W):
             r = F.interpolate(r, size=(H, W), mode="bilinear", align_corners=False,
                               antialias=r.shape[-2] > H or r.shape[-1] > W)
-        target = _global(o, r) if method == "global" else o + (_low(r, grid) - _low(o, grid))
-        o = o + float(strength) * (target - o)
+        is_hdr = (
+            float(o.max().item()) > 1.01
+            or float(r.max().item()) > 1.01
+            or float(o.min().item()) < -1e-3
+            or float(r.min().item()) < -1e-3
+        )
+        if is_hdr:
+            o_neg = o.clamp_max(0.0)
+            o_log = torch.log1p(o.clamp_min(0.0) / 0.18)
+            r_log = torch.log1p(r.clamp_min(0.0) / 0.18)
+            t_log = _global(o_log, r_log) if method == "global" else o_log + (_low(r_log, grid) - _low(o_log, grid))
+            res_log = o_log + float(strength) * (t_log - o_log)
+            o = 0.18 * torch.expm1(res_log.clamp(-0.5, 12.0)).clamp_min(0.0) + o_neg
+        else:
+            target = _global(o, r) if method == "global" else o + (_low(r, grid) - _low(o, grid))
+            o = o + float(strength) * (target - o)
         result[a:b, :, :, :3] = o.movedim(1, -1).to(result.device)
         if out.shape[3] > 3:
             result[a:b, :, :, 3:] = out[a:b, :, :, 3:].to(result.device, torch.float32)

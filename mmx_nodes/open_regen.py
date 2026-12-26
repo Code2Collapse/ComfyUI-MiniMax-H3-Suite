@@ -1014,9 +1014,12 @@ def load_fast_vae(path, builder=None):
     return _FAST_VAE[key]
 
 
-def _native_decode(vae, video, why):
+def _native_decode(vae, video, why, clamp_output=True):
     LOG.warning("H3 Open Regen fast VAE decode: %s - decoding with the connected H3 VAE instead", why)
-    images = vae.decode(video)
+    try:
+        images = vae.decode(video, vae_options={"clamp_output": bool(clamp_output)})
+    except TypeError:
+        images = vae.decode(video)
     return images.reshape(-1, *images.shape[-3:]) if images.ndim == 5 else images
 
 
@@ -1036,7 +1039,7 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
         mm.free_memory(need, device)
         free = mm.get_free_memory(device)
         if vae is not None and need > free:
-            images = _native_decode(vae, z, f"needs ~{need / 2 ** 30:.0f} GB, {free / 2 ** 30:.0f} GB free")
+            images = _native_decode(vae, z, f"needs ~{need / 2 ** 30:.0f} GB, {free / 2 ** 30:.0f} GB free", clamp_output=clamp_output)
             return images, f"fallback: core VAE decode (fast decoder needs more VRAM than is free); {est}"
     out = torch.empty(B * frames, lat_h * 16, lat_w * 16, 3, device=mm.intermediate_device())
     mean = torch.tensor((.485, .456, .406), device=device).view(1, 3, 1, 1, 1)
@@ -1068,7 +1071,7 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
     if oom:
         out = None
         gc.collect()
-        return _native_decode(vae, z, "out of VRAM"), f"fallback: core VAE decode after an out-of-VRAM error; {est}"
+        return _native_decode(vae, z, "out of VRAM", clamp_output=clamp_output), f"fallback: core VAE decode after an out-of-VRAM error; {est}"
     report = (f"fast decoder on {device}: {tuple(z.shape)} latent -> {out.shape[0]} frames "
               f"{lat_w * 16}x{lat_h * 16} px in {time.perf_counter() - started:.1f} s; {est}"
               + ("; decoder kept loaded" if keep_loaded else "; decoder offloaded"))
@@ -1103,6 +1106,8 @@ class MiniMaxH3_OpenRegenFastVAEDecode(io.ComfyNode):
                 io.Vae.Input("vae", optional=True,
                              tooltip="H3 video VAE: used instead when the clip does not fit the fast decoder or it "
                                      "runs out of VRAM."),
+                io.Boolean.Input("clamp_output", default=True, optional=True,
+                                 tooltip="Clamp decoded pixels to [0, 1]. Set False for unclamped 32-bit HDR."),
             ],
             outputs=[io.Image.Output("images", tooltip="Decoded IMAGE batch, one frame per decoded pixel frame "
                                                        "(all 17k+5, padding included), 16x the latent size. Wire "
@@ -1112,9 +1117,9 @@ class MiniMaxH3_OpenRegenFastVAEDecode(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, samples, vae_name, keep_loaded=False, vae=None) -> io.NodeOutput:
+    def execute(cls, samples, vae_name, keep_loaded=False, vae=None, clamp_output=True) -> io.NodeOutput:
         model = load_fast_vae(_full_path("vae", vae_name))
-        images, report = fast_decode(samples, model, bool(keep_loaded), vae)
+        images, report = fast_decode(samples, model, bool(keep_loaded), vae, clamp_output=bool(clamp_output))
         LOG.info("H3 Open Regen fast VAE decode: %s", report)
         return io.NodeOutput(images, report, ui={"text": [report]})
 

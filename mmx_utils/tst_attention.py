@@ -77,7 +77,8 @@ def attention_override(state: dict, inner=None):
         frames, rows = state["frames"], state["rows_per_frame"]
         qt = _unwrap(q)
         s = qt.shape[2] if qt.ndim == 4 else 0
-        if disabled() or frames is None or frames < 2 or s <= frames * rows:
+        layout = (kwargs.get("transformer_options") or {}).get("minimax_h3_layout")
+        if disabled() or frames is None or frames < 2 or s <= frames * rows or (layout is not None and s != getattr(layout, "seq_len", s)):
             return dispatch(func, q, k, v, heads, mask, **kwargs)     # not a video attention (e.g. token refiner)
         state["calls_this_forward"] += 1
         layers = state["layers"]
@@ -141,6 +142,7 @@ def summary(state: dict) -> str:
 def sample_wrapper(state, log, executor, *args, **kwargs):
     """OUTER_SAMPLE wrapper: one summary line per sampling run."""
     state["stats"] = new_state(state["tau"])["stats"]
+    state["calls_this_forward"] = 0
     try:
         return executor(*args, **kwargs)
     finally:

@@ -249,9 +249,10 @@ def make_fdg_post_cfg_hook(
             out_vid = den_vid if fade <= 0.0 else (den_vid.float() * (1.0 - fade) + fdg_vid.float() * fade).to(den_vid.dtype)
 
         if float(self_hf_boost) > 1e-6:
-            # Smooth raised-cosine ramp across [start_percent, end_percent] peaking in mid-late detail synthesis
+            # Smooth raised-cosine ramp across [start_percent, end_percent] peaking in mid-late detail synthesis;
+            # use levels=1 (finest 1-2 latent-px band) for feather barbules & fur micro-detail.
             bell = math.sin(math.pi * u) ** 2
-            out_vid = apply_self_hf_boost(out_vid, strength=float(self_hf_boost) * bell, levels=levels)
+            out_vid = apply_self_hf_boost(out_vid, strength=float(self_hf_boost) * bell, levels=1)
 
         return write_den(out_vid)
 
@@ -269,79 +270,56 @@ def perturb_sigmas_detail_daemon(
 ) -> torch.Tensor:
     """Shift-aware Flow-Matching DetailDaemon sigma schedule optimizer (FreqFlow / DetailDaemon).
 
-    Operates in true unshifted linear progress ``t = sigma_to_t(sigma, shift)`` so H3's ``shift=12``
-    does not crush the mid-to-late high-frequency detail window:
-    1. ``detail_focus > 0`` redistributes step spacing gently toward the mid-late detail window
-       ``[start_percent, end_percent]`` where feather barbules, fur strands, and pores crystallize.
-    2. ``detail_amount > 0`` applies a smooth bell-shaped sigma lift in ``[start_percent, end_percent]``
-       (DetailDaemon mechanism) while strictly preserving endpoints ``sigmas[0]``, ``sigmas[-1]``,
-       and monotonic decrease.
+    Operates in sigma-drop space so H3's ``shift=12`` targets the actual ``sigma in [0.80 -> 0.15]``
+    window where feather barbules, fur strands, and pores crystallize, with smooth step ratios for
+    ``res_multistep`` / ``er_sde``.
     """
     s = sigmas.detach().clone().float()
     n = int(s.shape[0])
     if n < 4 or (abs(float(detail_amount)) <= 1e-6 and abs(float(detail_focus)) <= 1e-6):
         return sigmas
 
-    shift = max(1.0, float(shift_video))
     s_start, s_end = float(s[0].item()), float(s[-1].item())
-
-    # Convert sigmas -> true linear t in [0, 1] (1 = full noise, 0 = clean)
-    t_vals = torch.tensor(
-        [float(sigma_to_t(float(v), shift)) if shift > 1.0 + 1e-4 else float(v) for v in s.tolist()],
-        dtype=torch.float32,
-    )
-
+    s_span = max(1e-6, s_start - s_end)
     p0 = max(0.0, min(0.95, float(start_percent)))
     p1 = max(p0 + 0.05, min(1.0, float(end_percent)))
 
-    # Progress u_i in [0, 1] from start (noise) to end (clean)
-    t_hi, t_lo = float(t_vals[0].item()), float(t_vals[-1].item())
-    t_span = max(1e-6, t_hi - t_lo)
-    prog = ((t_hi - t_vals) / t_span).clamp(0.0, 1.0)
+    # Progress u_i in [0, 1] in sigma-drop space (0 = s_start, 1 = s_end)
+    prog = ((s_start - s) / s_span).clamp(0.0, 1.0)
 
-    # 1) Optional step-density focus in the high-frequency window (gentle S-curve warp on progress)
+    # 1) Optional step-density focus in the high-frequency sigma window
     focus = max(0.0, min(0.6, float(detail_focus)))
     if focus > 1e-6:
-        # Weight density higher inside [p0, p1] -> smaller dt steps where micro-detail forms
         mid_p = 0.5 * (p0 + p1)
         half_w = max(0.1, 0.5 * (p1 - p0))
         grid = torch.linspace(0.0, 1.0, 257)
         density = 1.0 + focus * 1.5 * torch.exp(-0.5 * ((grid - mid_p) / (half_w * 0.7)) ** 2)
         cdf = torch.cumsum(density, dim=0)
         cdf = (cdf - cdf[0]) / (cdf[-1] - cdf[0]).clamp_min(1e-6)
-        # Invert CDF at original prog positions -> more steps land inside [p0, p1]
         idx = torch.searchsorted(cdf, prog).clamp(1, len(grid) - 1)
         lo_c, hi_c = cdf[idx - 1], cdf[idx]
         frac = ((prog - lo_c) / (hi_c - lo_c).clamp_min(1e-6)).clamp(0.0, 1.0)
         prog_warped = grid[idx - 1] + frac * (grid[idx] - grid[idx - 1])
         prog_warped[0] = 0.0
         prog_warped[-1] = 1.0
-        t_vals = t_hi - prog_warped * t_span
+        s = s_start - prog_warped * s_span
         prog = prog_warped
 
-    # 2) DetailDaemon smooth bell perturbation inside [p0, p1] (lifts t slightly so extra noise persists)
+    # 2) DetailDaemon smooth bell perturbation inside [p0, p1] directly in sigma space
     amt = max(-0.5, min(0.6, float(detail_amount)))
     if abs(amt) > 1e-6:
         in_win = (prog > p0) & (prog < p1)
         u_win = ((prog - p0) / max(1e-5, p1 - p0)).clamp(0.0, 1.0)
         bell = torch.where(in_win, torch.sin(math.pi * u_win) ** 2, torch.zeros_like(prog))
-        # Scale perturbation gently (~12% of t_span at amt=1.0) and preserve strict monotonicity
-        t_vals = (t_vals + (amt * 0.12 * t_span) * bell).clamp(t_lo, t_hi)
+        s = (s + (amt * 0.18 * s_span) * bell).clamp(s_end, s_start)
 
-    # Enforce strict monotonic decrease in t_vals while preserving endpoints
-    t_vals[0] = t_hi
-    t_vals[-1] = t_lo
+    # Enforce smooth minimum step spacing so res_multistep / er_sde stay well-conditioned
+    ds_min = 0.25 * s_span / max(1, n - 1)
+    s[0] = s_start
+    s[-1] = s_end
     for i in range(1, n - 1):
-        eps = max(1e-5, (t_hi - t_lo) * 1e-4)
-        hi_lim = float(t_vals[i - 1].item()) - eps
-        lo_lim = float(t_lo) + eps * (n - 1 - i)
-        t_vals[i] = max(lo_lim, min(hi_lim, float(t_vals[i].item())))
+        hi_lim = float(s[i - 1].item()) - ds_min
+        lo_lim = float(s_end) + ds_min * (n - 1 - i)
+        s[i] = max(lo_lim, min(hi_lim, float(s[i].item())))
 
-    # Map back to shifted sigma space: sigma = shift * t / (1 + (shift - 1) * t)
-    if shift > 1.0 + 1e-4:
-        out_s = (shift * t_vals) / (1.0 + (shift - 1.0) * t_vals).clamp_min(1e-6)
-    else:
-        out_s = t_vals
-    out_s[0] = s_start
-    out_s[-1] = s_end
-    return out_s.to(device=sigmas.device, dtype=sigmas.dtype)
+    return s.to(device=sigmas.device, dtype=sigmas.dtype)

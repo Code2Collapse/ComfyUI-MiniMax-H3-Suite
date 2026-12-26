@@ -283,7 +283,8 @@ def extract_lip_motion(
     mar_rel = np.maximum(raw_mar - max(mar_floor, float(closed_mar_threshold) * 0.6), 0.0)
     mar_scale = max(0.28, float(np.percentile(mar_rel[valid], 95)) if valid.any() else 0.35)
     aperture = np.clip(mar_rel / max(mar_scale, 1e-4), 0.0, 1.0)
-    closed = (raw_mar < max(float(closed_mar_threshold), mar_floor + 0.01)) & valid
+    eff_closed_thresh = max(float(closed_mar_threshold), mar_floor + 0.01) if mar_floor < 0.08 else float(closed_mar_threshold)
+    closed = (raw_mar < eff_closed_thresh) & valid
 
     # Relative jaw drop above clip's closed/rest baseline
     jaw_drop = np.zeros(T, dtype=np.float32)

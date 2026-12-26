@@ -210,7 +210,10 @@ def build_taomate_lora_patches(
         # ComfyUI 0.49+ ModelPatcher requires WeightAdapterBase (LoRAAdapter); older builds take ("lora", weights).
         # Scale applied by ComfyUI is strength * (alpha / rank); with rank=128 and alpha=128 -> exact 1.0x!
         key = f"diffusion_model.{base}.weight"
-        weights = (ab["b"], ab["a"], float(rank_alpha), None, None, None)
+        alpha_val = ab.get("alpha")
+        if alpha_val is None:
+            alpha_val = float(ab["a"].shape[0]) if hasattr(ab["a"], "shape") and len(ab["a"].shape) >= 1 else float(rank_alpha)
+        weights = (ab["b"], ab["a"], float(alpha_val), None, None, None)
         if LoRAAdapter is not None:
             patches[key] = LoRAAdapter({f"{base}.lora_a", f"{base}.lora_b"}, weights)
         else:

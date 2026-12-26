@@ -101,6 +101,14 @@ def merge_per_frame_video_mask(
         vmask = _combine(base, vmask)
         pm[0] = vmask.to(pm[0].dtype)
         new_mask = type(prev)(tuple(pm))
+    elif isinstance(prev, torch.Tensor):
+        vmask = _combine(prev.to(vmask.device, torch.float32), vmask)
+        audio_zero = torch.zeros_like(audio)
+        try:
+            import comfy.nested_tensor as nested_tensor
+            new_mask = nested_tensor.NestedTensor((vmask.to(video.dtype), audio_zero))
+        except Exception:
+            new_mask = (vmask.to(video.dtype), audio_zero)
     else:
         audio_zero = torch.zeros_like(audio)
         try:
@@ -122,8 +130,7 @@ def scale_video_noise_mask(
     """Build 5-D video noise mask; preserve audio side via caller."""
     latent_t = int(video.shape[-3])
     s = _strength_per_step(strength_px, latent_t).view(1, 1, latent_t, 1, 1).to(video.device, torch.float32)
-    vmask = s.expand(video.shape[0], 1, latent_t, video.shape[-2], video.shape[-1])
-    vmask = vmask.expand(-1, video.shape[1], -1, -1, -1).contiguous()
+    vmask = s.expand(video.shape[0], 1, latent_t, video.shape[-2], video.shape[-1]).contiguous()
     if prev_video_mask is not None:
         vmask = _combine(prev_video_mask.to(vmask.device, torch.float32), vmask)
     return vmask, s

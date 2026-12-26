@@ -141,6 +141,7 @@ def warp_face_float32(
     ref_pts68: np.ndarray,
     dst_pts68: np.ndarray,
     simplices: np.ndarray,
+    fallback_img: np.ndarray | None = None,
 ) -> np.ndarray:
     """Warp float32 [H, W, C] ref_img onto dst_pts68 via Delaunay piecewise-affine triangles."""
     h, w, c = ref_img.shape
@@ -160,7 +161,7 @@ def warp_face_float32(
         )
 
     valid = weight > 1e-4
-    out = ref_img.copy()
+    out = fallback_img.copy() if fallback_img is not None else ref_img.copy()
     out[valid] = accum[valid] / weight[valid, None]
     return out
 
@@ -176,6 +177,23 @@ def _estimate_rigid_face_transform(src_pts68: np.ndarray, dst_pts68: np.ndarray)
         t = (d - s).mean(axis=0)
         mat = np.array([[1.0, 0.0, float(t[0])], [0.0, 1.0, float(t[1])]], dtype=np.float32)
     return mat.astype(np.float32)
+
+
+def _estimate_pose_affine_2d(src_pts68: np.ndarray, dst_pts68: np.ndarray) -> np.ndarray:
+    """2x3 6-DOF affine transform fitted on rigid upper-face anchors (27..47) to capture 3D yaw foreshortening.
+
+    Falls back to similarity (``_estimate_rigid_face_transform``) if singular values leave safe bounds.
+    """
+    rigid_idx = list(range(27, 48))
+    s = src_pts68[rigid_idx].astype(np.float32)
+    d = dst_pts68[rigid_idx].astype(np.float32)
+    mat, _ = cv2.estimateAffine2D(s, d, method=cv2.LMEDS)
+    if mat is not None and mat.shape == (2, 3) and np.isfinite(mat).all():
+        svals = np.linalg.svd(mat[:, :2], compute_uv=False)
+        s_min, s_max = float(svals.min()), float(svals.max())
+        if 0.55 <= s_min <= s_max <= 1.85 and (s_max / max(s_min, 1e-6)) <= 1.38:
+            return mat.astype(np.float32)
+    return _estimate_rigid_face_transform(src_pts68, dst_pts68)
 
 
 def _apply_affine_pts(pts: np.ndarray, mat: np.ndarray) -> np.ndarray:
@@ -202,8 +220,8 @@ def _anatomy_preserving_target_pts(
     """
     # Rigidly align ref_pts68 -> plate_t_pts68 directly on upper-face anchors (eyes + nose 27..47)
     # so ref_image stays 100% locked to frame t EVEN when plate_video starts at skip_first_frames > 0!
-    m_ref = _estimate_rigid_face_transform(ref_pts68, plate_t_pts68)
-    m_head = _estimate_rigid_face_transform(plate_anchor_pts68, plate_t_pts68)
+    m_ref = _estimate_pose_affine_2d(ref_pts68, plate_t_pts68)
+    m_head = _estimate_pose_affine_2d(plate_anchor_pts68, plate_t_pts68)
     ref_rigid_t = _apply_affine_pts(ref_pts68, m_ref)
     plate_rigid_t = _apply_affine_pts(plate_anchor_pts68, m_head)
     # Non-rigid performance delta on the plate (jaw drop, cheek flex, brows)
@@ -212,6 +230,15 @@ def _anatomy_preserving_target_pts(
     dst = ref_rigid_t.copy()
     # Jaw, brows, cheeks follow exact non-rigid plate motion delta (preserving sculpted ref shape!)
     dst[0:27] = ref_rigid_t[0:27] + plate_delta_t[0:27]
+
+    # Animate eyes (36..47) by transferring vertical lid-opening delta along head-rotated up axis
+    eye_vec = ref_rigid_t[45] - ref_rigid_t[36]
+    eye_norm = max(1e-4, float(np.linalg.norm(eye_vec)))
+    e_x = (eye_vec / eye_norm).astype(np.float32)
+    e_y = np.array([-e_x[1], e_x[0]], dtype=np.float32)
+    for eye_slice in (slice(36, 42), slice(42, 48)):
+        lid_dy = (plate_delta_t[eye_slice] @ e_y)[:, None] * e_y[None, :]
+        dst[eye_slice] = ref_rigid_t[eye_slice] + lid_dy
 
     # Exact 1:1 pin on inner lip contour (60..67) -> 0-pixel offset for O-mouths, teeth slits, closed seals!
     dst[60:68] = plate_t_pts68[60:68]
@@ -222,15 +249,14 @@ def _anatomy_preserving_target_pts(
     w_ratio = float(np.clip(w_cur / w_anc, 0.55, 1.35))
 
     # Outer lips (48..59): preserve sculpted reference lip thickness offset relative to each paired inner-lip vertex,
-    # scaling horizontal corner thickness by the driving plate's exact horizontal purse/stretch ratio!
+    # scaling horizontal protrusion along head-rotated e_x (eliminates diagonal shear on tilted heads!).
     outer_to_inner = (60, 61, 61, 62, 63, 63, 64, 65, 65, 66, 67, 67)
     for oi, ii in enumerate(outer_to_inner):
         outer_idx = 48 + oi
-        # Reference lip thickness vector (already rotated/scaled to frame t via ref_rigid_t!)
         ref_thick = (ref_rigid_t[outer_idx] - ref_rigid_t[ii]).copy()
-        # Scale horizontal protrusion by plate mouth-width ratio so rounded 'O' vowels purse inward cleanly!
-        ref_thick[0] *= w_ratio
-        # Plate lip thickness delta (captures O-mouth vertical pursing & horizontal stretch!)
+        proj_x = float(np.dot(ref_thick, e_x))
+        proj_y = float(np.dot(ref_thick, e_y))
+        ref_thick = (proj_x * w_ratio) * e_x + proj_y * e_y
         plate_thick_ref = plate_rigid_t[outer_idx] - plate_rigid_t[ii]
         plate_thick_t = plate_t_pts68[outer_idx] - plate_t_pts68[ii]
         dst[outer_idx] = plate_t_pts68[ii] + ref_thick + 0.65 * (plate_thick_t - plate_thick_ref)
@@ -432,11 +458,19 @@ def _apply_residual_dis_flow(
     flow[..., 0] = cv2.GaussianBlur(flow[..., 0], (0, 0), 1.5)
     flow[..., 1] = cv2.GaussianBlur(flow[..., 1], (0, 0), 1.5)
 
-    # Smooth feather fade at ROI boundary so remap never introduces a box edge
+    # Smooth feather fade at ROI boundary so remap never introduces a box edge,
+    # and guard already-pinned inner-lip contour (60..67) against DIS flow drift.
     yy, xx = np.mgrid[0:rh, 0:rw].astype(np.float32)
     edge_x = np.minimum(xx, (rw - 1) - xx) / max(12.0, rw * 0.12)
     edge_y = np.minimum(yy, (rh - 1) - yy) / max(12.0, rh * 0.12)
     win = np.clip(np.minimum(edge_x, edge_y), 0.0, 1.0)
+    inner_local = np.round(pts_t[_INNER_LIP_IDX] - np.array([fx0, fy0], dtype=np.float32)).astype(np.int32)
+    inner_guard = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.fillPoly(inner_guard, [inner_local], 255)
+    gk = max(3, int(round(0.015 * face_w)) * 2 + 1)
+    inner_guard = cv2.dilate(inner_guard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (gk, gk)))
+    inner_guard_f = cv2.GaussianBlur(inner_guard.astype(np.float32) / 255.0, (gk, gk), 0)
+    win = win * (1.0 - inner_guard_f)
     map_x = (xx + flow[..., 0] * win).astype(np.float32)
     map_y = (yy + flow[..., 1] * win).astype(np.float32)
 
@@ -583,7 +617,7 @@ def build_ref_motion_proxy(
         if not np.isfinite(dst_pts68).all():
             proxy_out[t] = plate_video[t]
             continue
-        warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices)
+        warped = warp_face_float32(ref_f, ref_pts68, dst_pts68, simplices, fallback_img=plate_video[t])
 
         # Optional drift-free dense DIS residual optical flow (transfers subtle lip pursing, O-mouths, folds)
         eff_flow = float(flow_refine_strength) * yaw_taper
@@ -601,7 +635,7 @@ def build_ref_motion_proxy(
             ) + 1e-6
             gain = float(np.clip(cur_luma / ref_plate_luma, 0.75, 1.35))
             gain = 1.0 + exp_amt * (gain - 1.0)
-            is_hdr_ref = float(ref_f.max()) > 1.05 or float(ref_f.min()) < -0.01
+            is_hdr_ref = float(ref_f.max()) > 1.001 or float(ref_f.min()) < -0.001
             warped = warped * gain if is_hdr_ref else np.clip(warped * gain, 0.0, 1.0)
 
         # Preserve real driving-plate inner oral cavity & teeth on ALL open frames (including small O-mouths!)

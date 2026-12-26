@@ -143,7 +143,8 @@ class MiniMaxH3_HDRRoundtrip(io.ComfyNode):
             if image.ndim == 3:
                 image = image.unsqueeze(0)
             out, tag_out, report = _code_space(image, direction, colorspace, code_space)
-            return io.NodeOutput(out.to(device=output_device(), dtype=image.dtype), tag_out, report)
+            ret_dtype = torch.float32 if (direction or "to_view").lower() == "to_scene" else image.dtype
+            return io.NodeOutput(out.to(device=output_device(), dtype=ret_dtype), tag_out, report)
         try:
             check_view(display, view)
         except ValueError as exc:
@@ -185,4 +186,5 @@ class MiniMaxH3_HDRRoundtrip(io.ComfyNode):
             f"colorspace={colorspace!r} display={display!r} view={view!r}\n"
             f"{src_note}\n{audit}"
         )
-        return io.NodeOutput(out.to(device=output_device(), dtype=image.dtype), tag_out, report)
+        ret_dtype = torch.float32 if (direction or "to_view").lower() == "to_scene" else image.dtype
+        return io.NodeOutput(out.to(device=output_device(), dtype=ret_dtype), tag_out, report)

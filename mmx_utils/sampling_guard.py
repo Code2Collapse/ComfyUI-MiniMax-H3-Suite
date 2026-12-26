@@ -103,9 +103,10 @@ def check_accelerator_conflicts(
     lost = sorted(k[1] for k in allowed_cache & set(dit) if CACHE_KEY in to and not _is_block_cache_patch(dit[k])
                   ) if CACHE_KEY in to and FIRST_BLOCK_CACHE_KEY not in to else []
     if lost:
-        logging.getLogger(__name__).warning(
-            "MiniMax H3: another patch sits on double_block %s, where Block Cache T8 keeps its own hooks - the cache "
-            "may skip blocks wrongly. Put that node on other blocks, or drop one.", lost)
+        raise ValueError(
+            f"MiniMax H3: another patch sits on double_block {lost}, where Block Cache T8 keeps its own hooks - "
+            "the cache would skip blocks wrongly. Put that node on other blocks, or drop one."
+        )
 
 
 # --- L8.63 / L8.67: third-party accelerators, keys verified in their code ---
@@ -360,8 +361,8 @@ def check_protected_layers(
             continue
         if CACHE_KEY in to_dict and idx in (0, total_blocks - 1):
             continue
-        # Exempt Fun / Mask-Aware ControlNet patches on Union injection blocks (10, 20, 30, 40).
-        if idx in PROTECTED_UNION_BLOCK_INDICES:
+        # Exempt Fun / Mask-Aware ControlNet patches on Union injection blocks (10, 20, 30, 40) ONLY (never block 0).
+        if idx in (PROTECTED_UNION_BLOCK_INDICES - {0}):
             owner = getattr(patch_fn, "__self__", None)
             oname = type(owner).__name__ if owner is not None else type(patch_fn).__name__
             if (
@@ -382,6 +383,8 @@ def check_protected_layers(
     if isinstance(op, dict):
         for path in op:
             low = str(path).lower()
+            if low == "diffusion_model.final_layer.adaln_proj.forward":
+                continue
             for frag in FINAL_LAYER_PATH_FRAGMENTS:
                 if frag in low:
                     raise ValueError(

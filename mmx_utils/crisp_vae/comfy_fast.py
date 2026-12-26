@@ -238,6 +238,12 @@ class MiniMaxH3CrispVideoVAE(minimax_vae.MiniMaxH3VideoVAE):
         self.decoder = CrispNonCausalViT3DDecoder(patch_size=self.vae_ratio, patch_size_t=self.vae_ratio_t,
                                                   in_channels=24, out_channels=3, operations=operations, **cfg)
 
+    def decode(self, z, output_buffer=None, clamp_output=True):
+        latents_mean = self.latents_mean.view(1, -1, 1, 1, 1).to(z)
+        latents_std = self.latents_std.view(1, -1, 1, 1, 1).to(z)
+        z = z * latents_std + latents_mean
+        return self.decode_noncausal(z, output_buffer=output_buffer, clamp_output=clamp_output)
+
     def decode_noncausal(self, z, output_buffer=None, clamp_output=True):
         if output_buffer is None:
             output_buffer = torch.empty(self.decode_output_shape(z.shape), dtype=torch.float32,
@@ -245,8 +251,11 @@ class MiniMaxH3CrispVideoVAE(minimax_vae.MiniMaxH3VideoVAE):
         still = z.shape[2] == 1
         if still:
             z = z.repeat(1, 1, self.decoder.block, 1, 1)
+        eff_clamp = clamp_output if getattr(self, "_clamp_output_override", None) is None else bool(self._clamp_output_override)
         def _fin(p):
-            return self._finalize_pixels(p) if clamp_output else (p.float() * 0.5 + 0.5)
+            if eff_clamp:
+                return self._finalize_pixels(p)
+            return p.float() * self.pixel_std.to(p.device, dtype=torch.float32) + self.pixel_mean.to(p.device, dtype=torch.float32)
         for i in range(z.shape[0]):
             for f0, part in self.decoder.iter_decode(self.post_quant_conv(z[i:i + 1]), only_first_frame=still):
                 if still:

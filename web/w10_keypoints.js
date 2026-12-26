@@ -446,8 +446,6 @@ function openKeypointEditor(node, st) {
   };
 
   editCanvas.addEventListener("pointerdown", onDown);
-  editCanvas.addEventListener("pointermove", onMove);
-  editCanvas.addEventListener("pointerup", onUp);
   editCanvas.addEventListener("pointercancel", onUp);
   editCanvas.addEventListener("lostpointercapture", onUp);
   window.addEventListener("pointermove", onMove);
@@ -598,6 +596,7 @@ function build(node) {
 
   chainOnRemoved(node, () => {
     try { st.resizeObs?.disconnect(); } catch (_e) { /* ignore */ }
+    try { shell?.close?.(); } catch (_e) { /* ignore */ }
     disposeState(node, STATE);
   });
 

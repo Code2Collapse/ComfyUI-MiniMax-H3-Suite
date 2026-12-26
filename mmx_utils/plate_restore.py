@@ -758,19 +758,26 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
     for i, b in enumerate(boxes):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(img_w, x + w), min(img_h, y + h)
+        if x1 <= x0 or y1 <= y0:
+            ledger.append({"frame": i, "outside_change": 0.0, "box_px": 0, "skipped": "out_of_bounds"})
+            continue
         src_h, src_w = int(cropped_images[i].shape[0]), int(cropped_images[i].shape[1])
         ew, eh = expected_crop_size(b, w, h)
-        plate_box = out[i, y:y + h, x:x + w, :]
+        plate_box = out[i, y0:y1, x0:x1, :]
         src, vae_margins = recover_vae_crop(cropped_images[i], ew, eh,
                                             lambda: resize_image(plate_box, ew, eh).to(cropped_images.device))
         crop = resize_image(src, w, h)
         m = resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
         alpha = protect_alpha(mode, h, w, x, y, img_h, img_w, feather, m, out.device, out.dtype)
-        region = out[i, y:y + h, x:x + w, :]
-        new = linear_alpha_blend(region, crop, alpha)
-        out[i, y:y + h, x:x + w, :] = new
-        zero = alpha <= 0.0
-        changed = (new - original_images[i, y:y + h, x:x + w, :].to(new)).abs().amax(dim=-1)
+        sx0, sy0, sx1, sy1 = x0 - x, y0 - y, x1 - x, y1 - y
+        crop_v = crop[sy0:sy1, sx0:sx1, :]
+        alpha_v = alpha[sy0:sy1, sx0:sx1]
+        region = out[i, y0:y1, x0:x1, :]
+        new = linear_alpha_blend(region, crop_v, alpha_v)
+        out[i, y0:y1, x0:x1, :] = new
+        zero = alpha_v <= 0.0
+        changed = (new - original_images[i, y0:y1, x0:x1, :].to(new)).abs().amax(dim=-1)
         outside_change = float(changed[zero].max()) if bool(zero.any()) else 0.0
         box_px = h * w
         ledger.append({

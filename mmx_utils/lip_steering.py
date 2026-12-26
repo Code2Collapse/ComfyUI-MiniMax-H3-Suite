@@ -95,7 +95,7 @@ def parse_lip_signals(
         s1 = max(s0 + 1, min(int(s1), n))
         ap_t[k] = ap_arr[s0:s1].max()
         vel_t[k] = vel_arr[s0:s1].max()
-        cl_t[k] = bool(cl_arr[s0:s1].any().item())
+        cl_t[k] = bool(cl_arr[s0:s1].all().item())
     return ap_t, vel_t, cl_t
 
 
@@ -223,7 +223,12 @@ def apply_closed_lip_lock(
     closed_t: torch.Tensor | None,
     closed_lip_lock: float,
 ) -> torch.Tensor:
-    """Damp spurious open-mouth excursions on frames where the driving video's lips are sealed."""
+    """Pose-safe damping of spurious open-mouth/teeth excursions on strictly closed-lip latent frames.
+
+    Never copies spatial latents across timestamps (which stamps an earlier pose/snarl onto later frames
+    whenever the head moves). Instead, on each frame marked closed, damps excess mouth-interior high-frequency
+    contrast (teeth/cavity edges) toward that SAME frame's own spatially-smoothed lip contour.
+    """
     lock = float(closed_lip_lock)
     if lock <= 1e-6 or closed_t is None or video_den.shape[2] < 2:
         return video_den
@@ -233,25 +238,29 @@ def apply_closed_lip_lock(
 
     gen = video_den.float()
     m = expr_mask.to(device=gen.device, dtype=torch.float32)
-    # Build closed-lip anchor from the QUIETEST closed frame(s) (lowest spatial high-freq lip variance inside mouth
-    # mask) rather than blindly averaging all closed frames — averaging corrupts sealed frames if even one closed
-    # frame still has a hallucinated open snarl!
-    closed_frames = gen[:, :, cl]
-    n_cl = int(closed_frames.shape[2])
-    if n_cl >= 2:
-        cl_low = _spatial_lowpass(closed_frames)
-        cl_hf = ((closed_frames - cl_low) ** 2) * m[:, :, cl]
-        # Per-closed-frame high-freq energy [n_cl]: open snarls/teeth have high contrast, sealed lips have low contrast
-        energy = cl_hf.sum(dim=(0, 1, 3, 4)) / m[:, :, cl].sum(dim=(0, 1, 3, 4)).clamp_min(1e-5)
-        k_quiet = max(1, (n_cl + 2) // 3)
-        quiet_idx = torch.topk(energy, k=k_quiet, largest=False).indices
-        ref = closed_frames[:, :, quiet_idx].mean(dim=2, keepdim=True)
-    else:
-        ref = closed_frames
+    gen_low = _spatial_lowpass(gen)
     cl_mask = cl.view(1, 1, -1, 1, 1).to(dtype=torch.float32)
-    alpha = min(0.65, max(0.0, lock * 0.50))
-    # Pull spurious open-cavity excursions on closed frames toward the quietest sealed-lip anchor
-    out = gen + (alpha * cl_mask * m) * (ref - gen)
+    # Only damp frames whose own mouth HF energy exceeds the quietest closed frame (leave genuinely sealed frames alone).
+    closed_hf_energy = (((gen - gen_low) ** 2) * m)[:, :, cl].sum(dim=(0, 1, 3, 4)) / m[:, :, cl].sum(
+        dim=(0, 1, 3, 4)
+    ).clamp_min(1e-5)
+    n_cl = int(closed_hf_energy.numel())
+    if n_cl >= 2:
+        baseline = float(closed_hf_energy.min().item())
+        excess = ((closed_hf_energy - baseline * 1.10) / max(baseline, 1e-3)).clamp(0.0, 1.0)
+        per_frame = torch.zeros(gen.shape[2], device=gen.device, dtype=torch.float32)
+        per_frame[cl] = excess
+        weight = per_frame.view(1, 1, -1, 1, 1)
+    else:
+        # Single closed frame: only damp if its mouth HF energy exceeds the surrounding frames' median.
+        all_hf = (((gen - gen_low) ** 2) * m).sum(dim=(0, 1, 3, 4)) / m.sum(dim=(0, 1, 3, 4)).clamp_min(1e-5)
+        med_hf = float(all_hf.median().item()) if all_hf.numel() > 1 else 0.0
+        cur_hf = float(closed_hf_energy[0].item())
+        excess_1 = max(0.0, min(1.0, (cur_hf - med_hf * 1.10) / max(med_hf, 1e-3))) if med_hf > 0.0 else 1.0
+        weight = cl_mask * excess_1
+    alpha = min(0.55, max(0.0, lock * 0.45))
+    # Pull only excess HF teeth/cavity contrast inside closed frames toward each frame's own low-pass lip plane.
+    out = gen + (alpha * weight * m) * (gen_low - gen)
     return out.to(dtype=video_den.dtype)
 
 
@@ -294,7 +303,7 @@ def make_lip_steering_hook(
     closed_lip_lock: float = 0.0,
     live_lip_qc: bool = False,
     start_percent: float = 0.0,
-    end_percent: float = 0.80,
+    end_percent: float = 0.95,
     pack_fn: Callable[..., tuple[torch.Tensor, list]],
     unpack_fn: Callable[..., list[torch.Tensor]],
     shapes_hint: Sequence[tuple[int, ...]] | None = None,
@@ -339,10 +348,22 @@ def make_lip_steering_hook(
                 s_lo = float(ms.percent_to_sigma(end_percent))
                 if not (s_lo <= sigma_v <= s_hi):
                     return denoised
-                # Invert H3's flow shift (e.g. shift=12) via sigma_to_t so progress tracks true step fraction 0..1
-                # (raw 1 - timestep/t_max stays <= 0.25 at 80% of steps under shift=12, starving Live Lip QC!).
+                # Invert H3's flow shift (e.g. shift=12) via sigma_to_t so progress tracks true step fraction 0..1.
+                # When sigmas are present, normalize against [sigmas[0], sigmas[-1]] so partial denoise still triggers Live QC.
                 shift = float(getattr(ms, "shift", 1.0) or 1.0)
-                if shift > 1.0 + 1e-4:
+                run_sigmas = args.get("sigmas")
+                if isinstance(run_sigmas, torch.Tensor) and run_sigmas.numel() >= 2:
+                    s_hi_run = float(run_sigmas[0].item())
+                    s_lo_run = float(run_sigmas[-1].item())
+                    if shift > 1.0 + 1e-4:
+                        from .sigma_schedule import sigma_to_t
+                        t_hi = float(sigma_to_t(s_hi_run, shift))
+                        t_lo = float(sigma_to_t(s_lo_run, shift))
+                        t_now = float(sigma_to_t(sigma_v, shift))
+                        progress = max(0.0, min(1.0, (t_hi - t_now) / max(1e-5, t_hi - t_lo)))
+                    else:
+                        progress = max(0.0, min(1.0, (s_hi_run - sigma_v) / max(1e-5, s_hi_run - s_lo_run)))
+                elif shift > 1.0 + 1e-4:
                     from .sigma_schedule import sigma_to_t
                     progress = max(0.0, min(1.0, 1.0 - float(sigma_to_t(sigma_v, shift))))
                 else:

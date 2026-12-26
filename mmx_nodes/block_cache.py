@@ -113,26 +113,42 @@ def h3_block_cache_sample_wrapper(executor, *args, **kwargs):
 
 
 def _cleanup_short_circuited_prefetch(model: MiniMaxH3Model):
+    import torch
+
     block_ids = {id(block) for block in model.blocks}
+    dev = next(model.parameters()).device if any(True for _ in model.parameters()) else torch.device("cpu")
     for queue in reversed(comfy.model_prefetch.PREFETCH_QUEUES):
         belongs_to_model = False
         for entry in queue:
-            module = entry[1][0] if isinstance(entry, tuple) else entry
+            module = entry[1][0] if isinstance(entry, tuple) and isinstance(entry[1], tuple) else (entry[1] if isinstance(entry, tuple) else entry)
             if id(module) in block_ids:
                 belongs_to_model = True
                 break
         if not belongs_to_model:
             continue
         for entry in queue:
-            if not isinstance(entry, tuple):
+            if not isinstance(entry, tuple) or len(entry) != 2:
                 continue
-            prefetched_module, comfy_modules = entry[1]
+            offload_stream, prefetch_state = entry
+            if not isinstance(prefetch_state, tuple) or len(prefetch_state) != 2:
+                continue
+            if offload_stream is not None and hasattr(offload_stream, "wait_stream"):
+                try:
+                    offload_stream.wait_stream(comfy.model_management.current_stream(dev))
+                except Exception:  # noqa: BLE001
+                    pass
+            prefetched_module, comfy_modules = prefetch_state
             if comfy_modules is not None:
                 if PREFETCH_CLEANUP_TAKES_MODULE:
                     comfy.model_prefetch.cleanup_prefetched_modules(prefetched_module, comfy_modules)
                 else:
                     comfy.model_prefetch.cleanup_prefetched_modules(comfy_modules)
-        queue[:] = [None]
+        queue[:] = [None, None]
+        if hasattr(comfy.model_prefetch, "prefetch_queue_pop"):
+            try:
+                comfy.model_prefetch.prefetch_queue_pop(queue, dev, None, malloc_scope="block")
+            except Exception:  # noqa: BLE001
+                pass
         return
 
 
@@ -214,8 +230,8 @@ def install_block_cache_t8(
         raise ValueError("MiniMax H3 Block Cache start_percent must be lower than end_percent")
 
     diffusion_model = model.model.diffusion_model
-    if not isinstance(diffusion_model, MiniMaxH3Model):
-        raise ValueError("MiniMax H3 Block Cache requires a native MiniMax H3 diffusion model")
+    if type(diffusion_model) is not MiniMaxH3Model or getattr(diffusion_model, "audio_latents_dim", None) is None:
+        raise ValueError("MiniMax H3 Block Cache requires a native MiniMax H3 video+audio diffusion model (not MiniMaxH3ImageModel)")
     if model.model_options.get(SPECTRUM_BINDING_KEY) is not None:
         raise ValueError(
             "MiniMax H3 Block Cache cannot be combined with Spectrum Apply MiniMax H3; use only one acceleration node"
@@ -225,7 +241,7 @@ def install_block_cache_t8(
     if total_blocks < 2:
         raise ValueError("MiniMax H3 Block Cache requires at least two DiT blocks")
 
-    transformer_options = model.model_options["transformer_options"]
+    transformer_options = model.model_options.get("transformer_options", {})
     if "easycache" in transformer_options:
         raise ValueError("MiniMax H3 Block Cache cannot be combined with EasyCache or LazyCache")
 
@@ -243,7 +259,7 @@ def install_block_cache_t8(
         metric_stride=metric_stride,
         verbose=verbose,
     )
-    transformer_options = model.model_options["transformer_options"].copy()
+    transformer_options = model.model_options.get("transformer_options", {}).copy()
     transformer_options[CACHE_KEY] = H3BlockCache(config, total_blocks)
     model.model_options["transformer_options"] = transformer_options
 

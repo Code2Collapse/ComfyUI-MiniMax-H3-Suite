@@ -111,6 +111,10 @@ class H3BlockCache:
     def _target_ranges(x: torch.Tensor, mod_segments: list) -> tuple[tuple[int, int], tuple[int, int]]:
         if len(mod_segments) < 2:
             raise RuntimeError("MiniMax H3 Block Cache could not find target audio/video segments")
+        if len(mod_segments[-2]) >= 3 and len(mod_segments[-1]) >= 3:
+            k_a, k_v = str(mod_segments[-2][2]), str(mod_segments[-1][2])
+            if k_a != "audio" or k_v != "video":
+                raise RuntimeError(f"MiniMax H3 Block Cache expected ('audio','video') tail segments, got ({k_a!r},{k_v!r})")
         audio_start, audio_end = int(mod_segments[-2][0]), int(mod_segments[-2][1])
         video_start, video_end = int(mod_segments[-1][0]), int(mod_segments[-1][1])
         if audio_start < 0 or audio_start >= audio_end or audio_end != video_start or video_end != x.shape[0]:

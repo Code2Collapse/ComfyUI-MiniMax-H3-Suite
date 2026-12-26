@@ -55,12 +55,22 @@ def region_edit(model, control_net, video_vae, images, mask, control_video=None,
         raise ValueError(f"hint '{hint}' needs a control_video (depth, pose, edges); connect one or choose "
                          "'inpaint from the plate'.")
     inpaint = hint in ("inpaint from the plate", "both")
+    cn_images, cn_mask = images, mask
+    if inpaint and images is not None and images.ndim == 4:
+        _ih, _iw = int(images.shape[1]), int(images.shape[2])
+        _pr, _pb = (-_iw) % 16, (-_ih) % 16
+        if _pr or _pb:
+            import torch
+
+            cn_images = torch.nn.functional.pad(images[..., :3].movedim(-1, 1), (0, _pr, 0, _pb), mode="replicate").movedim(1, -1)
+            if cn_mask is not None:
+                cn_mask = torch.nn.functional.pad(cn_mask, (0, _pr, 0, _pb), value=0.0)
     res = _out(MiniMaxH3_MaskAwareControlNet.execute(
         model=model, control_net=control_net, vae=video_vae, strength=float(strength),
         preserved_strength=0.0 if controlnet_where == WHERE[0] else 1.0,
         boundary_softness=float(boundary_softness), affect_text_rows=False, inpaint=inpaint,
         control_video=control_video if hint in ("control video", "both") else None,
-        mask=mask if inpaint else None, source_video=images if inpaint else None,
+        mask=cn_mask if inpaint else None, source_video=cn_images if inpaint else None,
         sigma_start=float(sigma_start), sigma_end=float(sigma_end), control_region=control_region,
         schedule=schedule))
     patched, control_report = res[0], res[1]

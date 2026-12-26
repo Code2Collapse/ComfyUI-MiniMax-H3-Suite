@@ -825,6 +825,13 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             else:
                 source_mp4 = _video_to_path(video, work_dir)
                 src_frames = _decode_mp4_to_float32(source_mp4)
+                from mmx_utils import hdr_pipe as _HP
+                if _HP.is_hdr_tensor(src_frames):
+                    work_frames, hdr_worker_state = _HP.compress_hdr_for_sdr(src_frames, input_space="auto")
+                    source_mp4 = work_dir / "source_plate.mp4"
+                    _write_images_to_mp4(work_frames, source_mp4, fps)
+                else:
+                    work_frames = src_frames
 
             in_b, in_h, in_w = int(src_frames.shape[0]), int(src_frames.shape[1]), int(src_frames.shape[2])
             geom = compute_refvsr_geometry(
@@ -864,24 +871,28 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                 command.extend(["--size", geom["worker_size_arg"]])
 
             # Pack all connected reference images (even if wired non-consecutively)
+            from mmx_utils import hdr_pipe as _HP_ref
             refs_used = 0
             for idx, ref in enumerate((reference_1, reference_2, reference_3, reference_4), 1):
                 if ref is not None:
                     refs_used += 1
                     rpath = work_dir / f"reference_{refs_used}.png"
-                    _save_png_16bit_or_8bit(ref, rpath)
+                    ref_save = _HP_ref.compress_hdr_for_sdr(ref, input_space="auto")[0] if _HP_ref.is_hdr_tensor(ref) else ref
+                    _save_png_16bit_or_8bit(ref_save, rpath)
                     command.extend(["--ref", str(rpath)])
 
             # HD reference (explicit or auto-generated from frame index)
             hd_used = False
             if hd_reference is not None:
                 hd_path = work_dir / "hd_reference.png"
-                _save_png_16bit_or_8bit(hd_reference, hd_path)
+                hd_save = _HP_ref.compress_hdr_for_sdr(hd_reference, input_space="auto")[0] if _HP_ref.is_hdr_tensor(hd_reference) else hd_reference
+                _save_png_16bit_or_8bit(hd_save, hd_path)
                 command.extend(["--hd-reference", str(hd_path)])
                 hd_used = True
             elif auto_hd_reference and in_b > 0:
                 fi = max(0, min(in_b - 1, int(hd_ref_frame_index)))
-                hd_frame = apply_geometry_float32(src_frames[fi : fi + 1], geom)
+                hd_src = work_frames if hdr_worker_state is not None else src_frames
+                hd_frame = apply_geometry_float32(hd_src[fi : fi + 1], geom)
                 hd_path = work_dir / "hd_reference_auto.png"
                 _save_png_16bit_or_8bit(hd_frame, hd_path)
                 command.extend(["--hd-reference", str(hd_path)])
@@ -910,21 +921,28 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     restored_raw = torch.cat([restored_raw, restored_raw[-1:].expand(pad_n, -1, -1, -1)], dim=0)
 
             # 32-bit float Lanczos geometry finalization for both source plate & restored clip
-            src_final = apply_geometry_float32(src_frames, geom)
+            src_clean = torch.nan_to_num(src_frames, nan=0.0, posinf=16384.0, neginf=-16384.0)
+            src_final = apply_geometry_float32(src_clean, geom)
             res_final = apply_geometry_float32(restored_raw, geom)
             if hdr_worker_state is not None:
                 # Re-expand worker SDR output back to unclamped 32-bit HDR matching src_final geometry
                 from mmx_utils import hdr_pipe as _HP
+                if color_match != "off":
+                    src_sdr_geom = apply_geometry_float32(work_frames, geom)
+                    res_final = color_match_float32(res_final, src_sdr_geom, color_match)
                 st_out = dict(hdr_worker_state)
                 st_out["pos_src"] = src_final[..., :3].clamp_min(0.0)
-                st_out["neg_src"] = src_final[..., :3].clamp_max(0.0)
+                neg_raw = src_clean[..., :3].clamp_max(0.0).movedim(-1, 1)
+                if tuple(neg_raw.shape[-2:]) != (geom["out_h"], geom["out_w"]):
+                    neg_raw = F.interpolate(neg_raw, size=(geom["out_h"], geom["out_w"]), mode="bilinear", align_corners=False)
+                st_out["neg_src"] = neg_raw.movedim(1, -1)
                 res_final = _HP.reexpand_hdr_from_sdr(res_final, st_out, radius=8, guide_eps=1e-3)
 
             # 32-bit float VFX finishing (color match, HDR highlight rescue, mask & protect_mask)
             final_images = composite_vfx_finish(
                 res_final,
                 src_final,
-                color_match=color_match,
+                color_match="off" if hdr_worker_state is not None else color_match,
                 blend_strength=blend_strength,
                 mask=mask,
                 protect_mask=protect_mask,
@@ -942,7 +960,8 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             )
             if finishing_active:
                 fin_mp4 = work_dir / "finished.mp4"
-                _write_images_to_mp4(final_images, fin_mp4, fps)
+                mp4_frames = _HP.compress_hdr_for_sdr(final_images, input_space="auto")[0] if hdr_worker_state is not None else final_images
+                _write_images_to_mp4(mp4_frames, fin_mp4, fps)
                 video_bytes = fin_mp4.read_bytes()
             else:
                 video_bytes = out_mp4.read_bytes()

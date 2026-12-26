@@ -350,7 +350,10 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     lines.append(frep)
     if is_hdr_mode:
         # Place HDR source into the exact output plan geometry before guided gain-map re-expansion
-        hdr_placed = _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False)
+        hdr_placed = torch.nan_to_num(
+            _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False),
+            nan=0.0, posinf=16384.0, neginf=-16384.0,
+        )
         kept_hdr_state = dict(hdr_state)
         kept_hdr_state["pos_src"] = hdr_placed[..., :3].float().clamp_min(0.0).detach().cpu()
         kept_hdr_state["neg_src"] = hdr_placed[..., :3].float().clamp_max(0.0).detach().cpu()

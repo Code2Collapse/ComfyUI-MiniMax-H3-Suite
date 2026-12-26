@@ -368,14 +368,14 @@ def time_rows_for_forward(args, kwargs, shift_v, shift_a, fix=False):
     within 1e-6) the legacy list is returned verbatim, so runs whose counts already match stay bit-identical."""
     ts = args[1] if len(args) > 1 else kwargs.get("timestep")
     payload = kwargs.get("minimax_payload") or {}
-    legacy = _unique_t(ts, shift_v, shift_a, payload)
+    to = args[3] if len(args) > 3 else (kwargs.get("transformer_options") or {})
+    sv = float((to or {}).get("minimax_h3_sigma_shift_video", shift_v))
+    sa = float((to or {}).get("minimax_h3_sigma_shift_audio", shift_a))
+    legacy = _unique_t(ts, sv, sa, payload)
     if not fix:
         return legacy
     x = args[0] if args else kwargs.get("x")
     ctx = args[2] if len(args) > 2 else kwargs.get("context")
-    to = args[3] if len(args) > 3 else (kwargs.get("transformer_options") or {})
-    sv = float((to or {}).get("minimax_h3_sigma_shift_video", shift_v))
-    sa = float((to or {}).get("minimax_h3_sigma_shift_audio", shift_a))
     try:
         video_shape = tuple(x[0].shape) if x is not None else None
         audio_t = int(x[1].shape[-1]) if x is not None else None

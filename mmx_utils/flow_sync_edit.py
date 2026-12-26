@@ -145,7 +145,7 @@ def make_aligned_guide_wrapper(
         sigma = float(timestep.flatten()[0].item()) / 1000.0
         p = minimax_payload
         if p is not None:
-            if mode in ("guide_release", "both") and p.get("keyframes") and sigma < rel:
+            if mode in ("guide_release", "guide_release_tara", "both") and p.get("keyframes") and sigma < rel:
                 p = release_plate_guide_payload(p, keep_single_frame=keep_single)
             if mode in ("rope_align_ref_video", "both") and sigma >= rel:
                 layout = p.get("layout")
@@ -156,6 +156,8 @@ def make_aligned_guide_wrapper(
                         v = x[0] if isinstance(x, (list, tuple)) else x
                         if v.ndim == 5:
                             _, _, lt, lh, lw = v.shape
+                            lh = ((int(lh) + 1) // 2) * 2
+                            lw = ((int(lw) + 1) // 2) * 2
                             t_len = int(context.shape[1]) if context is not None else 0
                             aud_t = int(x[1].shape[-1]) if (isinstance(x, (list, tuple)) and len(x) > 1 and x[1] is not None) else 0
                             layout = PackedLayout(t_len, lt, lh, lw, aud_t, keyframes=p.get("keyframes"), refs=p.get("refs"))
@@ -314,6 +316,11 @@ def run_flow_edit_loop(
             z_edit_v[:, :, :1] = f0_blended
             # Keep frame 0 pinned to f0_blended (not z_src!) throughout FlowEdit
             m_v[:, :, :1] = 0.0
+            for cond_list in (pos_cond, neg_cond):
+                for c_item in (cond_list or ()):
+                    dm = c_item.get("denoise_mask") if isinstance(c_item, dict) else None
+                    if isinstance(dm, torch.Tensor) and dm.ndim == 5 and dm.shape[2] >= 1:
+                        dm[:, :, :1] = 0.0
 
     # Install composable Q/K attention override + 1:1 <Video 1> RoPE alignment wrapper on model_options clone
     import comfy.patcher_extension as pe
@@ -346,6 +353,7 @@ def run_flow_edit_loop(
     def _randn_like(ref: torch.Tensor) -> torch.Tensor:
         return torch.randn(ref.shape, generator=gen, dtype=torch.float32, device="cpu").to(device=ref.device)
 
+    active_mask = (mask > 1e-4).to(mask.dtype)
     try:
         if mode == "video_contrastive":
             # Video-Anchored Contrastive Identity Guidance (ZERO temporal lag, 100% <Video 1> lip-sync!):
@@ -386,7 +394,7 @@ def run_flow_edit_loop(
                 s_eff = s_id if s_val >= 0.15 else (1.0 + (s_id - 1.0) * (s_val / 0.15))
                 x0_out = x0_src + s_eff * (x0_tgt - x0_src)
                 v_out = (z_cur - x0_out) / sigma
-                z_cur = z_cur + ds * mask * v_out
+                z_cur = z_cur + ds * active_mask * v_out
                 # Re-anchor unmasked pixels cleanly along exact noisy trajectory at sigma_next
                 eff_nxt = mask * sigma_next
                 z_bg_nxt = (1.0 - eff_nxt) * z_base + eff_nxt * eps0
@@ -419,7 +427,7 @@ def run_flow_edit_loop(
                     v_model = (z_inv - x0_src) / s_cur
                     v_noise = (eps_ref - z_inv) / (1.0 - s_cur).clamp(min=1e-3)
                     v_ctrl = (1.0 - float(rf_gamma)) * v_model + float(rf_gamma) * v_noise
-                z_inv = z_inv + ds * mask * v_ctrl
+                z_inv = z_inv + ds * active_mask * v_ctrl
 
             # Stage 2: Masked Target Denoising from z_inv with optional source Q/K motion lock
             z_cur = z_inv
@@ -450,7 +458,7 @@ def run_flow_edit_loop(
                     v_step = (1.0 - float(rf_eta)) * v_tgt + float(rf_eta) * v_anchor
                 else:
                     v_step = v_tgt
-                z_cur = z_cur + ds * mask * v_step
+                z_cur = z_cur + ds * active_mask * v_step
                 # Keep unmasked pixels and pinned anchor exact
                 z_cur = (1.0 - mask) * z_base + mask * z_cur
                 if callback is not None:
@@ -495,7 +503,7 @@ def run_flow_edit_loop(
                 v_delta_acc = v_delta_acc + v_delta
 
             v_delta_mean = v_delta_acc / float(n_avg_int)
-            z_edit = z_edit + ds * mask * (float(delta_scale) * v_delta_mean)
+            z_edit = z_edit + ds * active_mask * (float(delta_scale) * v_delta_mean)
             # Hard-preserve unmasked pixels, pinned anchor, and audio stream bit-exact
             z_edit = (1.0 - mask) * z_base + mask * z_edit
             if callback is not None:

@@ -170,9 +170,6 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
             },
             separators=(",", ":"),
         )
-        # First frame only — PreviewImage writes one PNG per batch frame. The curve the
-        # widget plots comes from mmx_drift, not the heatmap. The IMAGE socket is unchanged.
-        heatmap_ui = ui.PreviewImage(heatmap[:1], cls=cls).as_dict()
         placement_json = ""
         if source_subject_mask is not None and output_subject_mask is not None:
             scale = _plate_scale(bboxes, source_subject_mask)
@@ -188,7 +185,6 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
                 pl_np, ed_np, gnm_dir=str(gnm_models_dir or default_gnm_dir())
             )
             heatmap = torch.from_numpy(np.ascontiguousarray(merge_np)).to(original.device, original.dtype)
-            heatmap_ui = ui.PreviewImage(heatmap[:1], cls=cls).as_dict()
             report = report + "\n" + lip_rep
             if placement_json:
                 merged_p = json.loads(placement_json)
@@ -196,6 +192,7 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
                 placement_json = json.dumps(merged_p, separators=(",", ":"))
             else:
                 placement_json = json.dumps({"gnm_lipsync_qc": lip_metrics}, separators=(",", ":"))
+        heatmap_ui = ui.PreviewImage(heatmap[:1], cls=cls).as_dict()
         return io.NodeOutput(
             drift_per_frame_json(result.drift_per_frame),
             heatmap,

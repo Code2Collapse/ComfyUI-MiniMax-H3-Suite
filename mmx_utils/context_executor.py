@@ -7,6 +7,7 @@ layout rows, so it predicts what the whole clip would predict there.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Callable
 
@@ -139,13 +140,44 @@ class WindowLayoutT:
         self.window = (s, e, a0, a1)
 
 
-def local_keyframes(keyframes, f0: int, f1: int):
-    """Keyframes inside frames [f0, f1), re-indexed to the window (local positions)."""
+def local_keyframes(keyframes, f0: int, f1: int, a0: int = 0, a1: int = 0):
+    """Keyframes overlapping frames [f0, f1) (and audio [a0, a1)), cropped at 5-latent chunk boundaries and re-indexed."""
     out = []
+    rescale = 40.0 / 24.0
     for kf in keyframes or ():
         idx = int(kf.get("resolved_frame_index", 0))
-        if f0 <= idx < f1:
-            out.append(dict(kf, resolved_frame_index=idx - f0))
+        latent = kf.get("latent")
+        audio = kf.get("audio_latent")
+        if latent is None and audio is None:
+            if f0 <= idx < f1:
+                out.append(dict(kf, resolved_frame_index=idx - f0))
+            continue
+        if latent is not None:
+            vt = int(latent.shape[2])
+            guide_starts = [frames_before(g) for g in range(vt + 1)]
+            chunks = [
+                g for g in range(0, vt, 5)
+                if idx + guide_starts[g] < f1 and idx + guide_starts[min(g + 5, vt)] > f0
+            ]
+            if chunks:
+                item = dict(
+                    kf,
+                    resolved_frame_index=idx + guide_starts[chunks[0]] - f0,
+                    latent=latent[:, :, chunks[0]:chunks[-1] + 5],
+                )
+                if audio is not None and a1 > a0:
+                    item.pop("audio_latent", None)
+                out.append(item)
+        if audio is not None:
+            if a1 > a0:
+                t = rescale * idx
+                j0 = max(0, math.ceil(a0 - t))
+                j1 = min(int(audio.shape[-1]), math.ceil(a1 - t))
+                if j1 > j0:
+                    item = {"resolved_frame_index": (t + j0 - a0) / rescale, "audio_latent": audio[..., j0:j1]}
+                    out.append(item)
+            elif latent is None and f0 <= idx < f1:
+                out.append(dict(kf, resolved_frame_index=idx - f0))
     return out
 
 
@@ -162,6 +194,9 @@ class H3ContextWindows:
         self.layout_factory = layout_factory
         self._plans: dict = {}
         self.last_report = "not run yet"
+
+    def cleanup(self):
+        self._plans.clear()
 
     def _factory(self):
         if self.layout_factory is None:
@@ -188,7 +223,7 @@ class H3ContextWindows:
             if self.positions == POSITIONS[0]:
                 p["layout"] = WindowLayoutT(full, T, Hp, Wp, audio_t, s, e, a0, a1, text_len)
             else:
-                kfs = local_keyframes(keyframes, frames_before(s), frames_before(e))
+                kfs = local_keyframes(keyframes, frames_before(s), frames_before(e), a0=a0, a1=a1)
                 p["keyframes"] = kfs
                 p["cond_video_latents"] = [k["latent"] for k in kfs if k.get("latent") is not None] + \
                     [r["latent"] for r in (refs or ()) if r.get("latent") is not None]

@@ -156,7 +156,8 @@ function paintFrame(node) {
     }
   };
 
-  if (st.previewUrl && img.src !== st.previewUrl) {
+  if (st.previewUrl && st._loadedUrl !== st.previewUrl) {
+    st._loadedUrl = st.previewUrl;
     img.onload = drawBoxes;
     img.onerror = () => {
       st.state = "error";

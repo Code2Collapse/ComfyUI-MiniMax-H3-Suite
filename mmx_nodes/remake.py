@@ -571,14 +571,28 @@ def _check_schedule(seen: set, keyframe_until: float, transformer_options) -> No
         pass
 
 
-def keyframe_until_wrapper(keyframe_until: float):
+def keyframe_until_wrapper(keyframe_until: float, keep_first_guide: bool = False):
     seen: set = set()
 
     def release(executor, x, timestep, context, transformer_options, minimax_payload=None, **kwargs):
         _check_schedule(seen, keyframe_until, transformer_options)
         p = minimax_payload or {}
-        if p.get("keyframes") and float(timestep.flatten()[0]) / 1000 < float(keyframe_until):
-            minimax_payload = R.release_payload(p)
+        kfs = p.get("keyframes")
+        if kfs and float(timestep.flatten()[0]) / 1000 < float(keyframe_until):
+            if keep_first_guide and len(kfs) > 1:
+                kept = list(kfs[:1])
+                refs = p.get("refs") or []
+                minimax_payload = dict(
+                    p,
+                    keyframes=kept,
+                    layout=None,
+                    cond_video_latents=[k["latent"] for k in kept if k.get("latent") is not None]
+                    + [r["latent"] for r in refs if r.get("latent") is not None],
+                    cond_audio_latents=[k["audio_latent"] for k in kept if k.get("audio_latent") is not None]
+                    + [r["audio_latent"] for r in refs if r.get("audio_latent") is not None],
+                )
+            else:
+                minimax_payload = R.release_payload(p)
         return executor(x, timestep, context, transformer_options, minimax_payload=minimax_payload, **kwargs)
     return release
 
@@ -596,7 +610,10 @@ class MiniMaxH3_RemakeKeyframeUntil(io.ComfyNode):
                     io.Float.Input("keyframe_until", default=0.9, min=0.0, max=1.0, step=0.01,
                                    tooltip="The keyframes condition every forward whose sigma is at least this; below "
                                            "it they are dropped and the references alone remain. 0.9 = 4 held / 2 "
-                                           "released forwards at 6 steps, shift 12; other schedules log a warning.")],
+                                           "released forwards at 6 steps, shift 12; other schedules log a warning."),
+                    io.Boolean.Input("keep_first_guide", default=False, optional=True,
+                                     tooltip="Keep keyframes[0] (the driving source video guide) active after "
+                                             "sigma < keyframe_until while dropping edited still pins keyframes[1:].")],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the model with a diffusion-model wrapper that drops the "
                                              "pinned keyframes from the payload once sigma < keyframe_until. "
@@ -604,7 +621,7 @@ class MiniMaxH3_RemakeKeyframeUntil(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, keyframe_until=0.9) -> io.NodeOutput:
+    def execute(cls, model, keyframe_until=0.9, keep_first_guide=False) -> io.NodeOutput:
         _need_comfy("H3 Remake Keyframe Until")
         try:                                    # L9.588: warn only; the model is unchanged
             ms = model.get_model_object("model_sampling")
@@ -615,7 +632,7 @@ class MiniMaxH3_RemakeKeyframeUntil(io.ComfyNode):
             pass
         m = model.clone()
         m.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY,
-                               keyframe_until_wrapper(float(keyframe_until)))
+                               keyframe_until_wrapper(float(keyframe_until), bool(keep_first_guide)))
         return io.NodeOutput(m)
 
 

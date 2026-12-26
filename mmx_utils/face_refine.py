@@ -862,7 +862,7 @@ def stitch_refined_faces(
         grid = F.affine_grid(th, (n, 3, int(h), int(w)), align_corners=False)
 
         patch_can = refined_crops[c0:c1, ..., :3].to(device).movedim(-1, 1).float()
-        patch = F.grid_sample(patch_can, grid, mode="bilinear", padding_mode="zeros", align_corners=False)
+        patch = F.grid_sample(patch_can, grid, mode="bilinear", padding_mode="border", align_corners=False)
         m = F.grid_sample(
             mask_can.to(device), grid, mode="bilinear", padding_mode="zeros", align_corners=False
         ).clamp(0, 1)
@@ -870,6 +870,7 @@ def stitch_refined_faces(
         patch = patch.movedim(1, -1)
         m = m.movedim(1, -1)
         base = out[c0:c1].to(device).float()
+        patch = torch.where(torch.isfinite(patch), patch, base)
         is_hdr = bool(base.numel() and (float(base.max()) > 1.001 or float(base.min()) < -0.001))
         if linear_light:
             # L9.534: match and blend in linear light, not on display-encoded values

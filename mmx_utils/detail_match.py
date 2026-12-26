@@ -109,7 +109,8 @@ def _nlf_per_bin(
     generated crop's bin 3 and the grain synthesis's bin 3 were three
     different brightnesses, and the per-bin comparison compared nothing.
     """
-    lin = srgb_to_linear(img_hwc[..., :3])
+    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
+    lin = img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3])
     luma = linear_luma(lin)
     residual = img_hwc[..., :3].float() - _from_nchw(_median3x3_nchw(_to_nchw(img_hwc)), img_hwc.dtype)
     sel = (region_mask > 0.5) & flat_mask
@@ -184,7 +185,8 @@ def _ring_patch_spectrum(img_hwc: torch.Tensor, ring: torch.Tensor, patch: int):
     `counts` says which radial bins this patch size can populate at all; on a
     16-point grid some cannot, and they must not be read as zero power.
     """
-    luma = linear_luma(srgb_to_linear(img_hwc[..., :3].float()))
+    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
+    luma = linear_luma(img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3].float()))
     stride = max(4, patch // 4)
     h, w = luma.shape
     bins = _radial_bins(patch, luma.device)
@@ -289,7 +291,8 @@ def _add_grain(
     # was a crash on every GPU run.
     noise_hwc = (noise_hwc / response).to(img_hwc.device)
 
-    lin = srgb_to_linear(img_hwc[..., :3])
+    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
+    lin = img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3])
     luma = linear_luma(lin)
     scale = _interp_nlf_at_luma(luma, luma_edges, missing_nlf) * float(grain_strength)
     scaled = noise_hwc * scale.unsqueeze(-1)

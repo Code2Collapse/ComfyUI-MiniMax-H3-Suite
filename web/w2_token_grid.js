@@ -78,9 +78,10 @@ function drawMaskCanvas(canvas, overlay, root, url, cssW, cssH) {
     return;
   }
   showPaneOverlay(overlay, "hidden");
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.onload = () => {
+  canvas._mmxActiveUrl = url;
+  const cache = (canvas._mmxImgCache ||= new Map());
+  const cached = cache.get(url);
+  const paintImg = (img) => {
     const cctx = setupCanvas(canvas, root, cssW, cssH);
     cctx.fillStyle = resolveCu(root, "--cu-sunken", "#0c0d23");
     cctx.fillRect(0, 0, cssW, cssH);
@@ -89,7 +90,20 @@ function drawMaskCanvas(canvas, overlay, root, url, cssW, cssH) {
     const dh = img.height * scale;
     cctx.drawImage(img, (cssW - dw) / 2, (cssH - dh) / 2, dw, dh);
   };
+  if (cached && cached.complete && cached.naturalWidth > 0) {
+    paintImg(cached);
+    return;
+  }
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  cache.set(url, img);
+  img.onload = () => {
+    if (canvas._mmxActiveUrl !== url) return;
+    paintImg(img);
+  };
   img.onerror = () => {
+    if (canvas._mmxActiveUrl !== url) return;
+    cache.delete(url);
     showPaneOverlay(overlay, "error", "Could not load mask image.");
     drawPlaceholderClear(ctx, cssW, cssH);
   };

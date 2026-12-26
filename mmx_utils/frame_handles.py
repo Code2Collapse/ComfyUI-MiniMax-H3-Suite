@@ -82,7 +82,15 @@ def plan_frame_handles(
             target = calc_up(cur)
         delta = target - cur
     else:
-        target = calc_up(max(5, cur + req))
+        if req < 0:
+            # Negative handle_frames requests trimming: round DOWN to nearest legal 17n+5 <= max(5, cur + req).
+            raw_t = max(5, cur + req)
+            if padding_mode == "H3 (17n+5)":
+                target = max(5, ((raw_t - 5) // 17) * 17 + 5)
+            else:
+                target = max(5, ((raw_t - 5) // 4) * 4 + 5)
+        else:
+            target = calc_up(max(5, cur + req))
         delta = target - cur
 
     if delta > 0:
