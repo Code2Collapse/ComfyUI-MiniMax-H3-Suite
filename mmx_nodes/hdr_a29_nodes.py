@@ -44,6 +44,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import hdr_a29_io as HIO  # noqa: E402
 from mmx_utils import hdr_math as HM  # noqa: E402
+from mmx_utils.hdr_model_light import model_light_join  # noqa: E402
 from mmx_utils import hdr_tonemap_preview as _TMP  # noqa: E402
 
 _TMP.register_routes()      # POST /c2c/hdr/tonemap_preview (local only); no-op without a server
@@ -334,7 +335,8 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
     return out, f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
 
 
-HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color", "dual_end_32bit_creative"]
+HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color", "dual_end_32bit_creative",
+                "model_light"]
 
 
 def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -449,7 +451,10 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                tooltip="full_gain: the whole frame from the gain map (old behaviour). "
                                        "masked_luminance_only: only inside the highlight mask, the Regenerate colour "
                                        "times L_gen / L_base (keeps the base hue, unclamped). masked_full_color: "
-                                       "inside the mask the gain-joined RGB."),
+                                       "inside the mask the gain-joined RGB. model_light: light AND colour come from "
+                                       "the HDR draft wherever the SDR picture is close to clipping, matched to the "
+                                       "picture's exposure; everything else stays the picture. Best for fire, sky and "
+                                       "lamps; uses only highlight_headroom_stops and dither."),
                 io.Float.Input("mask_threshold", default=2.0, min=0.5, max=6.0, step=0.05, optional=True,
                                tooltip="Masked modes: the mask covers gain-joined luma above this (linear, 1.0 = "
                                        "diffuse white)."),
@@ -471,7 +476,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                tooltip="dual_end_32bit_creative: linear luma below which crushed/banded SDR blacks "
                                        "transition smoothly into 32-bit reconstructed shadow detail."),
                 io.Float.Input("highlight_headroom_stops", default=0.0, min=-2.0, max=4.0, step=0.1, optional=True,
-                               tooltip="dual_end_32bit_creative: creative highlight expansion (+EV) strictly above "
+                               tooltip="dual_end_32bit_creative and model_light: creative highlight expansion (+EV) above "
                                        "1.0x diffuse white (leaves midtones untouched)."),
                 io.Float.Input("highlight_color_purity", default=0.35, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="dual_end_32bit_creative: restores rich hue saturation inside >1.0x super-white "
@@ -522,6 +527,22 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             neg_cnt = int((out < 0.0).sum())
             gt10_pct = float((out > 10.0).any(dim=-1).float().mean()) * 100.0
             report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}, >10x={gt10_pct:.2f} %, neg={neg_cnt}"
+        elif mode == "model_light":
+            d = _img(draft_hdr, "draft_hdr")
+            r = _img(regen, "regen")
+            if d.shape[0] != r.shape[0]:
+                raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, picture {r.shape[0]}")
+            out, first = None, ""
+            with torch.no_grad():
+                for i in range(d.shape[0]):
+                    _c2c_interrupt_check()
+                    o, rep = model_light_join(d[i:i + 1], r[i:i + 1],
+                                              headroom_stops=float(highlight_headroom_stops))
+                    if out is None:
+                        out = torch.empty((d.shape[0],) + tuple(o.shape[1:]), dtype=torch.float32, device=o.device)
+                    out[i] = o[0]
+                    first = first or rep
+            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
         else:
             out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
             if mode != "full_gain":

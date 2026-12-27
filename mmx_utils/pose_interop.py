@@ -99,6 +99,13 @@ def person_to_wholebody(person: dict, canvas: tuple[int, int]) -> np.ndarray:
     return out
 
 
+def max_people(pose_keypoint) -> int:
+    """The largest number of people in any one frame of a POSE_KEYPOINT."""
+    if isinstance(pose_keypoint, dict):
+        pose_keypoint = [pose_keypoint]
+    return max((len((frame or {}).get("people") or []) for frame in pose_keypoint or []), default=0)
+
+
 def pose_keypoint_to_wholebody(
     pose_keypoint, *, person_index: int = 0, canvas: tuple[int, int] | None = None
 ) -> tuple[np.ndarray, tuple[int, int]]:
@@ -120,6 +127,14 @@ def pose_keypoint_to_wholebody(
                 "normalised coordinates cannot be turned into pixels. Pass the "
                 "width and height explicitly.")
         canvas = (w, h)
+
+    # One frame without the person is a dropout (zeros, tolerated). A person who is in NO frame while others are
+    # is a wrong number: without this check the whole pose is zeros and the swap silently does nothing.
+    most = max_people(pose_keypoint)
+    if 0 < most <= person_index:
+        raise PoseInteropError(
+            f"person_index {person_index} is out of range: the pose never holds more than {most} "
+            f"{'person' if most == 1 else 'people'} in a frame. Use 0 to {most - 1}.")
 
     frames = []
     for i, frame in enumerate(pose_keypoint):

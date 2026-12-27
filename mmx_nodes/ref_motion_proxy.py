@@ -13,7 +13,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.pose_interop import pose_keypoint_to_wholebody  # noqa: E402
+from mmx_utils.pose_interop import max_people, pose_keypoint_to_wholebody  # noqa: E402
 from mmx_utils.ref_motion_proxy import build_ref_motion_proxy  # noqa: E402
 
 try:
@@ -198,7 +198,9 @@ class MiniMaxH3_RefMotionProxy(io.ComfyNode):
 
         ref_kps = None
         if ref_pose is not None:
-            rk, rc = pose_keypoint_to_wholebody(ref_pose, person_index=int(person_index), canvas=None)
+            # person_index counts the people in the PLATE; a reference picture usually shows one person only.
+            ref_person = 0 if max_people(ref_pose) == 1 else int(person_index)
+            rk, rc = pose_keypoint_to_wholebody(ref_pose, person_index=ref_person, canvas=None)
             rsx, rsy = w / float(rc[0]), h / float(rc[1])
             if abs(rsx - 1.0) > 1e-6 or abs(rsy - 1.0) > 1e-6:
                 rk = rk.copy()
