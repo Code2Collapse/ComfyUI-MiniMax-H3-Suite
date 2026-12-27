@@ -93,25 +93,29 @@ def estimate_latent_patch_flow(
     _, c, t, h, w = ref_latent.shape
     if t < 2 or h < 2 or w < 2:
         return None
-    # Pool to 2x2 patch tokens matching H3 DiT patchify: [T, C, gh, gw]
-    gh, gw = h // 2, w // 2
-    x = ref_latent[0, :, :, :gh * 2, :gw * 2].detach().float()
+    # Pool to 2x2 patch tokens matching H3 DiT patchify (replicate-pad odd h/w like PackedLayout): [T, C, gh, gw]
+    pad_h = h % 2
+    pad_w = w % 2
+    x = ref_latent[0].detach().float()
+    if pad_h or pad_w:
+        x = torch.nn.functional.pad(x, (0, pad_w, 0, pad_h), mode="replicate")
+    gh, gw = (h + pad_h) // 2, (w + pad_w) // 2
     x = x.reshape(c, t, gh, 2, gw, 2).mean(dim=(3, 5)).permute(1, 0, 2, 3)  # [T, C, gh, gw]
     # L2-normalise channel vectors so brightness changes don't masquerade as motion
     x = x / x.norm(dim=1, keepdim=True).clamp_min(1e-5)
 
-    # Local 3x3 correlation search (dy, dx in {-1, 0, +1}) between frame t and frame t-1,
-    # then integrate softly with temporal damping so small lip/jaw motions stay anchored to frame 0.
+    # Local 3x3 backward correlation search (dy, dx in {-1, 0, +1}) matching curr[y, x] against prev[y+dy, x+dx],
+    # so a downward +1 motion yields dy = -1 at (y+1, x) and pos + delta maps (y+1, x) back to y (frame 0).
     offsets = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1))
     flow_step = torch.zeros((t, gh, gw, 2), dtype=torch.float32, device=x.device)
     for fi in range(1, t):
         prev = x[fi - 1]  # [C, gh, gw]
         curr = x[fi]
-        padded = torch.nn.functional.pad(curr.unsqueeze(0), (1, 1, 1, 1), mode="replicate")[0]
+        padded_prev = torch.nn.functional.pad(prev.unsqueeze(0), (1, 1, 1, 1), mode="replicate")[0]
         sims = []
         for dy, dx in offsets:
-            shifted = padded[:, 1 + dy:1 + dy + gh, 1 + dx:1 + dx + gw]
-            sims.append((prev * shifted).sum(dim=0))  # [gh, gw]
+            shifted_prev = padded_prev[:, 1 + dy:1 + dy + gh, 1 + dx:1 + dx + gw]
+            sims.append((curr * shifted_prev).sum(dim=0))  # [gh, gw]
         # Temperature-sharpened soft argmax -> sub-patch smooth displacement!
         logits = torch.stack(sims, dim=0) * 10.0  # [9, gh, gw]
         probs = torch.softmax(logits, dim=0)

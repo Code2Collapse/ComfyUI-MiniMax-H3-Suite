@@ -75,11 +75,11 @@ def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tens
         blended_rgb = linear_to_srgb(srgb_to_linear(t_rgb) * a + srgb_to_linear(p_rgb) * (1.0 - a))
     else:
         blended_rgb = t_rgb * a + p_rgb * (1.0 - a)
-    out[..., :rgb_c] = torch.where(a <= 0.0, p_rgb, torch.where(a >= 1.0, t_rgb, blended_rgb))
+    out[..., :rgb_c] = torch.where(a <= 1e-6, p_rgb, torch.where(a >= 1.0 - 1e-6, t_rgb, blended_rgb))
     if c > 3:
         p_ex = p[..., 3:c]
         t_ex = t[..., 3:c]
-        out[..., 3:c] = torch.where(a <= 0.0, p_ex, torch.where(a >= 1.0, t_ex, t_ex * a + p_ex * (1.0 - a)))
+        out[..., 3:c] = torch.where(a <= 1e-6, p_ex, torch.where(a >= 1.0 - 1e-6, t_ex, t_ex * a + p_ex * (1.0 - a)))
     return out.to(dtype=plate.dtype)
 
 
@@ -714,14 +714,15 @@ PROTECT_MODES = ("feathered box", "exact outside mask", "soft mask edge", "whole
 
 
 def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
-    """Smooth 32-bit float inward feather (0 outside the mask, C2 quintic Euclidean ramp inside, preserves soft edges)."""
+    """Smooth 32-bit float inward feather (0 outside m > 0.5, C2 quintic Euclidean ramp inside, preserves soft edges)."""
     m = mask.float().clamp(0.0, 1.0)
+    binary = (m > 0.5).to(torch.float32)
     if feather <= 1:
-        return m
+        return binary
     try:
         import numpy as np
         from scipy import ndimage
-        arr = (m > 1e-4).detach().cpu().numpy()
+        arr = (m > 0.5).detach().cpu().numpy()
         if not arr.any():
             return torch.zeros_like(m)
         if arr.all():
@@ -731,7 +732,6 @@ def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
         s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
         return (s * m).clamp(0.0, 1.0)
     except Exception:  # noqa: BLE001 - fallback when scipy unavailable
-        binary = (m > 0.5).to(torch.float32)
         acc = torch.zeros_like(binary)
         for k in range(int(feather)):
             acc = acc + _erode_mask(binary, k)
@@ -777,6 +777,9 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
         src_h, src_w = int(cropped_images[i].shape[0]), int(cropped_images[i].shape[1])
         ew, eh = expected_crop_size(b, w, h)
         plate_box = out[i, y0:y1, x0:x1, :]
+        if x < 0 or y < 0 or x + w > img_w or y + h > img_h:
+            pb_c = plate_box.movedim(-1, 0)[None]
+            plate_box = F.pad(pb_c, (x0 - x, x + w - x1, y0 - y, y + h - y1), mode="replicate")[0].movedim(0, -1)
         src, vae_margins = recover_vae_crop(cropped_images[i], ew, eh,
                                             lambda: resize_image(plate_box, ew, eh).to(cropped_images.device))
         crop = resize_image(src, w, h)
@@ -791,13 +794,13 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
         zero = alpha_v <= 0.0
         changed = (new - original_images[i, y0:y1, x0:x1, :].to(new)).abs().amax(dim=-1)
         outside_change = float(changed[zero].max()) if bool(zero.any()) else 0.0
-        box_px = h * w
+        vis_px = (y1 - y0) * (x1 - x0)
         ledger.append({
             "frame": i, "box": [x, y, w, h], "crop_px": [src_w, src_h],
             "scale_to_box": [round(w / max(1, src_w), 6), round(h / max(1, src_h), 6)],
-            "preserved_px": int(zero.sum()) + img_h * img_w - box_px,
-            "blended_px": int(((alpha > 0) & (alpha < 1)).sum()),
-            "replaced_px": int((alpha >= 1).sum()),
+            "preserved_px": int(zero.sum()) + img_h * img_w - vis_px,
+            "blended_px": int(((alpha_v > 0) & (alpha_v < 1)).sum()),
+            "replaced_px": int((alpha_v >= 1).sum()),
             "max_change_where_preserved": outside_change,
             "vae_margins_restored": vae_margins,
         })

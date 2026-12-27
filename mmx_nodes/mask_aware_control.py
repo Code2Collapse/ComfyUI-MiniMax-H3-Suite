@@ -133,7 +133,8 @@ class MaskAwareControlPatch(MiniMaxH3FunControlPatch):  # type: ignore[misc,vali
             return
 
         latent_frames, lat_h, lat_w = target_shape[2:]
-        frame_count = max((latent_frames - 2) // 5, 0) * 17 + 5
+        from mmx_utils.h3_grid import frames_for_tokens
+        frame_count = max(1, frames_for_tokens(int(latent_frames)))
         sc = self.vae.spacial_compression_encode()
         width, height = lat_w * sc, lat_h * sc
         loaded = comfy.model_management.loaded_models(only_currently_used=True)

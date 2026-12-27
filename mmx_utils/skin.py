@@ -121,39 +121,49 @@ def feature_mask(y_hw: torch.Tensor, region: torch.Tensor) -> torch.Tensor:
 
 
 def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], torch.Tensor]:
-    lp = linear_luma(srgb_to_linear(plate[..., :3].float()))
+    rgb = plate[..., :3].float()
+    is_hdr = float(rgb.max().item()) > 1.01 or float(rgb.min().item()) < -1e-3
+    lp = linear_luma(rgb if is_hdr else srgb_to_linear(rgb))
     sel = region > 0.5
     lo, hi = float(lp[sel].min()), float(lp[sel].max())
     edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate.device)
     # The bins above use the sRGB decode for every plate, so the estimator and the grain must use it too (HDR as well).
-    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges, scene_linear=False), edges
+    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges, scene_linear=is_hdr), edges
 
 
 def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,
                  seed: int, grain_mask: torch.Tensor | None = None) -> tuple[torch.Tensor, float]:
     """Grain shaped by the plate's luma-dependent noise level, scaled so the result's b0 RMS in the region
-    reaches the plate's. Calibrated on b0 itself: the median-residual NLF also counts structure, so using its
-    difference directly added only a fraction of what the plate has (measured on the NASA plate, 2026-12-14)."""
+    reaches the plate's. Guards against sparse dark-plate NLF bins (e.g. bearded plate with empty bright bins)
+    concentrating 100% of grain energy into a handful of dark pixels and exploding chroma."""
     have = _band_rms(_bands(_luma(result))[0], region)
     need = math.sqrt(max(target_b0 * target_b0 - have * have, 0.0))
     if need <= 1e-6:
         return result, 0.0
     nlf, edges = _plate_nlf(plate, region)
-    top = max(nlf)
-    if top <= 1e-8:
-        nlf = [1.0] * len(nlf)
-        top = 1.0
-    shape = [x / top for x in nlf]
-    zero = torch.zeros_like(result[..., :3].float())
-    g = _add_grain(zero + result[..., :3].float(), torch.ones_like(region), shape, edges, 1.0, int(seed),
-                   scene_linear=False)          # as in _plate_nlf
-    g = g - result[..., :3].float()
+    nonzero = [x for x in nlf if x > 1e-8]
+    if not nonzero:
+        shape = [1.0] * len(nlf)
+    else:
+        top = max(nonzero)
+        fill = sorted(nonzero)[len(nonzero) // 2]
+        # Empty bins (e.g. bright skin bins absent in a dark-beard plate) get median non-zero NLF
+        # and every bin stays >= 0.35 so `k = need / unit` can NEVER explode 10x onto dark shadow pixels!
+        shape = [max(0.35, (x if x > 1e-8 else fill) / top) for x in nlf]
+    plate_is_hdr = float(plate[..., :3].max().item()) > 1.01 or float(plate[..., :3].min().item()) < -1e-3
+    res_rgb = result[..., :3].float()
+    g = _add_grain(res_rgb, torch.ones_like(region), shape, edges, 1.0, int(seed), scene_linear=plate_is_hdr)
+    g = g - res_rgb
     unit = _band_rms(_bands(_luma(g))[0], region)
     if unit <= 1e-8:
         return result, 0.0
-    k = need / unit
+    k = min(need / unit, max(target_b0 * 4.0, 0.02) / max(unit, 1e-5))
+    delta = (g * k).clamp(-0.08, 0.08)
     gm = region if grain_mask is None else grain_mask.float().clamp(0, 1)
-    return result[..., :3].float() + g * k * gm[..., None], need
+    out = res_rgb + delta * gm[..., None]
+    if not plate_is_hdr:
+        out = out.clamp_min(0.0)
+    return out, need
 
 
 def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
@@ -205,13 +215,19 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     info["bands_plate"] = [_band_rms(b, region) for b in bp]
 
     new = [b.clone() for b in bg]
-    new[0] = torch.zeros_like(new[0])                             # 2: drop H3's frozen finest band
-    gains = [0.0, 1.0, 1.0, 1.0, 1.0]
+    prot = feature_mask(yg, region) if protect_mouth_eyes else torch.zeros_like(region)
+    if grain:
+        # Preserve finest detail (b0) on protected mouth/teeth/eyes so lips & fangs never get smudged!
+        pm0 = prot[None, None]
+        new[0] = bg[0] * pm0
+        gains = [0.0, 1.0, 1.0, 1.0, 1.0]
+    else:
+        gains = [1.0, 1.0, 1.0, 1.0, 1.0]
     if same:
         flow = (flow_fn or raft_flow)(g, p)
         pw = warp_backward(p, flow)
         bw = _bands(_luma(pw))
-        keep = region * (1.0 - feature_mask(yg, region)) if protect_mouth_eyes else region
+        keep = region * (1.0 - prot)
         for lvl in (1, 2):
             h, w = new[lvl].shape[-2:]
             m = F.interpolate(keep[None, None], size=(h, w), mode="bilinear", align_corners=False)
@@ -220,10 +236,19 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
         info["flow_max_px"] = round(float(flow.abs().max()), 2)
     else:
         gain_levels = (1, 2, 3)
+    # In New actor mode, never crush crisp replacement texture (e.g. simian pores/fangs) below 0.82x
+    # to match a dark smooth beard plate, and always shield protected mouth/eye features from softening!
+    g_min = 0.82 if (not same) else GAIN_MIN
     for lvl in gain_levels:                                       # 3: band energy to the plate's skin
         pr, gr = info["bands_plate"][lvl], _band_rms(new[lvl], region)
-        gains[lvl] = 1.0 if gr < 1e-6 else min(max(pr / gr, GAIN_MIN), GAIN_MAX)
-        new[lvl] = new[lvl] * gains[lvl]
+        gains[lvl] = 1.0 if gr < 1e-6 else min(max(pr / gr, g_min), GAIN_MAX)
+        scaled_lvl = new[lvl] * gains[lvl]
+        if protect_mouth_eyes and gains[lvl] < 1.0:
+            h, w = new[lvl].shape[-2:]
+            pm = F.interpolate(prot[None, None], size=(h, w), mode="bilinear", align_corners=False)
+            new[lvl] = scaled_lvl * (1.0 - pm) + new[lvl] * pm
+        else:
+            new[lvl] = scaled_lvl
     info["gains"] = [round(x, 4) for x in gains]
     dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bg)[0, 0]
     out = g + dy[..., None]
@@ -244,7 +269,7 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
 
     if grain:                                                     # 5: fresh grain up to the plate's b0
         out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed),
-                                  grain_mask=alpha.float().clamp(0, 1))
+                                  grain_mask=torch.ones_like(region))
         info["grain_added_b0_rms"] = round(added, 5)
 
     a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted

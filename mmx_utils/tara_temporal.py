@@ -165,7 +165,14 @@ def tara_redistribute_attention(
     """
     if q.shape[0] != 1 or q.shape[2] != k.shape[2] or q.shape != v.shape:
         return _flash_with_lse(q, k, v)[0]
-    if plan.cap <= 0.0 and id_logw is None and isinstance(mass_log, (int, float)) and abs(float(mass_log)) <= 1e-6:
+    if (
+        plan.cap <= 0.0
+        and id_logw is None
+        and not pose_span_logw
+        and not asymmetric_ref_spans
+        and isinstance(mass_log, (int, float))
+        and abs(float(mass_log)) <= 1e-6
+    ):
         return _flash_with_lse(q, k, v)[0]
 
     sa, sb = plan.source_start, plan.source_stop
@@ -197,9 +204,10 @@ def tara_redistribute_attention(
             if hi > lo:
                 out[:, :, lo:hi] = _flash_with_lse(q[:, :, lo:hi], k, v)[0]
 
-    # Partition non-motion keys cleanly around [sa, sb) and any <Picture N> spans when id_logw is active.
+    # Partition non-motion keys cleanly around [sa, sb), <Picture N> spans, and pose-weighted spans.
     id_set = set(plan.identity_spans) if id_logw is not None else set()
-    cuts = sorted({0, sa, sb, S, *[x for a, b in id_set for x in (a, b)]})
+    pose_spans = set((pose_span_logw or {}).keys())
+    cuts = sorted({0, sa, sb, S, *[x for a, b in (id_set | pose_spans) for x in (a, b)]})
     key_parts: list[tuple[int, int, bool]] = []
     for lo, hi in zip(cuts, cuts[1:]):
         if hi <= lo or (lo >= sa and hi <= sb):

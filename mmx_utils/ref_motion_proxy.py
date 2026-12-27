@@ -191,9 +191,10 @@ def _estimate_pose_affine_2d(src_pts68: np.ndarray, dst_pts68: np.ndarray) -> np
     d = dst_pts68[rigid_idx].astype(np.float32)
     mat, _ = cv2.estimateAffine2D(s, d, method=cv2.LMEDS)
     if mat is not None and mat.shape == (2, 3) and np.isfinite(mat).all():
+        det = float(np.linalg.det(mat[:, :2]))
         svals = np.linalg.svd(mat[:, :2], compute_uv=False)
         s_min, s_max = float(svals.min()), float(svals.max())
-        if 0.55 <= s_min <= s_max <= 1.85 and (s_max / max(s_min, 1e-6)) <= 1.38:
+        if det > 0.0 and 0.55 <= s_min <= s_max <= 1.85 and (s_max / max(s_min, 1e-6)) <= 1.38:
             return mat.astype(np.float32)
     return _estimate_rigid_face_transform(src_pts68, dst_pts68)
 
@@ -242,16 +243,39 @@ def _anatomy_preserving_target_pts(
         lid_dy = (plate_delta_t[eye_slice] @ e_y)[:, None] * e_y[None, :]
         dst[eye_slice] = ref_rigid_t[eye_slice] + lid_dy
 
-    # Exact 1:1 pin on inner lip contour (60..67) -> 0-pixel offset for O-mouths, teeth slits, closed seals!
-    dst[60:68] = plate_t_pts68[60:68]
-
     # Measure plate's live horizontal mouth-width ratio vs anchor (captures 'O' vowel pursing & stretch!)
     w_anc = max(4.0, float(np.linalg.norm(plate_rigid_t[54] - plate_rigid_t[48])))
     w_cur = max(4.0, float(np.linalg.norm(plate_t_pts68[54] - plate_t_pts68[48])))
     w_ratio = float(np.clip(w_cur / w_anc, 0.55, 1.35))
 
+    # Inner lips (60..67): anchor to the reference's own rigid mouth center & width while driving
+    # 0-lag relative center shift, horizontal pursing/stretch, and vertical opening/closing from plate_t_pts68.
+    # Reduces to exact 0-px identity when ref_rigid_t == plate_rigid_t, and prevents creature/simian lips
+    # from teleporting onto human inner-lip coordinates when muzzle geometry differs.
+    ref_c = ref_rigid_t[60:68].mean(axis=0)
+    pl_c0 = plate_rigid_t[60:68].mean(axis=0)
+    pl_ct = plate_t_pts68[60:68].mean(axis=0)
+    ref_in_w = max(4.0, float(np.linalg.norm(ref_rigid_t[64] - ref_rigid_t[60])))
+    pl_in_w0 = max(4.0, float(np.linalg.norm(plate_rigid_t[64] - plate_rigid_t[60])))
+    pl_in_wt = max(4.0, float(np.linalg.norm(plate_t_pts68[64] - plate_t_pts68[60])))
+    in_w_ratio = float(np.clip(pl_in_wt / pl_in_w0, 0.55, 1.35))
+    anat_scale = float(np.clip(ref_in_w / pl_in_w0, 0.75, 1.65))
+    v_scale = float(np.clip(anat_scale, 0.85, 1.35))
+    dst_center = ref_c + (pl_ct - pl_c0)
+    for ii in range(60, 68):
+        ref_off = ref_rigid_t[ii] - ref_c
+        pl0_off = plate_rigid_t[ii] - pl_c0
+        plt_off = plate_t_pts68[ii] - pl_ct
+        ref_rx = float(np.dot(ref_off, e_x))
+        pl0_px = float(np.dot(pl0_off, e_x))
+        plt_px = float(np.dot(plt_off, e_x))
+        plt_py = float(np.dot(plt_off, e_y))
+        rx = ref_rx * in_w_ratio + (plt_px - pl0_px * in_w_ratio) * anat_scale
+        ry = plt_py * v_scale
+        dst[ii] = dst_center + rx * e_x + ry * e_y
+
     # Outer lips (48..59): preserve sculpted reference lip thickness offset relative to each paired inner-lip vertex,
-    # scaling horizontal protrusion along head-rotated e_x (eliminates diagonal shear on tilted heads!).
+    # anchored onto dst[ii] (NOT raw plate_t_pts68[ii]!) and scaled along head-rotated e_x.
     outer_to_inner = (60, 61, 61, 62, 63, 63, 64, 65, 65, 66, 67, 67)
     for oi, ii in enumerate(outer_to_inner):
         outer_idx = 48 + oi
@@ -261,7 +285,7 @@ def _anatomy_preserving_target_pts(
         ref_thick = (proj_x * w_ratio) * e_x + proj_y * e_y
         plate_thick_ref = plate_rigid_t[outer_idx] - plate_rigid_t[ii]
         plate_thick_t = plate_t_pts68[outer_idx] - plate_t_pts68[ii]
-        dst[outer_idx] = plate_t_pts68[ii] + ref_thick + 0.65 * (plate_thick_t - plate_thick_ref)
+        dst[outer_idx] = dst[ii] + ref_thick + 0.65 * (plate_thick_t - plate_thick_ref)
 
     return dst
 

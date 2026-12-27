@@ -580,7 +580,8 @@ def _seamless_lab_laplacian_blend(
                 s_iqr = float(np.percentile(wv, 75) - np.percentile(wv, 25)) / 1.349 + 1e-4
                 ratio = float(np.clip(t_iqr / s_iqr, 0.78, 1.28))
                 xfer = (w_lab[..., ch] - s_med) * ratio + t_med
-                m_lab[..., ch] = w_lab[..., ch] * (1.0 - cs) + xfer * cs
+                ch_w = cs if ch == 0 else (0.35 * cs)
+                m_lab[..., ch] = w_lab[..., ch] * (1.0 - ch_w) + xfer * ch_w
             # Low-frequency spatial directional relighting strictly on Lab L (preserves pores, smoothness & fangs)
             diff_l = (p_lab[..., 0] - m_lab[..., 0]) * sup_f
             den_l = np.maximum(cv2.GaussianBlur(sup_f, (0, 0), sigmaX=sigma_light, sigmaY=sigma_light), 1e-4)
@@ -602,6 +603,7 @@ def _seamless_lab_laplacian_blend(
                 ratio = float(np.clip(t_iqr / s_iqr, 0.78, 1.28))
                 xfer = (w_lin[..., ch] - s_med) * ratio + t_med
                 m_lin[..., ch] = w_lin[..., ch] * (1.0 - cs) + xfer * cs
+            m_lin = np.maximum(m_lin, 0.0)
             # Masked low-frequency linear luminance gain ratio (preserves HDR > 1.0 highlights without clamping)
             p_y = np.maximum(0.2126 * p_lin[..., 0] + 0.7152 * p_lin[..., 1] + 0.0722 * p_lin[..., 2], 1e-5)
             m_y = np.maximum(0.2126 * m_lin[..., 0] + 0.7152 * m_lin[..., 1] + 0.0722 * m_lin[..., 2], 1e-5)
@@ -612,37 +614,50 @@ def _seamless_lab_laplacian_blend(
             gain_lf = 1.0 + (0.85 * cs) * (gain_lf - 1.0)
             src_matched = m_lin * gain_lf[..., None]
 
-    # 2. Strictly inward continuous smoothstep mask (zero bleed outside support, smooth wide blend)
+    # 2. Strictly inward continuous smoothstep mask respecting feather_px (no 38.4px floor; narrow masks reach 1.0!)
     dist = cv2.distanceTransform(support, cv2.DIST_L2, 5)
-    feath = max(12.0, float(feather_px) * 1.6)
-    inward = np.clip(dist / feath, 0.0, 1.0).astype(np.float32)
-    inward = inward * inward * (3.0 - 2.0 * inward)
-    soft_m = inward * mask_c
+    req_f = float(feather_px)
+    if req_f <= 0.5:
+        feath = 0.0
+        soft_m = mask_c
+    else:
+        max_d = max(1.0, float(dist.max()))
+        feath = min(max(1.0, req_f), max(1.0, 0.35 * max_d))
+        inward = np.clip(dist / feath, 0.0, 1.0).astype(np.float32)
+        inward = inward * inward * (3.0 - 2.0 * inward)
+        soft_m = inward * mask_c
 
-    # 3. Multi-band Laplacian pyramid blend (low-freq lighting blends wide; high-freq pores/fangs stay crisp!)
-    lv = max(2, min(max(int(levels), 5), int(np.floor(np.log2(max(16, min(h, w))))) - 2))
-    gp_p = [plate_f32.astype(np.float32)]
-    gp_s = [src_matched.astype(np.float32)]
-    gp_m = [soft_m.astype(np.float32)]
-    for _ in range(lv):
-        gp_p.append(cv2.pyrDown(gp_p[-1]))
-        gp_s.append(cv2.pyrDown(gp_s[-1]))
-        gp_m.append(cv2.pyrDown(gp_m[-1]))
+    # 3. Multi-band Laplacian pyramid blend scaled to feath (if feath == 0, direct sharp blend with zero DC bleed)
+    if feath <= 0.0:
+        out = src_matched * soft_m[..., None] + plate_f32.astype(np.float32) * (1.0 - soft_m[..., None])
+    else:
+        max_lv = max(1, min(int(levels), int(np.ceil(np.log2(max(2.0, feath))))))
+        lv = max(1, min(max_lv, int(np.floor(np.log2(max(16, min(h, w))))) - 2))
+        gp_p = [plate_f32.astype(np.float32)]
+        gp_s = [src_matched.astype(np.float32)]
+        gp_m = [soft_m.astype(np.float32)]
+        for _ in range(lv):
+            gp_p.append(cv2.pyrDown(gp_p[-1]))
+            gp_s.append(cv2.pyrDown(gp_s[-1]))
+            gp_m.append(cv2.pyrDown(gp_m[-1]))
 
-    out = gp_s[-1] * gp_m[-1][..., None] + gp_p[-1] * (1.0 - gp_m[-1][..., None])
-    for li in range(lv - 1, -1, -1):
-        th, tw = gp_p[li].shape[:2]
-        lp_p = gp_p[li] - cv2.pyrUp(gp_p[li + 1], dstsize=(tw, th))
-        lp_s = gp_s[li] - cv2.pyrUp(gp_s[li + 1], dstsize=(tw, th))
-        gm = gp_m[li][..., None]
-        out = cv2.pyrUp(out, dstsize=(tw, th)) + (lp_s * gm + lp_p * (1.0 - gm))
+        out = gp_s[-1] * gp_m[-1][..., None] + gp_p[-1] * (1.0 - gp_m[-1][..., None])
+        for li in range(lv - 1, -1, -1):
+            th, tw = gp_p[li].shape[:2]
+            lp_p = gp_p[li] - cv2.pyrUp(gp_p[li + 1], dstsize=(tw, th))
+            lp_s = gp_s[li] - cv2.pyrUp(gp_s[li + 1], dstsize=(tw, th))
+            gm = gp_m[li][..., None]
+            out = cv2.pyrUp(out, dstsize=(tw, th)) + (lp_s * gm + lp_p * (1.0 - gm))
 
     # 4. Continuous boundary taper: eliminates coarse-pyramid step near support == 0 while staying bit-exact outside
-    taper_w = max(2.0, min(10.0, feath * 0.40))
-    t_dist = np.clip(dist / taper_w, 0.0, 1.0).astype(np.float32)
-    t_dist = t_dist * t_dist * (3.0 - 2.0 * t_dist)
-    t_mask = mask_c * mask_c * (3.0 - 2.0 * mask_c)
-    taper = t_dist * t_mask
+    if feath <= 0.0:
+        taper = mask_c
+    else:
+        taper_w = max(1.0, min(8.0, feath * 0.40))
+        t_dist = np.clip(dist / taper_w, 0.0, 1.0).astype(np.float32)
+        t_dist = t_dist * t_dist * (3.0 - 2.0 * t_dist)
+        t_mask = mask_c * mask_c * (3.0 - 2.0 * mask_c)
+        taper = t_dist * t_mask
     out = plate_f32.astype(np.float32) + (out - plate_f32.astype(np.float32)) * taper[..., None]
     out = np.where((mask_c > 1e-4)[..., None], out, plate_f32.astype(np.float32))
     if not is_hdr:
@@ -1175,14 +1190,14 @@ def build_gnm_v4_lip_proxy(
             pts_t = plate_pts68[i].copy()
             iod_i = max(20.0, float(np.linalg.norm(pts_t[36:42].mean(axis=0) - pts_t[42:48].mean(axis=0))))
             ap_i = float(aps[i])
-            thr_mp = 0.032 if keep_inner_mouth else 0.058
+            thr_mp = 0.032
             is_closed = ap_i < (thr_mp if mp_pinned[i] else 0.036)
             is_tight_o = ((thr_mp <= ap_i < 0.095) if mp_pinned[i] else (0.036 <= ap_i < 0.088))
 
             if is_closed:
-                # 100% flush pinch for closed bilabials (/p/, /b/, /m/) — zero gap, zero tooth leak!
+                # Smooth flush pinch for closed bilabials (/p/, /b/, /m/) — continuous 0..1 ramp without jump!
                 thr_c = thr_mp if mp_pinned[i] else 0.036
-                snap = float(np.clip((thr_c - ap_i) / 0.018, 0.45, 1.0))
+                snap = float(np.clip((thr_c - ap_i) / 0.018, 0.0, 1.0))
                 for k in range(3):
                     mid_y = 0.5 * (pts_t[61 + k, 1] + pts_t[67 - k, 1])
                     pts_t[61 + k, 1] = pts_t[61 + k, 1] * (1.0 - snap) + mid_y * snap
@@ -1197,7 +1212,7 @@ def build_gnm_v4_lip_proxy(
                 # proportions while tracking plate 3D yaw foreshortening and lip motion.
                 dst_p68 = rmp._anatomy_preserving_target_pts(ref_p68, anc_p68, pts_t)
             dst_p80 = _extend_pts68_crown_and_chin(dst_p68, w, h)
-            warped = rmp.warp_face_float32(ref_work, ref_p80, dst_p80, simplices)
+            warped = rmp.warp_face_float32(ref_work, ref_p80, dst_p80, simplices, fallback_img=plate_np[i])
 
             if plate_simplices is not None and flow_s > 1e-4:
                 pts_t80 = _extend_pts68_crown_and_chin(pts_t, w, h)
@@ -1249,26 +1264,30 @@ def build_gnm_v4_lip_proxy(
             hull_pts = np.vstack([dst_p80[0:17], dst_p80[68:75][::-1], dst_p80[75:80]]).astype(np.int32)
             face_hull = np.zeros((h, w), dtype=np.float32)
             cv2.fillConvexPoly(face_hull, cv2.convexHull(hull_pts), 1.0)
-            blend_color_strength = max(0.88, exp_amt) if exp_amt > 1e-4 else 0.0
+            blend_color_strength = exp_amt if exp_amt > 1e-4 else 0.0
+            req_feather = float(mask_feather_px)
             if use_user_mask:
                 m_raw = np.clip(mask_np[min(i, len(mask_np) - 1)].astype(np.float32), 0.0, 1.0)
                 m_base = m_raw * face_hull
-                base_area = float((m_base > 0.5).sum())
-                inset_px = max(6, min(14, int(round(max(float(mask_feather_px), 8.0) * 0.75))))
-                k_ins = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inset_px + 1, 2 * inset_px + 1))
-                m_ero = cv2.erode((m_raw > 0.5).astype(np.uint8), k_ins).astype(np.float32)
-                m_ins = m_ero * face_hull
-                if base_area > 0.0 and float((m_ins > 0.5).sum()) >= 0.40 * base_area:
-                    blend_m = m_ins
-                else:
+                if req_feather <= 0.5:
                     blend_m = m_base
+                else:
+                    base_area = float((m_base > 0.5).sum())
+                    inset_px = min(8, int(round(req_feather * 0.35)))
+                    if inset_px >= 1 and base_area > 0.0:
+                        k_ins = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inset_px + 1, 2 * inset_px + 1))
+                        m_ero = cv2.erode(m_raw, k_ins).astype(np.float32)
+                        m_ins = m_ero * face_hull
+                        blend_m = m_ins if float((m_ins > 0.5).sum()) >= 0.40 * base_area else m_base
+                    else:
+                        blend_m = m_base
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, blend_m, feather_px=max(float(mask_feather_px), 24.0), color_strength=blend_color_strength,
+                    plate_np[i], warped, blend_m, feather_px=req_feather, color_strength=blend_color_strength,
                 )
             else:
                 # Smooth forehead-inclusive face oval strictly confined inside valid warped triangles
                 proxy_out[i] = _seamless_lab_laplacian_blend(
-                    plate_np[i], warped, face_hull, feather_px=max(float(mask_feather_px), 24.0), color_strength=blend_color_strength,
+                    plate_np[i], warped, face_hull, feather_px=req_feather, color_strength=blend_color_strength,
                 )
 
         return (proxy_out if is_hdr else np.clip(proxy_out, 0.0, 1.0)), inner_out, {

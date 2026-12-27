@@ -318,9 +318,23 @@ def run_flow_edit_loop(
             m_v[:, :, :1] = 0.0
             for cond_list in (pos_cond, neg_cond):
                 for c_item in (cond_list or ()):
-                    dm = c_item.get("denoise_mask") if isinstance(c_item, dict) else None
+                    if not isinstance(c_item, dict):
+                        continue
+                    mc = c_item.get("model_conds")
+                    if isinstance(mc, dict) and "denoise_mask" in mc:
+                        dm_cond = mc["denoise_mask"]
+                        dm_t = getattr(dm_cond, "cond", None)
+                        if isinstance(dm_t, torch.Tensor) and dm_t.ndim == 5 and dm_t.shape[2] >= 1:
+                            new_dm = dm_t.clone()
+                            new_dm[:, :, :1] = 0.0
+                            mc_new = dict(mc)
+                            mc_new["denoise_mask"] = dm_cond._copy_with(new_dm) if hasattr(dm_cond, "_copy_with") else new_dm
+                            c_item["model_conds"] = mc_new
+                    dm = c_item.get("denoise_mask")
                     if isinstance(dm, torch.Tensor) and dm.ndim == 5 and dm.shape[2] >= 1:
+                        dm = dm.clone()
                         dm[:, :, :1] = 0.0
+                        c_item["denoise_mask"] = dm
 
     # Install composable Q/K attention override + 1:1 <Video 1> RoPE alignment wrapper on model_options clone
     import comfy.patcher_extension as pe
@@ -389,9 +403,15 @@ def run_flow_edit_loop(
 
                 # In x0-space (equivalent to CONST v-space since sigma cancels identically!):
                 #   x0_out = x0_src + s_id * (x0_tgt - x0_src)
-                # Gentle late-step taper below sigma < 0.15 prevents over-saturation/sharpening artifacts while
-                # preserving 100% identity locked during structural & texture steps.
-                s_eff = s_id if s_val >= 0.15 else (1.0 + (s_id - 1.0) * (s_val / 0.15))
+                # Gentle late-step taper over the final 15% of unshifted linear progress (t < 0.15) prevents
+                # over-saturation/sharpening artifacts while preserving 100% identity locked during structural steps.
+                _shift = float(getattr(getattr(inner_model, "model_sampling", None), "shift", 1.0) or 1.0)
+                if _shift > 1.0 + 1e-6:
+                    _sc = min(1.0, max(0.0, s_val))
+                    t_lin = _sc / max(_shift - (_shift - 1.0) * _sc, 1e-6)
+                else:
+                    t_lin = s_val
+                s_eff = s_id if t_lin >= 0.15 else (1.0 + (s_id - 1.0) * (t_lin / 0.15))
                 x0_out = x0_src + s_eff * (x0_tgt - x0_src)
                 v_out = (z_cur - x0_out) / sigma
                 z_cur = z_cur + ds * active_mask * v_out
@@ -459,12 +479,13 @@ def run_flow_edit_loop(
                 else:
                     v_step = v_tgt
                 z_cur = z_cur + ds * active_mask * v_step
-                # Keep unmasked pixels and pinned anchor exact
-                z_cur = (1.0 - mask) * z_base + mask * z_cur
+                # Keep unmasked pixels and pinned anchor exact; defer soft feather blend to final clean x0
+                # so intermediate steps never decay feathered pixels by mask^N.
+                z_cur = (1.0 - active_mask) * z_base + active_mask * z_cur
                 if callback is not None:
                     callback(i, x0_tgt, z_cur, s_steps)
                 pbar.update(1)
-            return z_cur
+            return (1.0 - mask) * z_base + mask * z_cur
 
         # Default mode: flow_edit_qk (Inversion-Free FlowEdit + DiT Self-Attention Q/K Motion Lock!)
         n_avg_int = max(1, int(n_avg))

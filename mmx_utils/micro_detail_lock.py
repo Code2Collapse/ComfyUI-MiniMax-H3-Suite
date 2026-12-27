@@ -89,8 +89,13 @@ def _structure_coherence(img_nchw: torch.Tensor, scene_linear: bool = False) -> 
 
 
 def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80, scene_linear: bool = False) -> torch.Tensor:
-    """Detect pixels bordering bright backlit sky/highlights [N, 1, H, W] in [0, 1]."""
-    y = _perceptual_luma_proxy(img_nchw, scene_linear)
+    """Detect pixels bordering bright backlit sky/highlights [N, 1, H, W] in [0, 1].
+
+    Saturates HDR sky (y >= 1.0) continuously to 1.0 so bright HDR skies trigger backlit rim protection
+    consistently across frames without per-frame cliffs.
+    """
+    raw_y = _luma(img_nchw).clamp_min(0.0)
+    y = linear_to_srgb(raw_y.clamp(0.0, 1.0)) if scene_linear else raw_y.clamp(0.0, 1.0)
     bright = ((y - float(threshold)) / max(0.05, 1.0 - float(threshold))).clamp(0.0, 1.0)
     # Dilate bright highlight region by 5px so adjacent dark feather rims are protected
     near_bright = F.max_pool2d(F.pad(bright, (4, 4, 4, 4), mode="replicate"), kernel_size=9, stride=1)
@@ -153,8 +158,8 @@ def _compute_flow_and_occ(
     return flow_bwd.astype(np.float32), np.clip(trust, 0.0, 1.0).astype(np.float32)
 
 
-def _warp_nchw(x_1chw: torch.Tensor, flow_bwd_hw2: np.ndarray) -> torch.Tensor:
-    """Warp [1, C, H, W] float32 using curr->prev optical flow [H, W, 2] via bilinear grid_sample."""
+def _warp_nchw(x_1chw: torch.Tensor, flow_bwd_hw2: np.ndarray, is_linear: bool | None = None) -> torch.Tensor:
+    """Warp [1, C, H, W] float32 using curr->prev optical flow [H, W, 2]."""
     _, _, h, w = x_1chw.shape
     dev = x_1chw.device
     fl = torch.from_numpy(flow_bwd_hw2).to(device=dev, dtype=torch.float32)
@@ -166,7 +171,8 @@ def _warp_nchw(x_1chw: torch.Tensor, flow_bwd_hw2: np.ndarray) -> torch.Tensor:
     gx = 2.0 * ((xx + fl[..., 0]) / max(1.0, float(w - 1))) - 1.0
     gy = 2.0 * ((yy + fl[..., 1]) / max(1.0, float(h - 1))) - 1.0
     grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)
-    mode = "bilinear" if float(x_1chw.abs().max().item()) > 1.01 else "bicubic"
+    use_bilin = bool(is_linear) if is_linear is not None else (float(x_1chw.abs().max().item()) > 1.01)
+    mode = "bilinear" if use_bilin else "bicubic"
     return F.grid_sample(x_1chw.float(), grid, mode=mode, padding_mode="border", align_corners=True)
 
 
@@ -245,7 +251,7 @@ def process_micro_detail_lock(
             band2 = band2 * (1.0 - donor_mix) + d_band2 * donor_mix
 
         # Structure-tensor orientation coherence (boosts aligned barbules/fur, spares flat sky/grain)
-        coh = _structure_coherence(f_srgb, scene_linear)
+        coh = _structure_coherence(f_srgb, is_linear_in)
         avg_coh += float(coh.mean().item())
         strand_weight = (1.0 - coh_gate) + coh_gate * coh
 
@@ -255,7 +261,7 @@ def process_micro_detail_lock(
 
         # Backlit rim halo clamp: suppress dark negative overshoot next to bright sky
         if halo_clamp > 1e-6:
-            rim = _backlit_rim_mask(f_srgb, threshold=float(backlit_threshold), scene_linear=scene_linear)
+            rim = _backlit_rim_mask(f_srgb, threshold=float(backlit_threshold), scene_linear=is_linear_in)
             neg_b2 = b2_enh.clamp(max=0.0)
             neg_b1 = b1_enh.clamp(max=0.0)
             b2_enh = b2_enh - (halo_clamp * rim) * (neg_b2 - band2.clamp(max=0.0))
@@ -267,7 +273,7 @@ def process_micro_detail_lock(
             fl = _compute_flow_and_occ(prev_np, curr_np, scene_linear)
             if fl is not None:
                 flow_bwd, trust_hw = fl
-                warped_b2 = _warp_nchw(prev_band2, flow_bwd)
+                warped_b2 = _warp_nchw(prev_band2, flow_bwd, is_linear=is_linear_in)
                 trust_t = torch.from_numpy(trust_hw).to(device=dev, dtype=torch.float32).view(1, 1, h, w)
                 alpha = (t_lock * trust_t).clamp(0.0, 0.85)
                 b2_enh = b2_enh * (1.0 - alpha) + warped_b2 * alpha

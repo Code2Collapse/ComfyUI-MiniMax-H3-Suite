@@ -162,7 +162,33 @@ def _is_dtype_mismatch(err):
     return bool(_DTYPE_MISMATCH.search(str(err).lower()))
 
 
-def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
+def _vae_decode_maybe_unclamped(vae, video, clamp_output=True):
+    """Decode video latent; when clamp_output=False, bypass [0,1] clamping on CrispVAE and stock MiniMaxH3VideoVAE."""
+    if clamp_output:
+        return vae.decode(video)
+    fsm = getattr(vae, "first_stage_model", None)
+    if fsm is not None and hasattr(fsm, "_finalize_pixels") and hasattr(fsm, "pixel_std") and hasattr(fsm, "pixel_mean"):
+        orig_fin = fsm._finalize_pixels
+        had_ovr = hasattr(fsm, "_clamp_output_override")
+        orig_ovr = getattr(fsm, "_clamp_output_override", None)
+        def _unclamped_fin(p):
+            return p.float() * fsm.pixel_std.to(p.device, dtype=torch.float32) + fsm.pixel_mean.to(p.device, dtype=torch.float32)
+        fsm._finalize_pixels = _unclamped_fin
+        if had_ovr:
+            fsm._clamp_output_override = False
+        try:
+            return vae.decode(video)
+        finally:
+            fsm._finalize_pixels = orig_fin
+            if had_ovr:
+                fsm._clamp_output_override = orig_ovr
+    try:
+        return vae.decode(video, vae_options={"clamp_output": False})
+    except TypeError:
+        return vae.decode(video)
+
+
+def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
     """Core H3 VAE decode (the model tiles internally: 256 px spatial, 17-frame chunks). precision fp32:
     - legacy ModelPatcher: the weights and the latent run in float32 for this decode, then the dtype is restored;
     - ModelPatcherDynamic (comfy-aimdo, the default NVIDIA stack): weights are never moved; the core comfy ops cast
@@ -178,7 +204,7 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
         elif why is None and _is_dynamic(vae):
             vae.vae_dtype = torch.float32
             try:
-                images = vae.decode(video)
+                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
             except RuntimeError as e:
                 if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
                     raise
@@ -195,14 +221,14 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0]):
             model.to(torch.float32)
             vae.vae_dtype = torch.float32
             try:
-                images = vae.decode(video)
+                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
             finally:
                 vae.vae_dtype = old
                 model.to(old)
             return images, "; fp32 decode (weights restored to " + str(old).replace("torch.", "") + ")"
         else:
             note = f"; fp32 decode NOT applied ({why}), decoded at the VAE dtype"
-    return vae.decode(video), note
+    return _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output), note
 
 
 def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True):
@@ -214,9 +240,9 @@ def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=T
             rep += "; fp32 decode NOT applied (the fast decoder has no precision switch)"
         return images, rep
     if precision is None or precision == DECODE_PRECISIONS[0]:
-        images, note = vae.decode(video), ""
+        images, note = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output), ""
     else:
-        images, note = _core_decode(vae, video, precision)
+        images, note = _core_decode(vae, video, precision, clamp_output=clamp_output)
     if images.ndim == 5:
         images = images.reshape(-1, *images.shape[-3:])
     return images, f"core H3 VAE decode: {tuple(video.shape)} latent -> {images.shape[0]} frames" + note
@@ -299,10 +325,21 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
 
     # 3. conditioning, target latent, model, sigmas
     if ic:
+        import comfy_extras.nodes_minimax_h3 as _nh3
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo, MiniMaxH3SigmaShift
-        cond, ref_latent = _out(MiniMaxH3ReferenceToVideo.execute(
-            clip=clip, prompt=R.build_prompt(prompt), width=out_w, height=out_h, length=padded,
-            ref_image_size="match", vae=vae, audio_vae=audio_vae, ref_videos={"ref_video_0": draft}))[:2]
+        from mmx_utils.resample import common_upscale_float
+        _orig_nh3_resize = getattr(_nh3, "_resize", None)
+        if _orig_nh3_resize is not None:
+            _nh3._resize = lambda img, w, h, crop="disabled": common_upscale_float(
+                img.movedim(-1, 1), w, h, "lanczos", crop
+            ).movedim(1, -1)
+        try:
+            cond, ref_latent = _out(MiniMaxH3ReferenceToVideo.execute(
+                clip=clip, prompt=R.build_prompt(prompt), width=out_w, height=out_h, length=padded,
+                ref_image_size="match", vae=vae, audio_vae=audio_vae, ref_videos={"ref_video_0": draft}))[:2]
+        finally:
+            if _orig_nh3_resize is not None:
+                _nh3._resize = _orig_nh3_resize
         target, frames_n, rrep = OR.refine_latent(latent, OR.AUDIO_MODES[0], audio_vae, None,
                                                    reference_latent=ref_latent)
         m, lrep = OR.apply_lora_recipe(model, opts.get("ic_lora"), 1.0,

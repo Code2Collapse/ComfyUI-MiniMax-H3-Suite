@@ -238,6 +238,9 @@ class MiniMaxH3CrispVideoVAE(minimax_vae.MiniMaxH3VideoVAE):
         self.decoder = CrispNonCausalViT3DDecoder(patch_size=self.vae_ratio, patch_size_t=self.vae_ratio_t,
                                                   in_channels=24, out_channels=3, operations=operations, **cfg)
 
+    def decode_output_shape(self, input_shape, **_kwargs):
+        return super().decode_output_shape(input_shape)
+
     def decode(self, z, output_buffer=None, clamp_output=True):
         latents_mean = self.latents_mean.view(1, -1, 1, 1, 1).to(z)
         latents_std = self.latents_std.view(1, -1, 1, 1, 1).to(z)

@@ -279,7 +279,11 @@ def _add_grain(
 
     h, w = img_hwc.shape[0], img_hwc.shape[1]
     gen = torch.Generator(device="cpu").manual_seed(frame_seed)
-    noise = torch.randn(h, w, 3, generator=gen, dtype=torch.float32)
+    # Luminance-correlated photographic film grain (88% monochrome + 12% subtle chroma):
+    # prevents uncorrelated 3-channel RGB rainbow speckles (alien green/blue/red pixels) in dark shadows & beards!
+    mono = torch.randn(h, w, 1, generator=gen, dtype=torch.float32)
+    chroma = torch.randn(h, w, 3, generator=gen, dtype=torch.float32)
+    noise = 0.88 * mono + 0.12 * chroma
     noise_nchw = _box3x3(noise.permute(2, 0, 1).unsqueeze(0))
     noise_hwc = noise_nchw.squeeze(0).permute(1, 2, 0)
     noise_hwc = noise_hwc - noise_hwc.mean(dim=(0, 1), keepdim=True)
@@ -302,6 +306,8 @@ def _add_grain(
 
     m = edit_feather.unsqueeze(-1).to(img_hwc.dtype)
     out_rgb = img_hwc[..., :3].float() + scaled * m
+    if not scene_linear:
+        out_rgb = out_rgb.clamp_min(0.0)
     if img_hwc.shape[-1] > 3:
         return torch.cat([out_rgb.to(img_hwc.dtype), img_hwc[..., 3:]], dim=-1)
     return out_rgb.to(img_hwc.dtype)
@@ -319,6 +325,7 @@ def _lowpass_contrast_ratio(plate_hwc: torch.Tensor, gen_hwc: torch.Tensor,
     genuine sharpness loss was written off as "contrast" and never restored.
     A sigma-4 Gaussian passes nothing above ~0.04 cycles/px.
     """
+
     def lp(img):
         luma = _light(img, scene_linear)[None, None]
         r = max(1, int(round(3 * sigma)))

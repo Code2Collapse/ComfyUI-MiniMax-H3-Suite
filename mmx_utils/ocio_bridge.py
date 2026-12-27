@@ -209,7 +209,7 @@ def transform_image_batch(
         end = min(start + chunk_size, b)
         for i in range(start, end):
             _c2c_check_interrupt()  # L9.525 Stop button
-            plane = image[i].detach().cpu().numpy()
+            plane = image[i].detach().float().cpu().numpy()
             outputs.append(
                 apply_bridge_plane(
                     plane,
@@ -222,7 +222,8 @@ def transform_image_batch(
                 )
             )
     stacked = np.stack(outputs, axis=0)
-    return torch.from_numpy(stacked).to(device=image.device, dtype=image.dtype)
+    ret_dtype = torch.float64 if image.dtype == torch.float64 else torch.float32
+    return torch.from_numpy(stacked).to(device=image.device, dtype=ret_dtype)
 
 
 def roundtrip_plane(

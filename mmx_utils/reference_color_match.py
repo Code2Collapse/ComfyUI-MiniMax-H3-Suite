@@ -66,16 +66,27 @@ def _mean_std_correct(
     return out
 
 
-def _cdf_lut_1d(ref: torch.Tensor, src: torch.Tensor, ref_mask: torch.Tensor, src_mask: torch.Tensor, bins: int) -> tuple[float, float, torch.Tensor]:
+def _cdf_lut_1d(
+    ref: torch.Tensor,
+    src: torch.Tensor,
+    ref_mask: torch.Tensor,
+    src_mask: torch.Tensor,
+    bins: int,
+    fixed_range: tuple[float, float] | None = None,
+) -> tuple[float, float, torch.Tensor]:
     """Compute vectorized 1D histogram-match LUT (lo, hi, lut[bins]) for one Oklab channel."""
     sel_r = ref_mask > 0.5
     sel_s = src_mask > 0.5
     if not sel_r.any() or not sel_s.any():
-        return 0.0, 1.0, torch.linspace(0.0, 1.0, bins, device=src.device)
+        lo0, hi0 = fixed_range if fixed_range is not None else (0.0, 1.0)
+        return lo0, hi0, torch.linspace(lo0, hi0, bins, device=src.device)
     vr = ref[sel_r].float()
     vs = src[sel_s].float()
-    lo = float(torch.minimum(vr.min(), vs.min()).item())
-    hi = float(torch.maximum(vr.max(), vs.max()).item())
+    if fixed_range is not None:
+        lo, hi = float(fixed_range[0]), float(fixed_range[1])
+    else:
+        lo = float(torch.minimum(vr.min(), vs.min()).item())
+        hi = float(torch.maximum(vr.max(), vs.max()).item())
     if hi - lo < 1e-6:
         return lo, hi, torch.full((bins,), float(vr.mean().item()), device=src.device)
     hr = torch.histc(vr, bins=bins, min=lo, max=hi)
@@ -158,6 +169,26 @@ def reference_color_match_frames(
     chans = (0, 1, 2) if match_lightness else (1, 2)
     ref_mean, ref_std = _masked_stats(ref_lab, ref_mask, chans)
 
+    # Pre-scan clip-wide Oklab range for histogram mode so temporal LUT median compares identical bin centers.
+    hist_ranges: dict[int, tuple[float, float]] = {}
+    if mode == "histogram":
+        sel_r0 = ref_mask > 0.5
+        for ch in chans:
+            r_vals = ref_lab[..., ch][sel_r0] if sel_r0.any() else ref_lab[..., ch].reshape(-1)
+            lo_g = float(r_vals.min().item()) if r_vals.numel() else 0.0
+            hi_g = float(r_vals.max().item()) if r_vals.numel() else 1.0
+            for i in range(n):
+                fr = images[i].to(cd) if streaming else images[i]
+                em_i = em[i].to(cd) if streaming else em[i]
+                sel_s0 = em_i > 0.5
+                if not sel_s0.any():
+                    continue
+                lb = linear_srgb_to_oklab(fr[..., :3].float() if is_hdr else srgb_to_linear(fr[..., :3]))
+                sv = lb[..., ch][sel_s0]
+                lo_g = min(lo_g, float(sv.min().item()))
+                hi_g = max(hi_g, float(sv.max().item()))
+            hist_ranges[ch] = (lo_g, hi_g)
+
     # Temporally smooth compact per-frame statistics (6 floats/frame) or 1D LUTs (256 floats/ch),
     # NEVER full-resolution 2D spatial deltas (which ghost moving subjects and spike 4K RAM)!
     src_stats_list: list[tuple[torch.Tensor, torch.Tensor]] = []
@@ -176,7 +207,8 @@ def reference_color_match_frames(
         if mode == "histogram":
             luts = {}
             for ch in chans:
-                lo_c, hi_c, lut_c = _cdf_lut_1d(ref_lab[..., ch], lab[..., ch], ref_mask, em_i, _HIST_BINS)
+                lo_c, hi_c, lut_c = _cdf_lut_1d(ref_lab[..., ch], lab[..., ch], ref_mask, em_i, _HIST_BINS,
+                                                fixed_range=hist_ranges.get(ch))
                 luts[ch] = (lo_c, hi_c, lut_c.detach().cpu())
             lut_list.append(luts)
             a_shift = float((_apply_lut_1d(lab[..., 1], luts[1][0], luts[1][1], luts[1][2].to(cd)) - lab[..., 1])[edit_sel].mean().item()) if (1 in chans and edit_sel.any()) else 0.0
@@ -203,8 +235,7 @@ def reference_color_match_frames(
             lo_w, hi_w = centred_window(i, n, temporal_smooth)
             corrected = lab.clone()
             for ch in chans:
-                lo_s = sum(lut_list[k][ch][0] for k in range(lo_w, hi_w)) / float(hi_w - lo_w)
-                hi_s = sum(lut_list[k][ch][1] for k in range(lo_w, hi_w)) / float(hi_w - lo_w)
+                lo_s, hi_s = hist_ranges[ch]
                 lut_s = torch.stack([lut_list[k][ch][2] for k in range(lo_w, hi_w)], dim=0).median(dim=0).values.to(cd)
                 corrected[..., ch] = _apply_lut_1d(lab[..., ch], lo_s, hi_s, lut_s)
         else:

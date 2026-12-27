@@ -514,7 +514,7 @@ def grain_match(
         grain_crop = synthesize_grain(gen_luma_crop, plate_prof, missing, seed, temporal).to(generated.device)
         grain_crop = grain_crop * a_crop.unsqueeze(-1)
         raw_crop = gen_crop + grain_crop
-        added_crop = raw_crop if gen_linear else limit_new_values(raw_crop, gen_crop)
+        added_crop = torch.maximum(raw_crop, gen_crop.clamp(max=0.0)) if gen_linear else limit_new_values(raw_crop, gen_crop)
         keep_crop = (a_crop <= 0.0).unsqueeze(-1)
         out = generated.clone()
         out_crop_rgb = torch.where(keep_crop, gen_crop, added_crop).to(generated.dtype)
@@ -529,7 +529,7 @@ def grain_match(
         # Clip-wide HDR detection: avoids hard clipping discontinuity at 1.0 inside HDR gradients! Otherwise grain never
         # pushes a 0-1 pixel out of 0-1 and never cuts light that was already outside it (L9.447).
         raw_rgb = rgb + grain
-        added = raw_rgb if gen_linear else limit_new_values(raw_rgb, rgb)
+        added = torch.maximum(raw_rgb, rgb.clamp(max=0.0)) if gen_linear else limit_new_values(raw_rgb, rgb)
         keep = (a <= 0.0).unsqueeze(-1)
         out_rgb = torch.where(keep, rgb, added).to(generated.dtype)
         out = torch.cat([out_rgb, generated[..., 3:]], dim=-1) if generated.shape[-1] > 3 else out_rgb

@@ -226,6 +226,39 @@ def _poly_stroke(img: np.ndarray, pts_xy: np.ndarray, colour: tuple[float, float
 REST_MAR = 0.08  # the largest mouth opening (over 0.75 eye distances) that still counts as a closed, resting mouth
 
 
+def _yaw_invariant_mar_denom(f68: np.ndarray, gate: float, mw: float) -> tuple[float, float]:
+    """Return (denom, iod) using inter-ocular distance, mouth width, and vertical face height
+    so MAR stays yaw-invariant even in near-profile views where horizontal spans foreshorten."""
+    eyes_l = f68[36:42]
+    eyes_r = f68[42:48]
+    iod = 0.0
+    eye_mid = None
+    has_l = bool((eyes_l[:, 2] >= gate).any())
+    has_r = bool((eyes_r[:, 2] >= gate).any())
+    if has_l and has_r:
+        el = eyes_l[eyes_l[:, 2] >= gate, :2].mean(axis=0)
+        er = eyes_r[eyes_r[:, 2] >= gate, :2].mean(axis=0)
+        iod = float(np.linalg.norm(er - el))
+        eye_mid = 0.5 * (el + er)
+    elif has_l:
+        eye_mid = eyes_l[eyes_l[:, 2] >= gate, :2].mean(axis=0)
+    elif has_r:
+        eye_mid = eyes_r[eyes_r[:, 2] >= gate, :2].mean(axis=0)
+    v_face = 0.0
+    if f68[8, 2] >= gate:
+        if eye_mid is not None:
+            v_face = float(np.linalg.norm(f68[8, :2] - eye_mid))
+        elif f68[27, 2] >= gate:
+            v_face = float(np.linalg.norm(f68[8, :2] - f68[27, :2]))
+    # Eye distance first. The face height takes over only when the head is turned (eye distance foreshortened), and the
+    # mouth width only when nothing else is visible: a wide open or smiling mouth must not read as more closed.
+    denom = iod * 0.75 if iod >= 2.0 else 0.0
+    if denom < 0.8 * v_face * 0.42:
+        denom = v_face * 0.42
+    denom = max(2.0, denom if denom > 0.0 else float(mw))
+    return denom, iod
+
+
 def extract_lip_motion(
     keypoints: np.ndarray,
     *,
@@ -237,9 +270,9 @@ def extract_lip_motion(
     Returns a JSON-serialisable dict:
       - aperture:  [T] float in 0..1 (0 = sealed lips, 1 = wide open speech/roar)
       - velocity:  [T] float in 0..1 (normalised inter-frame lip + jaw articulation speed)
-      - closed:    [T] bool (True when inner lip vertical gap < closed_mar_threshold * mouth_width)
+      - closed:    [T] bool (True when inner lip vertical gap < closed_mar_threshold * denom)
       - jaw_drop:  [T] float in 0..1 (chin-to-nose drop relative to clip's closed-lip baseline)
-      - raw_mar:   [T] float (inner_height / mouth_width)
+      - raw_mar:   [T] float (inner_height / yaw_invariant_denom)
       - valid:     [T] bool (True when mouth landmarks passed the gate)
     """
     arr = np.asarray(keypoints, dtype=np.float32)
@@ -266,22 +299,13 @@ def extract_lip_motion(
         v3 = float(np.linalg.norm(f[63, :2] - f[65, :2]))
         inner_h = (v1 + 2.0 * v2 + v3) / 4.0
 
-        # Chin (8) to nose tip (30) & mouth aperture normalised by inter-ocular span (IOD)
-        # so tight 'O' vowel pursing (narrow mouth width) doesn't inflate MAR artificially!
-        eyes_l = f[36:42]
-        eyes_r = f[42:48]
-        iod = 0.0
-        if (eyes_l[:, 2] >= gate).any() and (eyes_r[:, 2] >= gate).any():
-            el = eyes_l[eyes_l[:, 2] >= gate, :2].mean(axis=0)
-            er = eyes_r[eyes_r[:, 2] >= gate, :2].mean(axis=0)
-            iod = float(np.linalg.norm(er - el))
-            if f[8, 2] >= gate and f[30, 2] >= gate:
-                raw_jaw[t] = float(np.linalg.norm(f[8, :2] - f[30, :2])) / max(2.0, iod)
-        denom = max(2.0, iod * 0.75) if iod >= 2.0 else mw
+        denom, iod = _yaw_invariant_mar_denom(f, gate, mw)
+        if iod >= 2.0 and f[8, 2] >= gate and f[30, 2] >= gate:
+            raw_jaw[t] = float(np.linalg.norm(f[8, :2] - f[30, :2])) / max(2.0, iod)
         raw_mar[t] = inner_h / denom
         valid[t] = True
 
-    # Subtract clip's p05 resting baseline so closed mouths sit cleanly at 0.0, then normalise to 0..1.
+    # Subtract clip's p05 resting baseline (capped at 0.08 so always-open clips retain nonzero aperture).
     mar_floor = float(np.percentile(raw_mar[valid], 5)) if valid.any() else 0.0
     # A resting baseline is small. A clip whose mouth never closes has a large p05: that is an open mouth, not a rest
     # pose, so at most REST_MAR of it is taken off.
@@ -436,7 +460,8 @@ def _overlay_dense_cavity_and_lips(
     v2 = float(np.linalg.norm(inner[2, :2] - inner[6, :2]))
     v3 = float(np.linalg.norm(inner[3, :2] - inner[5, :2]))
     inner_h = (v1 + 2.0 * v2 + v3) / 4.0
-    mar = inner_h / mw
+    denom, _ = _yaw_invariant_mar_denom(f68, gate, mw)
+    mar = inner_h / denom
     is_open = mar >= float(closed_mar_threshold)
 
     lip_ring_w = max(1, min(3, fw))
@@ -524,9 +549,11 @@ def render_swap_control(
         face_dot_indices = sorted(set(face_dot_indices))
 
     out = np.zeros((arr.shape[0], h, w, 3), dtype=np.float32)
-    # Scale landmark dot radius with canvas resolution so dots survive H3's 16x VAE spatial downsampling
-    # (2px dots on a 1024px frame vanish into ~0.01 noise inside a 16x16 VAE cell!).
-    dot_r = max(2, fw, int(round(min(h, w) / 256.0)))
+    # Respect explicit face_line_width when provided; on auto, cap dot radius to prevent merging open lip gaps at 1K-2K.
+    if face_line_width is not None:
+        dot_r = max(1, int(face_line_width))
+    else:
+        dot_r = max(2, min(4, max(fw, int(round(min(h, w) / 256.0)))))
     for t in range(arr.shape[0]):
         if interrupt_cb is not None:
             interrupt_cb()
@@ -627,13 +654,17 @@ def render_swap_control(
                 sf = source_video[min(t, source_video.shape[0] - 1)][..., :3].astype(np.float32)
                 if sf.shape[:2] != (h, w) and _cv2 is not None:
                     sf = _cv2.resize(sf, (w, h), interpolation=_cv2.INTER_LINEAR)
-                out[t] = np.clip(sf, 0.0, 1.0)
+                if float(sf.max()) > 1.01:
+                    sf_pos = np.maximum(sf, 0.0)
+                    out[t] = (sf_pos / (1.0 + sf_pos)).astype(np.float32)
+                else:
+                    out[t] = np.clip(sf, 0.0, 1.0)
             else:
                 f68 = pts[FACE[0]:FACE[1]]
                 f_gate = min(float(confidence_gate), 0.05)
                 _overlay_dense_cavity_and_lips(
                     out[t], f68, f_gate,
-                    fw=max(2, dot_r),
+                    fw=max(1, fw) if face_line_width is not None else max(2, dot_r),
                     drive_jaw=bool(drive_jaw),
                     drive_mouth=bool(drive_mouth),
                     draw_sparse_context=True,

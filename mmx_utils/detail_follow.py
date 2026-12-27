@@ -28,11 +28,12 @@ def _need_cv2():
     return cv2
 
 
-def _normalised(cv2, rgb: np.ndarray, soften: float, spread: float) -> np.ndarray:
+def _normalised(cv2, rgb: np.ndarray, soften: float, spread: float, is_hdr: bool | None = None) -> np.ndarray:
     """Grey, softened to a common sharpness, local brightness and contrast removed: light differences are not motion."""
     x = rgb[..., :3].astype(np.float32)
     # Sign-preserving log1p keeps HDR highlights (>1.0) and footroom (<0.0) alive in the flow proxy.
-    x = np.sign(x) * np.log1p(np.abs(x)) if (float(x.max()) > 1.001 or float(x.min()) < -0.001) else np.clip(x, 0.0, 1.0)
+    use_hdr = bool(is_hdr) if is_hdr is not None else (float(x.max()) > 1.001 or float(x.min()) < -0.001)
+    x = np.sign(x) * np.log1p(np.abs(x)) if use_hdr else np.clip(x, 0.0, 1.0)
     grey = cv2.cvtColor(x, cv2.COLOR_RGB2GRAY)
     grey = cv2.GaussianBlur(grey, (0, 0), soften)
     mean = cv2.GaussianBlur(grey, (0, 0), spread)
@@ -99,7 +100,11 @@ def follow_points(plate: np.ndarray, generated: np.ndarray, plate_pts: np.ndarra
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     mx, my = xx + flow[..., 0], yy + flow[..., 1]
     a, b = (np.ascontiguousarray(x[..., :3], dtype=np.float32) for x in (plate, generated))
-    na, nb = (_normalised(cv2, x, 1.5 * s, side / 16.0) for x in (a, b))
+    joint_hdr = (
+        float(a.max()) > 1.001 or float(a.min()) < -0.001
+        or float(b.max()) > 1.001 or float(b.min()) < -0.001
+    )
+    na, nb = (_normalised(cv2, x, 1.5 * s, side / 16.0, is_hdr=joint_hdr) for x in (a, b))
     moved = cv2.remap(na, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     diff = cv2.GaussianBlur(np.abs(moved - nb), (0, 0), 3.0 * s)
     conf = np.clip(2.0 - diff / 0.35, 0.0, 1.0)
@@ -112,8 +117,9 @@ def follow_points(plate: np.ndarray, generated: np.ndarray, plate_pts: np.ndarra
     k = max(1, int(round(2 * s)))
     conf = cv2.erode(conf.astype(np.float32), np.ones((2 * k + 1, 2 * k + 1), np.uint8))
     conf = cv2.GaussianBlur(conf, (0, 0), 2.0 * s)
-    interp_a = cv2.INTER_LINEAR if (float(a.max()) > 1.01 or float(a.min()) < -1e-3) else cv2.INTER_CUBIC
-    warped = cv2.remap(a, mx, my, interp_a, borderMode=cv2.BORDER_REPLICATE)
+    warped = cv2.remap(a, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    if float(a.min()) >= 0.0:
+        warped = np.maximum(warped, 0.0)
     return warped, np.clip(conf, 0.0, 1.0), flow
 
 
@@ -128,7 +134,11 @@ def follow(plate: np.ndarray, generated: np.ndarray) -> tuple[np.ndarray, np.nda
     face = min(size)
     a, b = (cv2.resize(np.ascontiguousarray(x, dtype=np.float32), size, interpolation=cv2.INTER_LINEAR)
             if scale > 1 else np.ascontiguousarray(x, dtype=np.float32) for x in (plate, generated))
-    a, b = (_normalised(cv2, x, 1.5 * scale, face / 16.0) for x in (a, b))
+    joint_hdr = (
+        float(a.max()) > 1.001 or float(a.min()) < -0.001
+        or float(b.max()) > 1.001 or float(b.min()) < -0.001
+    )
+    a, b = (_normalised(cv2, x, 1.5 * scale, face / 16.0, is_hdr=joint_hdr) for x in (a, b))
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     to_plate = dis.calc(_as_u8(b), _as_u8(a), None)          # generated pixel -> where the plate has it
     to_gen = dis.calc(_as_u8(a), _as_u8(b), None)
@@ -161,9 +171,11 @@ def follow(plate: np.ndarray, generated: np.ndarray) -> tuple[np.ndarray, np.nda
         flow = cv2.resize(flow, (w, h), interpolation=cv2.INTER_AREA) / scale
         conf = cv2.resize(conf, (w, h), interpolation=cv2.INTER_AREA)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    interp_p = cv2.INTER_LINEAR if (float(plate.max()) > 1.01 or float(plate.min()) < -1e-3) else cv2.INTER_CUBIC
-    warped = cv2.remap(np.ascontiguousarray(plate[..., :3], dtype=np.float32), xx + flow[..., 0], yy + flow[..., 1],
-                       interp_p, borderMode=cv2.BORDER_REPLICATE)
+    p_src = np.ascontiguousarray(plate[..., :3], dtype=np.float32)
+    warped = cv2.remap(p_src, xx + flow[..., 0], yy + flow[..., 1],
+                       cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    if float(p_src.min()) >= 0.0:
+        warped = np.maximum(warped, 0.0)
     return warped, np.clip(conf, 0.0, 1.0), flow
 
 

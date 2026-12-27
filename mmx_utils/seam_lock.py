@@ -435,11 +435,6 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
             conf = left * (dd / (dd + 0.02))
             field, left = field + conf[..., None] * nn / dd.clamp_min(1e-6)[..., None], left - conf
         field = field * (MAX_MEMBRANE / field.norm(dim=-1, keepdim=True).clamp_min(1e-9)).clamp(max=1.0)
-        # Allow bounded negative darkening on dark shots so overly bright generations don't leave bright halos.
-        if f.ring is not None and bool((f.ring > 0.5).any()):
-            ring_L = float(f.gen[..., 0][f.ring > 0.5].median().item())
-            if ring_L < 0.35:
-                field[..., 0] = field[..., 0].clamp_min(-0.15)
         fade = 1.0 - smoothstep(f.inside, 0.0, float(max(1, s.edge_reach)))
         out.append(field * fade[..., None])
     return out
@@ -636,37 +631,25 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         region = out[i, y0:y1, x0:x1, :]
         alpha = plain = protect_alpha(protect, h, w, x, y, ih, iw, feather, m, dev, torch.float32)
         new = gen
-        if s.strength > 0 and bool(model["known"][i]):
+        if s.strength > 0 and scene_linear:
+            # HDR log-linear colour/exposure match on the unchanged outside ring: preserves chromaticity (no Oklab
+            # inverse-cube blue explosion on >1.0 fire/speculars) and keeps all HDR radiance unclamped.
+            p_rgb = plate[..., :3].float()
+            g_rgb = gen[..., :3].float()
+            p_log = torch.log1p(p_rgb.clamp_min(0.0) / 0.18)
+            g_log = torch.log1p(g_rgb.clamp_min(0.0) / 0.18)
+            ring_sel = (m < 0.05) if (m is not None and bool((m < 0.05).any())) else torch.ones(p_rgb.shape[:2], dtype=torch.bool, device=p_rgb.device)
+            d_log = (p_log[ring_sel] - g_log[ring_sel]).median(dim=0).values.clamp(-1.5, 1.5)
+            out_log = g_log + d_log * float(s.strength)
+            out_rgb = 0.18 * torch.expm1(out_log.clamp(-0.5, 12.0)).clamp_min(0.0) + g_rgb.clamp_max(0.0)
+            new = out_rgb if gen.shape[-1] == 3 else torch.cat([out_rgb, gen[..., 3:].float()], dim=-1)
+        elif s.strength > 0 and bool(model["known"][i]):
             lab = to_lab(gen)
             delta = correction(lab, model, i)
             if fields[i] is not None:
                 delta = delta + F.interpolate(fields[i].movedim(-1, 0)[None], size=(h, w), mode="bilinear",
                                               align_corners=False)[0].movedim(0, -1)
             new = add_lab(gen, lab, delta * s.strength)
-            # Lifted-black shadow floor preservation (VFX hazy/Log/foggy film plates):
-            # Measure scalar luminance lift strictly on the unchanged outside ring (never tinting channels,
-            # never adding milky fog to true deep blacks <= 0.005 or HDR plates).
-            if m is not None and not scene_linear and bool((m < 0.05).any()):
-                pl_lin = srgb_to_linear(plate[..., :3])
-                nw_lin = srgb_to_linear(new[..., :3])
-                ring_sel = (m < 0.05)
-                pl_dark = pl_lin[ring_sel]
-                nw_dark = nw_lin[ring_sel]
-                if pl_dark.shape[0] >= 64 and nw_dark.shape[0] >= 64:
-                    pl_sub = pl_dark[:: max(1, pl_dark.shape[0] // 8192)]
-                    nw_sub = nw_dark[:: max(1, nw_dark.shape[0] // 8192)]
-                    pl_y05 = float(torch.quantile(0.2126 * pl_sub[:, 0] + 0.7152 * pl_sub[:, 1] + 0.0722 * pl_sub[:, 2], 0.05).item())
-                    nw_y05 = float(torch.quantile(0.2126 * nw_sub[:, 0] + 0.7152 * nw_sub[:, 1] + 0.0722 * nw_sub[:, 2], 0.05).item())
-                    lift_y = max(0.0, min(0.015, pl_y05 - nw_y05)) if pl_y05 > 0.005 else 0.0
-                    if lift_y > 1e-4:
-                        luma_nw = (0.2126 * nw_lin[..., 0] + 0.7152 * nw_lin[..., 1] + 0.0722 * nw_lin[..., 2]).clamp_min(0.0)
-                        w_sh = torch.exp(-luma_nw / 0.06).unsqueeze(-1)
-                        nw_lifted = nw_lin + lift_y * w_sh * float(s.strength)
-                        out_rgb = linear_to_srgb(nw_lifted)
-                        if new.shape[-1] > 3:
-                            new = torch.cat([out_rgb, new[..., 3:]], dim=-1)
-                        else:
-                            new = out_rgb
         if m is not None:
             past.append(painted_past(to_lab(new) - to_lab(plate), m))
         if s.rim_colour_cleanup > 0 and m is not None:

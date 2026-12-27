@@ -882,7 +882,12 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                 if ref is not None:
                     refs_used += 1
                     rpath = work_dir / f"reference_{refs_used}.png"
-                    ref_save = _HP_ref.compress_hdr_for_sdr(ref, input_space="auto")[0] if _HP_ref.is_hdr_tensor(ref) else ref
+                    if hdr_worker_state is not None:
+                        ref_save = _HP_ref.compress_hdr_for_sdr(ref, input_space="linear_hdr", ref_state=hdr_worker_state)[0]
+                    elif _HP_ref.is_hdr_tensor(ref):
+                        ref_save = _HP_ref.compress_hdr_for_sdr(ref, input_space="auto")[0]
+                    else:
+                        ref_save = ref
                     _save_png_16bit_or_8bit(ref_save, rpath)
                     command.extend(["--ref", str(rpath)])
 
@@ -890,7 +895,12 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             hd_used = False
             if hd_reference is not None:
                 hd_path = work_dir / "hd_reference.png"
-                hd_save = _HP_ref.compress_hdr_for_sdr(hd_reference, input_space="auto")[0] if _HP_ref.is_hdr_tensor(hd_reference) else hd_reference
+                if hdr_worker_state is not None:
+                    hd_save = _HP_ref.compress_hdr_for_sdr(hd_reference, input_space="linear_hdr", ref_state=hdr_worker_state)[0]
+                elif _HP_ref.is_hdr_tensor(hd_reference):
+                    hd_save = _HP_ref.compress_hdr_for_sdr(hd_reference, input_space="auto")[0]
+                else:
+                    hd_save = hd_reference
                 _save_png_16bit_or_8bit(hd_save, hd_path)
                 command.extend(["--hd-reference", str(hd_path)])
                 hd_used = True
@@ -930,6 +940,8 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             # 32-bit float Lanczos geometry finalization for both source plate & restored clip
             src_clean = torch.nan_to_num(src_frames, nan=0.0, posinf=16384.0, neginf=-16384.0)
             src_final = apply_geometry_float32(src_clean, geom)
+            if hdr_worker_state is None:
+                src_final = src_final.clamp(0.0, 1.0)
             res_final = apply_geometry_float32(restored_raw, geom)
             if hdr_worker_state is not None:
                 # Re-expand worker SDR output back to unclamped 32-bit HDR matching src_final geometry
@@ -956,7 +968,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                 blend_strength=blend_strength,
                 mask=mask,
                 protect_mask=protect_mask,
-                preserve_hdr_highlights=(preserve_hdr_highlights and hdr_worker_state is None),
+                preserve_hdr_highlights=False,
             )
 
             # Re-encode finished video if finishing modified the output, else pass worker MP4 bytes

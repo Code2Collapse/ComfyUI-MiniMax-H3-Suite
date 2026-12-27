@@ -240,24 +240,33 @@ def apply_closed_lip_lock(
     m = expr_mask.to(device=gen.device, dtype=torch.float32)
     gen_low = _spatial_lowpass(gen)
     cl_mask = cl.view(1, 1, -1, 1, 1).to(dtype=torch.float32)
-    # Only damp frames whose own mouth HF energy exceeds the quietest closed frame (leave genuinely sealed frames alone).
-    closed_hf_energy = (((gen - gen_low) ** 2) * m)[:, :, cl].sum(dim=(0, 1, 3, 4)) / m[:, :, cl].sum(
-        dim=(0, 1, 3, 4)
-    ).clamp_min(1e-5)
-    n_cl = int(closed_hf_energy.numel())
+    # Only damp frames whose own mouth HF energy exceeds the quietest valid closed frame (ignore empty-mask frames).
+    m_sum_cl = m[:, :, cl].sum(dim=(0, 1, 3, 4))
+    closed_hf_energy = (((gen - gen_low) ** 2) * m)[:, :, cl].sum(dim=(0, 1, 3, 4)) / m_sum_cl.clamp_min(1e-5)
+    valid_cl = m_sum_cl > 1e-4
+    n_cl = int(valid_cl.sum().item())
     if n_cl >= 2:
-        baseline = float(closed_hf_energy.min().item())
+        baseline = float(closed_hf_energy[valid_cl].min().item())
         excess = ((closed_hf_energy - baseline * 1.10) / max(baseline, 1e-3)).clamp(0.0, 1.0)
+        excess = torch.where(valid_cl, excess, torch.zeros_like(excess))
         per_frame = torch.zeros(gen.shape[2], device=gen.device, dtype=torch.float32)
         per_frame[cl] = excess
         weight = per_frame.view(1, 1, -1, 1, 1)
-    else:
-        # Single closed frame: only damp if its mouth HF energy exceeds the surrounding frames' median.
-        all_hf = (((gen - gen_low) ** 2) * m).sum(dim=(0, 1, 3, 4)) / m.sum(dim=(0, 1, 3, 4)).clamp_min(1e-5)
-        med_hf = float(all_hf.median().item()) if all_hf.numel() > 1 else 0.0
-        cur_hf = float(closed_hf_energy[0].item())
+    elif n_cl == 1:
+        # Single valid closed frame: only damp if its mouth HF energy exceeds the surrounding valid frames' median.
+        m_sum_all = m.sum(dim=(0, 1, 3, 4))
+        valid_all = m_sum_all > 1e-4
+        all_hf = (((gen - gen_low) ** 2) * m).sum(dim=(0, 1, 3, 4)) / m_sum_all.clamp_min(1e-5)
+        med_hf = float(all_hf[valid_all].median().item()) if int(valid_all.sum().item()) > 1 else 0.0
+        cur_hf = float(closed_hf_energy[valid_cl][0].item())
         excess_1 = max(0.0, min(1.0, (cur_hf - med_hf * 1.10) / max(med_hf, 1e-3))) if med_hf > 0.0 else 1.0
-        weight = cl_mask * excess_1
+        per_frame = torch.zeros(gen.shape[2], device=gen.device, dtype=torch.float32)
+        per_frame[cl] = torch.where(
+            valid_cl, torch.full_like(closed_hf_energy, excess_1), torch.zeros_like(closed_hf_energy)
+        )
+        weight = per_frame.view(1, 1, -1, 1, 1)
+    else:
+        return video_den
     alpha = min(0.55, max(0.0, lock * 0.45))
     # Pull only excess HF teeth/cavity contrast inside closed frames toward each frame's own low-pass lip plane.
     out = gen + (alpha * weight * m) * (gen_low - gen)
@@ -332,7 +341,7 @@ def make_lip_steering_hook(
         try:
             model = args["model"]
             sigma = args["sigma"]
-            sigma_v = float(sigma[0].item()) if isinstance(sigma, torch.Tensor) else float(sigma)
+            sigma_v = float(sigma.flatten()[0].item()) if isinstance(sigma, torch.Tensor) else float(sigma)
             # L9.650: sigma only falls within one sampling run; a rise means a new run (re-queue, second
             # KSampler, next window) on the cached MODEL -> reset the per-run Live QC state.
             prev = state["prev_sigma"]
@@ -352,6 +361,8 @@ def make_lip_steering_hook(
                 # When sigmas are present, normalize against [sigmas[0], sigmas[-1]] so partial denoise still triggers Live QC.
                 shift = float(getattr(ms, "shift", 1.0) or 1.0)
                 run_sigmas = args.get("sigmas")
+                if run_sigmas is None:
+                    run_sigmas = ((args.get("model_options") or {}).get("transformer_options") or {}).get("sample_sigmas")
                 if isinstance(run_sigmas, torch.Tensor) and run_sigmas.numel() >= 2:
                     s_hi_run = float(run_sigmas[0].item())
                     s_lo_run = float(run_sigmas[-1].item())

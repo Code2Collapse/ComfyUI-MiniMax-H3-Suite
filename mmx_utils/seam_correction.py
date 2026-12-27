@@ -178,7 +178,8 @@ def _sample_window_pixels(images, start, end, device):
     small = _downsample_rgb(images[idxs].to(device), _STAT_LONG_SIDE)
     flat = small.reshape(-1, 3).float()
     y = torch.sum(flat * flat.new_tensor(_LUMA_W), dim=-1)
-    mask = (y > _CLIP_LO) & (y < _CLIP_HI)
+    is_hdr = float(flat.max().item()) > 1.01 or float(flat.min().item()) < -1e-3
+    mask = (y > _CLIP_LO) if is_hdr else ((y > _CLIP_LO) & (y < _CLIP_HI))
     if int(mask.sum()) >= 2000:
         flat = flat[mask]
     n_pixels = flat.shape[0]

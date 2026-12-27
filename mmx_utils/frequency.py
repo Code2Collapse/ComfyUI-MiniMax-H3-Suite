@@ -92,8 +92,8 @@ def _gauss5_sep(x: torch.Tensor) -> torch.Tensor:
     k = _GAUSS5_1D.to(device=x.device, dtype=x.dtype)
     kh = k.view(1, 1, 1, 5).repeat(c, 1, 1, 1)
     kv = kh.transpose(2, 3)
-    x = F.conv2d(F.pad(x, (2, 2, 0, 0), mode="reflect"), kh, groups=c)
-    x = F.conv2d(F.pad(x, (0, 0, 2, 2), mode="reflect"), kv, groups=c)
+    x = F.conv2d(F.pad(x, (2, 2, 0, 0), mode="reflect" if x.shape[-1] >= 3 else "replicate"), kh, groups=c)
+    x = F.conv2d(F.pad(x, (0, 0, 2, 2), mode="reflect" if x.shape[-2] >= 3 else "replicate"), kv, groups=c)
     return x
 
 

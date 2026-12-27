@@ -550,7 +550,8 @@ class H3PerceiverFastDecoder(nn.Module):
         return T * 4 - trim * (-(-T // block))
 
     @torch.no_grad()
-    def decode_clip(self, z: torch.Tensor, out: str = "u8_gpu", out_buf: Optional[torch.Tensor] = None):
+    def decode_clip(self, z: torch.Tensor, out: str = "u8_gpu", out_buf: Optional[torch.Tensor] = None,
+                    clamp_output: bool = True):
         """Whole clip -> uint8 [F, 16H, 16W, 3] (RGB). out: 'u8_gpu' | 'u8_cpu' | 'float' (float32 [F,3,H,W], big).
         out_buf: a preallocated (pinned, for 'u8_cpu') uint8 buffer to write into, so the output never occupies VRAM."""
         if z.dim() == 4:
@@ -564,7 +565,7 @@ class H3PerceiverFastDecoder(nn.Module):
             buf = torch.empty(Fr, 3, 16 * H, 16 * W, dtype=torch.float32, device="cpu")
         else:
             buf = torch.empty(Fr, 16 * H, 16 * W, 3, dtype=torch.uint8, device=dev if out == "u8_gpu" else "cpu", pin_memory=(out == "u8_cpu"))
-        for f0, rgb in self.iter_decode(z):
+        for f0, rgb in self.iter_decode(z, clamp_output=clamp_output):
             n = rgb.shape[0]
             if out == "float":
                 buf[f0:f0 + n] = rgb.float().cpu()

@@ -182,7 +182,8 @@ class _ExrFp32Writer:
 
     def write_rows(self, y0: int, rgb: np.ndarray):
         px = np.ascontiguousarray(rgb, dtype=np.float32)
-        px = np.clip(np.nan_to_num(px, nan=0.0, posinf=65504.0, neginf=-65504.0), -65504.0, 65504.0)
+        fmax = float(np.finfo(np.float32).max)
+        px = np.nan_to_num(px, nan=0.0, posinf=fmax, neginf=-fmax)
         if not self.out.write_scanlines(y0, y0 + px.shape[0], 0, px):
             raise RuntimeError(f"OpenImageIO scanline write failed: {self.out.geterror()}")
 
@@ -437,6 +438,10 @@ class MiniMaxH3_TiledVAEDecodeStream(io.ComfyNode):
         latent = samples["samples"]
         if getattr(latent, "is_nested", False):
             latent = latent.unbind()[0]
-        image, paths, report = run(vae.decode, latent, tile_size, overlap, ram_budget_gb, file_format, out_dir,
+        decode_fn = vae.decode
+        if file_format in ("exr_half", "exr_fp32"):
+            from mmx_nodes.open_regen_all import _vae_decode_maybe_unclamped
+            decode_fn = lambda z: _vae_decode_maybe_unclamped(vae, z, clamp_output=False)
+        image, paths, report = run(decode_fn, latent, tile_size, overlap, ram_budget_gb, file_format, out_dir,
                                    filename_prefix)
         return io.NodeOutput(image[..., :3].contiguous() if image.shape[-1] > 3 else image, paths, report)

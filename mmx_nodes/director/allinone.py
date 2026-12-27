@@ -355,15 +355,19 @@ def _fit_image_to_target(tensor: torch.Tensor, target_w: int, target_h: int, met
     n, h, w, c = tensor.shape
     if h == target_h and w == target_w:
         return tensor
+    is_hdr = bool(tensor.numel() and (float(tensor[..., :3].max()) > 1.01 or float(tensor[..., :3].min()) < -1e-3))
     chw = tensor.permute(0, 3, 1, 2)
     if method == "stretch":
         resized = torch.nn.functional.interpolate(chw, size=(target_h, target_w), mode="bilinear", align_corners=False)
-        return resized.permute(0, 2, 3, 1).clamp(0, 1)
+        out_r = resized.permute(0, 2, 3, 1)
+        return out_r if is_hdr else out_r.clamp(0, 1)
     scale = max(target_w / w, target_h / h) if method == "crop" else min(target_w / w, target_h / h)
     new_w = max(1, round(w * scale))
     new_h = max(1, round(h * scale))
     resized = torch.nn.functional.interpolate(chw, size=(new_h, new_w), mode="bilinear", align_corners=False)
-    resized = resized.permute(0, 2, 3, 1).clamp(0, 1)
+    resized = resized.permute(0, 2, 3, 1)
+    if not is_hdr:
+        resized = resized.clamp(0, 1)
     if method == "crop":
         top = max(0, (new_h - target_h) // 2)
         left = max(0, (new_w - target_w) // 2)

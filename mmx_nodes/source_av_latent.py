@@ -117,9 +117,19 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
         raise ValueError(
             f"H3 Source AV Latent: {n} frames is not a length H3 encodes (17k+5). The VAE would silently drop the "
             f"tail. Trim to {down} or pad to {up} frames first (AV Handles / H3 Frame Handles do this and trim back).")
+    pad_r, pad_b = (-w) % geo.LATENT_STRIDE, (-h) % geo.LATENT_STRIDE
     mask_is_latent = False
     if mask is not None:
-        if mask.ndim == 3 and mask.shape[0] != n and (mask.shape[1], mask.shape[2]) != (h, w):
+        from mmx_utils.h3_grid import h3_pixel_frame_groups
+        expected_t = len(h3_pixel_frame_groups(n))
+        enc_h = h + (pad_b if size_policy != SIZE_POLICIES[0] else 0)
+        enc_w = w + (pad_r if size_policy != SIZE_POLICIES[0] else 0)
+        expected_lh, expected_lw = enc_h // geo.LATENT_STRIDE, enc_w // geo.LATENT_STRIDE
+        if (
+            mask.ndim == 3
+            and tuple(mask.shape) == (expected_t, expected_lh, expected_lw)
+            and tuple(mask.shape) != (n, h, w)
+        ):
             mask_is_latent = True
         else:
             if mask.ndim == 2:
@@ -129,7 +139,6 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
             if tuple(mask.shape) != (n, h, w):
                 raise ValueError(f"H3 Source AV Latent: the mask is {tuple(mask.shape)} but the frames are {n}x{h}x{w}. "
                                  "Give one mask per frame at the frame size (crop the mask with the frames).")
-    pad_r, pad_b = (-w) % geo.LATENT_STRIDE, (-h) % geo.LATENT_STRIDE
     notes = []
     if pad_r or pad_b:
         if size_policy == SIZE_POLICIES[0]:
@@ -172,7 +181,9 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
                 a = _encode_audio(audio_vae, silent_audio)
                 a, _ = fit_audio_ticks(a, ticks)
                 notes.append(f"no audio connected: {ticks} ticks of encoded silence")
-            except Exception:
+            except Exception as _exc:  # noqa: BLE001
+                import logging as _logging
+                _logging.getLogger(__name__).warning("H3 Source AV Latent: silent audio encode failed (%s); falling back to zero latent.", _exc)
                 a = torch.zeros((1, 32, 2, ticks), dtype=video.dtype, device=video.device)
                 notes.append(f"no audio connected: {ticks} ticks of silent latent")
         else:
@@ -200,7 +211,15 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
     else:
         if mask is None:
             raise ValueError("H3 Source AV Latent: audio_mode 'follow mask' needs a mask.")
-        per_frame = mask.float().reshape(mask.shape[0], -1).amax(dim=1)[:n]
+        if mask_is_latent:
+            from mmx_utils.h3_grid import h3_pixel_frame_groups
+            lat_pf = mask.float().reshape(mask.shape[0], -1).amax(dim=1)
+            per_frame = torch.zeros(n, dtype=torch.float32, device=mask.device)
+            for _k, (_f0, _f1) in enumerate(h3_pixel_frame_groups(n)):
+                if _k < lat_pf.shape[0]:
+                    per_frame[_f0:_f1] = lat_pf[_k]
+        else:
+            per_frame = mask.float().reshape(mask.shape[0], -1).amax(dim=1)[:n]
         audio_mask = audio_mask_from_frames(per_frame, ticks, n).reshape(1, 1, 1, ticks).expand(1, 1, 2, ticks)
         audio_mask = audio_mask.contiguous().to(a.device)
 
@@ -245,7 +264,8 @@ class MiniMaxH3_SourceAVLatent(io.ComfyNode):
                                                              "is regenerated."),
                 io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="keep",
                                tooltip="keep: the soundtrack survives untouched. regenerate: all of it is new. "
-                                       "follow mask: only the 1/40 s ticks whose frames are masked are new."),
+                                       "follow mask: only the 1/40 s ticks whose frames are masked are new. "
+                                       "regenerate_if_silent: unlock audio only when no audio track is wired."),
                 io.Combo.Input("size_policy", options=list(SIZE_POLICIES), default=SIZE_POLICIES[0],
                                tooltip="A frame that is not a multiple of 16: refuse (say how to fix it), or pad "
                                        "the right/bottom edge (recorded in the latent; the composite removes it)."),

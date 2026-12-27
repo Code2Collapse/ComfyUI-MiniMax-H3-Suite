@@ -120,16 +120,17 @@ class H3CrispVAEWrapper:
     def decode(self, samples_in, vae_options=None):
         if getattr(samples_in, "is_nested", False):
             samples_in = samples_in.unbind()[0]
-        clamp_out = bool((vae_options or {}).get("clamp_output", True))
+        opts = dict(vae_options or {})
+        clamp_out = bool(opts.pop("clamp_output", True))
         if self._dec_vae is not None:
             fsm = getattr(self._dec_vae, "first_stage_model", None)
             if fsm is not None and not clamp_out:
                 fsm._clamp_output_override = False
                 try:
-                    return self._dec_vae.decode(samples_in, vae_options=vae_options or {})
+                    return self._dec_vae.decode(samples_in, vae_options=opts)
                 finally:
                     fsm._clamp_output_override = None
-            return self._dec_vae.decode(samples_in, vae_options=vae_options or {})
+            return self._dec_vae.decode(samples_in, vae_options=opts)
         on_block = None
         if _mm is not None:
             on_block = _mm.throw_exception_if_processing_interrupted

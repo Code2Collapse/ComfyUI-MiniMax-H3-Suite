@@ -32,9 +32,10 @@ EDGE_GROW, EDGE_SOFT = 8, 12    # pixels: the mask grows by this before sampling
 
 
 def _canvas(image, width, height):
-    """A picture fitted to the canvas as the First frame would be: cover-cropped, lanczos."""
+    """A picture fitted to the canvas as the First frame would be: cover-cropped, float32 HDR-safe lanczos."""
+    from mmx_utils.resample import common_upscale_float
     samples = image[:1, :, :, :3].movedim(-1, 1)
-    return comfy.utils.common_upscale(samples, width, height, "lanczos", "center").movedim(1, -1)
+    return common_upscale_float(samples, width, height, "lanczos", "center").movedim(1, -1)
 
 
 def load_mask(name, width, height):

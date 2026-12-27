@@ -274,7 +274,8 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
         for i, b in enumerate(boxes):  # L9.525: one loop (was 3 comprehensions), ~0.24 s/frame at 1080p on CPU
             _c2c_check_interrupt()  # L9.525 Stop button
             ys, xs = slice(b["y"], b["y"] + b["height"]), slice(b["x"], b["x"] + b["width"])
-            ci.append(_resize_image(original_images[i, ys, xs, :], tw, th, img_method))
+            m_i = "lanczos" if (tw * th < b["width"] * b["height"]) else img_method
+            ci.append(_resize_image(original_images[i, ys, xs, :], tw, th, m_i))
             cm.append(_resize_mask(masks[i, ys, xs], tw, th, mask_method))
             cr.append(_resize_mask(room[i, ys, xs], tw, th, mask_method))
         cropped_images, cropped_masks, cropped_room = torch.stack(ci), torch.stack(cm), torch.stack(cr)

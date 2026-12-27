@@ -369,7 +369,7 @@ def apply_lip_boost(
             fw = torch.nn.functional.interpolate(
                 fw[None, None], size=int(latent_t), mode="linear", align_corners=False
             )[0, 0]
-        eff_boost = (boost * fw).repeat_interleave(ppf)
+        eff_boost = (1.0 + (boost - 1.0) * fw).repeat_interleave(ppf)
     else:
         eff_boost = boost
     mult = 1.0 + (eff_boost - 1.0) * lip

@@ -136,10 +136,10 @@ def row_logweights(seq_len: int, target: tuple[int, int], region: torch.Tensor |
             frame_idx = (torch.arange(n) // tpf).clamp_max(max(0, lt - 1))
             cl_row = cf[frame_idx] & inside_e
             if bool(cl_row.any().item()):
-                # Gently ease identity on sealed closed-lip frames (x0.75, keeping simian/prosthetic muzzle intact!)
-                # while boosting driving plate slightly (x1.20) so closed lips stay firmly sealed without reverting to human.
-                w_cl = _log(max(0.25, float(w_expression) * 0.75))
-                p_cl = _log(min(MAX_WEIGHT, max(float(p_expression) * 1.20, 1.35)))
+                # Ease identity on sealed closed-lip frames (x0.45, floor 0.15) while boosting
+                # driving plate (x1.35, floor 1.50) so an open-snarl ref cannot stamp teeth onto closed lips.
+                w_cl = _log(max(0.15, float(w_expression) * 0.45))
+                p_cl = _log(min(MAX_WEIGHT, max(float(p_expression) * 1.35, 1.50)))
                 w = torch.where(cl_row, torch.tensor(w_cl), w)
                 lp[a:b] = torch.where(cl_row, torch.tensor(p_cl), lp[a:b])
     if O is not None:
@@ -370,6 +370,37 @@ def pose_frame_multipliers(yaw, pitch, ref_angles, latent_t: int, sigma_deg: flo
             continue
         for i, kv in zip(tagged, k):
             out[f, i] = max(0.0, min(MAX_WEIGHT, len(tagged) * kv / tot))
+    return out
+
+
+def aperture_ref_multipliers(
+    aperture_t: torch.Tensor | None,
+    closed_t: torch.Tensor | None,
+    n_pictures: int,
+) -> torch.Tensor | None:
+    """[latent_t, P] per-frame attention multipliers routing open (<Picture 1>) vs closed (<Picture 2>) refs.
+
+    When 2+ identity pictures are wired and `lip_motion_json` provides driving-plate `aperture_t` in [0, 1]
+    and `closed_t` bool:
+      - Picture 0 (<Picture 1>, open/primary): 0.15 + 1.70 * a  (0.10 when strictly closed)
+      - Picture 1 (<Picture 2>, closed/resting): 1.85 - 1.70 * a  (1.90 when strictly closed)
+      - Pictures >= 2: 1.0 (untouched)
+    Mean weight across Pictures 0..1 stays 1.0 on every frame so total identity attention mass is conserved.
+    """
+    P = int(n_pictures)
+    if aperture_t is None or P < 2 or int(aperture_t.numel()) <= 0:
+        return None
+    ap = aperture_t.detach().float().clamp(0.0, 1.0).cpu().reshape(-1)
+    lt = int(ap.shape[0])
+    out = torch.ones((lt, P), dtype=torch.float32)
+    w0 = 0.15 + 1.70 * ap
+    w1 = 1.85 - 1.70 * ap
+    if closed_t is not None and int(closed_t.numel()) == lt:
+        cl = closed_t.detach().bool().cpu().reshape(-1)
+        w0 = torch.where(cl, torch.full_like(w0, 0.10), w0)
+        w1 = torch.where(cl, torch.full_like(w1, 1.90), w1)
+    out[:, 0] = w0
+    out[:, 1] = w1
     return out
 
 

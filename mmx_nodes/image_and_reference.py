@@ -444,7 +444,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                     step_i = (len(g_idx) - 1) / 63.0
                     g_idx = [g_idx[int(round(k * step_i))] for k in range(64)]
                     capped_note = " (capped at 64)"
-                g_sel = _resize(g_vid[g_idx], gcw, gch, "disabled")
+                g_sel = _resize_float(g_vid[g_idx], gcw, gch, "disabled")
                 g_ts = [idx_i / 24.0 for idx_i in g_idx]
                 guide_ctx_items.append({"type": "video", "data": g_sel, "timestamps": g_ts})
                 guide_vid_label = f"<Video {n_videos + 1}>"

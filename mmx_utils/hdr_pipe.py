@@ -28,16 +28,18 @@ def is_hdr_tensor(x: torch.Tensor) -> bool:
 def compress_hdr_for_sdr(
     src_hdr: torch.Tensor,
     input_space: str = "auto",
+    *,
+    ref_state: dict | None = None,
 ) -> tuple[torch.Tensor, dict | None]:
     """Compress scene-linear HDR [B, H, W, C] into [0, 1] SDR working domain for SDR-trained models.
 
-    Returns ``(sdr_work, state)``. When input is SDR (or ``input_space == "srgb_0_1"``), returns
-    ``(src_hdr, None)`` with zero memory overhead.
+    Returns ``(sdr_work, state)``. When input is SDR (or ``input_space == "srgb_0_1"``) and ``ref_state`` is None,
+    returns ``(src_hdr, None)`` with zero memory overhead.
     """
     mode = str(input_space or "auto")
     if mode == "srgb_0_1":
         return src_hdr, None
-    if mode == "auto" and not is_hdr_tensor(src_hdr):
+    if ref_state is None and mode == "auto" and not is_hdr_tensor(src_hdr):
         return src_hdr, None
 
     rgb = torch.nan_to_num(src_hdr[..., :3].float(), nan=0.0, posinf=16384.0, neginf=-16384.0)
@@ -47,22 +49,33 @@ def compress_hdr_for_sdr(
 
     # Use channel-max norm so saturated HDR primaries (e.g. pure red/blue fire >1.0) never clip at 1.0.
     m = pos.amax(dim=-1)
-    flat_m = m.reshape(-1)
-    stride = max(1, flat_m.numel() // 131072)
-    sample = flat_m[::stride]
-    p999 = float(torch.quantile(sample, 0.999).item()) if sample.numel() > 0 else 1.0
-    knee = 0.75
-    h = 1.0 - knee
-    m_cap = min(16384.0, max(2.0, p999 * 2.0))
-    u_max = max(4.0, (m_cap - knee) / h)
-    log_den = math.log1p(u_max)
+    if ref_state is not None:
+        knee = float(ref_state.get("knee", 0.35))
+        h = 1.0 - knee
+        m_cap = float(ref_state.get("L_max", 2.0))
+        u_max = float(ref_state.get("u_max", max(4.0, (m_cap - knee) / h)))
+        log_den = float(ref_state.get("log_den", math.log1p(u_max)))
+    else:
+        m_flat = m.reshape(-1)
+        if m_flat.numel() >= 64:
+            # Ignore isolated extreme hot pixels (up to 0.01%, capped at 64 px) so a single 10000.0 glint
+            # cannot squash midtones and fire, while genuine small fire patches still anchor m_cap cleanly.
+            k_out = max(1, min(64, int(m_flat.numel() * 0.0001)))
+            m_anchor = float(torch.topk(m_flat, k_out + 1).values[-1].item())
+        else:
+            m_anchor = float(m.max().item()) if m.numel() > 0 else 1.0
+        knee = 0.35
+        h = 1.0 - knee
+        m_cap = min(16384.0, max(2.0, m_anchor * 1.05))
+        u_max = max(4.0, (m_cap - knee) / h)
+        log_den = math.log1p(u_max)
 
     # Piecewise linear [0, knee] + log2/log1p shoulder (preserves diffuse 0.18 midtones 1:1!)
     m_c = torch.where(
         m <= knee,
         m,
         knee + h * (torch.log1p(((m - knee) / h).clamp_min(0.0)) / log_den),
-    )
+    ).clamp(0.0, 1.0)
     scale = m_c / m.clamp_min(1e-7)
     rgb_lin_c = (pos * scale[..., None]).clamp(0.0, 1.0)
     sdr_work = HM.linear_to_srgb(rgb_lin_c).clamp(0.0, 1.0)
@@ -135,17 +148,41 @@ def reexpand_hdr_from_sdr(
             y_est = HM.luma709(reg_est)
 
             src_p = torch.nan_to_num(pos_src_all[si : si + 1].to(dev, dtype=torch.float32), nan=0.0, posinf=16384.0, neginf=0.0)
-            y_src_lo = HM.luma709(src_p)[:, None]  # [1, 1, h_lo, w_lo]
-            y_est_hi = y_est[:, None]              # [1, 1, h_hi, w_hi]
+            # Exclude super-peak outlier pixels (> l_max) from the guided gain map so they never bleed a
+            # bright halo across neighboring midtones; restore their excess locally where SDR stayed hot.
+            m_src = src_p.amax(dim=-1)
+            outlier = m_src > l_max
+            has_outlier = bool(outlier.any())
+            if has_outlier:
+                src_clean = torch.where(
+                    outlier[..., None],
+                    src_p * (l_max / m_src.clamp_min(1e-7))[..., None],
+                    src_p,
+                )
+            else:
+                src_clean = src_p
+            y_src_lo = HM.luma709(src_clean)[:, None]  # [1, 1, h_lo, w_lo]
+            y_est_hi = y_est[:, None]                  # [1, 1, h_hi, w_hi]
             if (h_hi, w_hi) != (h_lo, w_lo):
                 y_est_lo = F.interpolate(y_est_hi, size=(h_lo, w_lo), mode="area")
             else:
                 y_est_lo = y_est_hi
-            g_lo = torch.log2((y_src_lo + 1e-3) / (y_est_lo + 1e-3)).clamp(-4.0, 6.0)
+            g_lo = torch.log2((y_src_lo + 1e-3) / (y_est_lo + 1e-3)).clamp(-6.0, 14.0)
             guide = torch.log2(y_est_hi.clamp_min(1e-4))
-            g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-4.0, 6.0)
+            g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-6.0, 14.0)
             out_pos = reg_est * torch.exp2(g_hi[:, 0])[..., None]
             out_pos = _limit_to_source_range(out_pos, src_p, knee, int(radius))
+            if has_outlier:
+                excess_lo = (src_p - src_clean).clamp_min(0.0)
+                if (h_hi, w_hi) != (h_lo, w_lo):
+                    excess_hi = F.interpolate(
+                        excess_lo.permute(0, 3, 1, 2), size=(h_hi, w_hi), mode="bilinear", align_corners=False
+                    ).permute(0, 2, 3, 1)
+                else:
+                    excess_hi = excess_lo
+                gate = ((m_est - 0.7 * l_max) / max(0.25 * l_max, 1e-4)).clamp(0.0, 1.0)[..., None]
+                out_pos = out_pos + excess_hi * gate
+                out_pos = _limit_to_source_range(out_pos, src_p, knee, int(radius))  # the added peak may not overshoot
 
             neg_p = torch.nan_to_num(neg_src_all[si : si + 1].to(dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=-16384.0)
             if float(neg_p.min()) < 0.0:

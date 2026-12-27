@@ -459,20 +459,31 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
 
     @classmethod
     def execute(cls, ref_video_size="native", **kwargs) -> io.NodeOutput:
+        import comfy_extras.nodes_minimax_h3 as _nh3
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
-        videos = [v for v in (kwargs.get("ref_videos") or {}).values() if v is not None]
-        if ref_video_size not in ("match", "exact") or kwargs.get("vae") is None or not videos:
-            return io.NodeOutput(*MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2])
-        # one encode per video, straight at the larger size: the native node encodes through a stand-in VAE
-        stand_in = BigVideoVAE(kwargs["vae"], videos, kwargs["width"], kwargs["height"], mode=ref_video_size)
-        cond, latent = MiniMaxH3ReferenceToVideo.execute(**dict(kwargs, vae=stand_in)).args[:2]
-        cond = set_video_block_sizes(cond, stand_in.sizes)
-        for k, (w, h) in enumerate(stand_in.sizes):
-            off = stand_in.offsets[k] if k < len(stand_in.offsets) else None
-            logging.info("Minimax H3 Reference to Video HiRes: reference video {} given to the model at {}x{}{}".format(
-                k + 1, w, h, "" if off is None else " (RoPE offset {:.2f} px against {}x{})".format(
-                    off, kwargs["width"], kwargs["height"])))
-        return io.NodeOutput(cond, latent)
+        from mmx_utils.resample import common_upscale_float
+        _orig_nh3_resize = getattr(_nh3, "_resize", None)
+        if _orig_nh3_resize is not None:
+            _nh3._resize = lambda img, w, h, crop="disabled": common_upscale_float(
+                img.movedim(-1, 1), w, h, "lanczos", crop
+            ).movedim(1, -1)
+        try:
+            videos = [v for v in (kwargs.get("ref_videos") or {}).values() if v is not None]
+            if ref_video_size not in ("match", "exact") or kwargs.get("vae") is None or not videos:
+                return io.NodeOutput(*MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2])
+            # one encode per video, straight at the larger size: the native node encodes through a stand-in VAE
+            stand_in = BigVideoVAE(kwargs["vae"], videos, kwargs["width"], kwargs["height"], mode=ref_video_size)
+            cond, latent = MiniMaxH3ReferenceToVideo.execute(**dict(kwargs, vae=stand_in)).args[:2]
+            cond = set_video_block_sizes(cond, stand_in.sizes)
+            for k, (w, h) in enumerate(stand_in.sizes):
+                off = stand_in.offsets[k] if k < len(stand_in.offsets) else None
+                logging.info("Minimax H3 Reference to Video HiRes: reference video {} given to the model at {}x{}{}".format(
+                    k + 1, w, h, "" if off is None else " (RoPE offset {:.2f} px against {}x{})".format(
+                        off, kwargs["width"], kwargs["height"])))
+            return io.NodeOutput(cond, latent)
+        finally:
+            if _orig_nh3_resize is not None:
+                _nh3._resize = _orig_nh3_resize
 
 
 NODES = [MiniMaxH3_V2VWindows, MiniMaxH3_LongGeneration, MiniMaxH3_MultiGuide, MiniMaxH3_ReferenceToVideoHiRes]

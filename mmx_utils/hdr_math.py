@@ -274,8 +274,8 @@ def tonemap_preview(lin: torch.Tensor, exposure_ev: float = 0.0, shoulder: float
         # Luminance-preserving rational filmic curve (C1 at knee, zero hue-twist into pink/cyan!)
         y = luma709(x)
         peak = x.amax(dim=-1)
-        # Drive roll-off from blended luma/peak so saturated high-energy channels (e.g. pure red/fire) roll off smoothly too
-        drive = torch.maximum(y, peak * 0.72)
+        # Drive roll-off from max(luma, peak) so saturated high-energy channels (e.g. pure red/fire) stay <= 1.0
+        drive = torch.maximum(y, peak)
         over = (drive - knee).clamp_min(0.0)
         mapped = torch.where(drive > knee, knee + span * (over / (over + span)), drive)
         scale = mapped / drive.clamp_min(1e-7)
@@ -299,6 +299,31 @@ def _box(x: torch.Tensor, r: int) -> torch.Tensor:
     """Box mean over a (2r+1)^2 window; edges average only the pixels inside. x: [N, C, H, W]."""
     k = 2 * int(r) + 1
     return torch.nn.functional.avg_pool2d(x, k, 1, int(r), count_include_pad=False)
+
+
+def _gauss_2d(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable isotropic Gaussian blur with reflect padding (zero square box-filter artifacts). x: [N, C, H, W]."""
+    sig = float(sigma)
+    if sig <= 0.1 or x.shape[-1] < 2 or x.shape[-2] < 2:
+        return x
+    rad = max(1, int(math.ceil(sig * 2.5)))
+    # Clamp radius for small tensors so reflect padding is always valid (pad < dim)
+    rad_h = min(rad, max(1, x.shape[-2] - 1))
+    rad_w = min(rad, max(1, x.shape[-1] - 1))
+
+    def _k1d(r: int) -> torch.Tensor:
+        offs = torch.arange(-r, r + 1, device=x.device, dtype=x.dtype)
+        k = torch.exp(-0.5 * (offs / max(sig, 1e-4)) ** 2)
+        return k / k.sum().clamp_min(1e-8)
+
+    c = x.shape[1]
+    kw = _k1d(rad_w).view(1, 1, 1, -1).expand(c, 1, 1, -1)
+    kh = _k1d(rad_h).view(1, 1, -1, 1).expand(c, 1, -1, 1)
+    y = torch.nn.functional.pad(x, (rad_w, rad_w, 0, 0), mode="reflect")
+    y = torch.nn.functional.conv2d(y, kw, groups=c)
+    y = torch.nn.functional.pad(y, (0, 0, rad_h, rad_h), mode="reflect")
+    y = torch.nn.functional.conv2d(y, kh, groups=c)
+    return y
 
 
 def guided_upsample(gain_lo: torch.Tensor, guide_hi: torch.Tensor, radius: int = 4, eps: float = 1e-3) -> torch.Tensor:
@@ -327,18 +352,36 @@ def gain_map_join(draft_lin: torch.Tensor, regen_srgb: torch.Tensor, eps: float 
         raise ValueError(f"frame counts differ: draft HDR {draft_lin.shape[0]}, Regenerate output "
                          f"{regen_srgb.shape[0]} - trim them to the same frames first")
     hdr = torch.nan_to_num(draft_lin[..., :3].float(), nan=0.0, posinf=16384.0, neginf=0.0).clamp_min(0.0).permute(0, 3, 1, 2)
-    regen_lin = srgb_to_linear(regen_srgb[..., :3].float().clamp(0.0, 1.0)).permute(0, 3, 1, 2)
+    srgb_c = regen_srgb[..., :3].float().clamp(0.0, 1.0)
+    regen_lin = srgb_to_linear(srgb_c).permute(0, 3, 1, 2)
     h, w = hdr.shape[-2:]
+    H, W = regen_lin.shape[-2:]
     y_hdr = luma709(hdr.permute(0, 2, 3, 1))[:, None]
     down_lin = torch.nn.functional.interpolate(regen_lin, size=(h, w), mode="area")
     y_down = luma709(down_lin.permute(0, 2, 3, 1))[:, None]
     # eps only guards the division: added to both sides it pulled the gain to 1 and lifted blacks (0.0005 -> 0.0014)
     y_hdr = y_hdr.clamp_min(1e-7)
-    log_gain_lo = torch.log2(y_hdr / torch.maximum(y_down, y_hdr.clamp_max(float(eps)))).clamp(-6.0, 10.0)
-    guide = torch.log2(luma709(regen_lin.permute(0, 2, 3, 1)).clamp_min(1e-4))[:, None]
-    log_gain_hi = guided_upsample(log_gain_lo, guide, radius, guide_eps).clamp(-6.0, 10.0)
+    log_gain_lo = torch.log2(y_hdr / torch.maximum(y_down, y_hdr.clamp_max(float(eps)))).clamp(-6.0, 14.0)
+    y_reg = luma709(regen_lin.permute(0, 2, 3, 1)).clamp_min(1e-5)[:, None]
+    guide = torch.log2(y_reg.clamp_min(1e-4))
+    log_gain_hi = guided_upsample(log_gain_lo, guide, radius, guide_eps).clamp(-6.0, 14.0)
     gain_hi = torch.exp2(log_gain_hi)
-    out = (regen_lin * gain_hi).permute(0, 2, 3, 1).contiguous()
+    # Restore true HDR draft chromaticity inside clipped SDR regions (where 1+ channels hit 0.90..0.99)
+    # while retaining 4K guided luminance detail so saturated fire keeps its exact R/G ratio and peak!
+    t_clip = ((srgb_c.amax(dim=-1) - 0.90) / 0.09).clamp(0.0, 1.0)
+    w_clip = (t_clip * t_clip * (3.0 - 2.0 * t_clip))[:, None]  # [N, 1, H, W]
+    # only where the draft really adds light: a bright picture that was never clipped keeps its own fine colour
+    t_gain = ((gain_hi - 1.05) / 0.30).clamp(0.0, 1.0)
+    w_clip = w_clip * (t_gain * t_gain * (3.0 - 2.0 * t_gain))
+    if float(w_clip.max().item()) > 1e-4:
+        hdr_up = torch.nn.functional.interpolate(hdr, size=(H, W), mode="bilinear", align_corners=False) if (H, W) != (h, w) else hdr
+        y_hdr_up = luma709(hdr_up.permute(0, 2, 3, 1)).clamp_min(1e-5)[:, None]
+        c_reg = regen_lin / y_reg
+        c_hdr = hdr_up / y_hdr_up
+        c_mix = c_reg * (1.0 - w_clip) + c_hdr * w_clip
+        out = (c_mix * (y_reg * gain_hi)).permute(0, 2, 3, 1).contiguous()
+    else:
+        out = (regen_lin * gain_hi).permute(0, 2, 3, 1).contiguous()
     rep = (f"gain-map join: draft {w}x{h} HDR + Regenerate {regen_lin.shape[-1]}x{regen_lin.shape[-2]} -> linear HDR; "
            f"gain range {float(torch.exp2(log_gain_lo).min()):.3g}..{float(torch.exp2(log_gain_lo).max()):.3g}; output max "
            f"{float(out.max()):.4g}x white (not clamped)")
@@ -381,24 +424,42 @@ def compute_clip_hdr_stats(draft_lin: torch.Tensor, base_srgb: torch.Tensor) -> 
 
 
 def _deband_8bit_to_32bit(base_lin: torch.Tensor, base_s: torch.Tensor) -> torch.Tensor:
-    """Structure-preserving sub-LSB 32-bit de-banding for smooth 8-bit SDR gradients.
-    Eliminates 8-bit quantization staircases (<= 2.5/255 local range) strictly within +/-0.5/255 sRGB
-    while leaving EVERY real texture, hair strand, skin pore, and sharp edge 100.0% untouched."""
+    """Multi-scale structure-preserving 32-bit de-banding for 8-bit SDR / H.264 4:2:0 gradients.
+    Dissolves both fine 1-LSB quantization staircases and broader 8-bit/4:2:0 fire/sky contour bands
+    strictly in locally smooth gradient regions while leaving sharp edges, eyes, hair strands, and
+    skin pores untouched (edge-gradient gated to zero)."""
     s_bchw = base_s.permute(0, 3, 1, 2)
-    l_bchw = base_lin.permute(0, 3, 1, 2)
-    # Local 5x5 range in sRGB to detect flat quantized gradient steps vs real texture/edges
-    loc_max = torch.nn.functional.max_pool2d(s_bchw, 5, 1, 2)
-    loc_min = -torch.nn.functional.max_pool2d(-s_bchw, 5, 1, 2)
-    loc_rng = (loc_max - loc_min).amax(dim=1, keepdim=True)
-    # Only active where local contrast is tiny (8-bit staircase bands, < 3/255 sRGB)
-    flat_w = torch.clamp((0.014 - loc_rng) / 0.008, 0.0, 1.0)
-    smooth_s = _box(_box(s_bchw, 2), 2)
-    # Clamp delta strictly within +/-0.5/255 sRGB (cannot blur any real detail, only smooths 8-bit steps!)
-    delta_s = (smooth_s - s_bchw).clamp(-0.5 / 255.0, 0.5 / 255.0) * flat_w
-    debanded_s = (s_bchw + delta_s).clamp(0.0, 1.0).permute(0, 2, 3, 1)
-    # Convert smoothly to 32-bit float linear and blend ONLY on flat bands (exact base_lin on real edges!)
+    # Fine 5x5 range + local pixel-to-pixel gradient to guard real edges/pores/hair
+    loc_max5 = torch.nn.functional.max_pool2d(s_bchw, 5, 1, 2)
+    loc_min5 = -torch.nn.functional.max_pool2d(-s_bchw, 5, 1, 2)
+    loc_rng5 = (loc_max5 - loc_min5).amax(dim=1, keepdim=True)
+
+    # Local 3x3 fine gradient guard: any real edge or texture detail (> 0.018 sRGB) turns off debanding
+    loc_max3 = torch.nn.functional.max_pool2d(s_bchw, 3, 1, 1)
+    loc_min3 = -torch.nn.functional.max_pool2d(-s_bchw, 3, 1, 1)
+    edge_rng3 = (loc_max3 - loc_min3).amax(dim=1, keepdim=True)
+    edge_guard = torch.clamp((0.020 - edge_rng3) / 0.010, 0.0, 1.0)
+
+    # Fine scale (sigma=2.5): removes 1-2 LSB quantization steps in subtle ramps (isotropic Gaussian, zero grid!)
+    flat_fine = torch.clamp((0.024 - loc_rng5) / 0.012, 0.0, 1.0) * edge_guard
+    smooth_fine = _gauss_2d(s_bchw, 2.5)
+    delta_fine = (smooth_fine - s_bchw).clamp(-1.5 / 255.0, 1.5 / 255.0) * flat_fine
+
+    # Broad scale (sigma=7.5): dissolves wider H.264 4:2:0 fire/sky glow contour bands (up to 6/255 across 13x13)
+    loc_max13 = torch.nn.functional.max_pool2d(s_bchw, 13, 1, 6)
+    loc_min13 = -torch.nn.functional.max_pool2d(-s_bchw, 13, 1, 6)
+    loc_rng13 = (loc_max13 - loc_min13).amax(dim=1, keepdim=True)
+    flat_broad = (
+        torch.clamp((0.060 - loc_rng13) / 0.025, 0.0, 1.0)
+        * torch.clamp((0.020 - loc_rng5) / 0.010, 0.0, 1.0)
+        * edge_guard
+    )
+    smooth_broad = _gauss_2d(s_bchw, 7.5)
+    delta_broad = (smooth_broad - (s_bchw + delta_fine)).clamp(-2.5 / 255.0, 2.5 / 255.0) * flat_broad
+
+    debanded_s = (s_bchw + delta_fine + delta_broad).clamp(0.0, 1.0).permute(0, 2, 3, 1)
     debanded_lin = srgb_to_linear(debanded_s)
-    fw = flat_w.permute(0, 2, 3, 1)
+    fw = torch.maximum(flat_fine, flat_broad).permute(0, 2, 3, 1)
     return (base_lin * (1.0 - fw) + debanded_lin * fw).clamp_min(0.0)
 
 
@@ -467,7 +528,8 @@ def dual_end_creative_hdr_32bit(
         dark_w = torch.clamp(1.0 - y_h / 0.05, 0.0, 1.0)[..., None]
         hdr_clean = (hdr_hi - ped * dark_w).clamp_min(0.0)
         y_c = luma709(hdr_clean)[..., None]
-        chroma_w = torch.clamp(1.0 - y_c / 0.010, 0.0, 1.0) * (0.50 * bfc)
+        fog_gate = (ped / 0.002).clamp(0.0, 1.0)
+        chroma_w = torch.clamp(1.0 - y_c / 0.010, 0.0, 1.0) * (0.50 * bfc) * fog_gate
         hdr_clean = (hdr_clean * (1.0 - chroma_w) + y_c * chroma_w).clamp_min(0.0)
     else:
         hdr_clean = hdr_hi
@@ -559,9 +621,10 @@ def dual_end_creative_hdr_32bit(
     r_fine = max(2, min(8, min_dim // 128))
     r_med = max(6, min(24, min_dim // 40))
     r_broad = max(14, min(64, min_dim // 16))
-    d_fine = _box(c_bchw, r_fine)[:, 0]
-    d_med = _box(_box(c_bchw, r_med), r_med)[:, 0]
-    d_broad = _box(_box(_box(c_bchw, r_broad), r_broad), r_broad)[:, 0]
+    # Isotropic separable Gaussian pyramids (eliminates square box-filter diamond/grid artifacts at -4..-6 EV!)
+    d_fine = _gauss_2d(c_bchw, max(1.0, r_fine * 0.65))[:, 0]
+    d_med = _gauss_2d(c_bchw, max(2.5, r_med * 0.85))[:, 0]
+    d_broad = _gauss_2d(c_bchw, max(6.0, r_broad * 1.05))[:, 0]
 
     # Calibrate top headroom smoothly using clip-wide learned HDR dynamic range (NO artificial 6x cap!)
     # Small highlights (clip_p995 ~ 1.5x) stay tasteful; intense sources (fire/sun) expand cleanly to 32x-128x+!
@@ -582,14 +645,14 @@ def dual_end_creative_hdr_32bit(
     # smoke volume) from draft_hdr AND modulates the radiance hill so dead flat 1.0 SDR blobs gain rich
     # creative 32-bit internal texture visible across -2..-10 EV!
     y_h_bchw = y_hdr[:, None]
-    y_h_lp = _box(_box(y_h_bchw, max(4, r_med // 2)), max(4, r_med // 2)).clamp_min(1e-3)
+    y_h_lp = _gauss_2d(y_h_bchw, max(2.0, r_med * 0.45)).clamp_min(1e-3)
     # Log-domain creative detail from H3 HDR draft (zero mean, captures real generative structure inside dead white!)
     log_creative_detail = torch.log2((y_h_bchw + 0.02) / (y_h_lp + 0.02))[:, 0].clamp(-1.35, 1.65)
     # Also extract surviving unclipped-channel 4K micro-detail (strictly in clean mid-range 0.10..0.97 so noisy
     # near-zero Blue channels inside yellow fire never inject 8-bit speckle at -6..-10 EV!)
     s_bchw = base_s.permute(0, 3, 1, 2)
     ch_alive = torch.clamp((0.97 - s_bchw) / 0.12, 0.0, 1.0) * torch.clamp((s_bchw - 0.10) / 0.12, 0.0, 1.0)
-    s_lp = _box(s_bchw, max(2, r_fine)).clamp_min(1e-3)
+    s_lp = _gauss_2d(s_bchw, max(1.2, r_fine * 0.65)).clamp_min(1e-3)
     log_4k_alive = (torch.log2((s_bchw + 0.02) / (s_lp + 0.02)) * ch_alive).sum(dim=1) / ch_alive.sum(dim=1).clamp_min(1e-3)
     alive_conf = torch.clamp(ch_alive.sum(dim=1), 0.0, 1.0)
     # Blend surviving 4K channel micro-structure + H3 HDR LoRA generative structure (100% H3 creative detail when all 3 channels are dead!)
@@ -598,7 +661,10 @@ def dual_end_creative_hdr_32bit(
         + 0.45 * log_4k_alive.clamp(-0.85, 0.85) * alive_conf
     ) * clip_mask
 
-    phys_radiance_gain = torch.exp2((stops_hill + creative_stops).clamp(0.0, 12.0))
+    # Only synthesize physical inverse-radiance hill where draft_lin itself is clipped (<= 1.05);
+    # when draft_lin already contains true linear HDR (> 1.05), trust draft_lin's measured radiance monotonically!
+    draft_clipped = _smoothstep((1.05 - hdr_max) / 0.10)
+    phys_radiance_gain = torch.exp2(((stops_hill + creative_stops) * draft_clipped).clamp(0.0, 12.0))
     # Highlight gain is monotonic (>= 1.0) and takes the richer of learned gain_4k OR physical+creative radiance hill!
     gain_hi = torch.maximum(gain_4k.clamp_min(1.0), phys_radiance_gain)
 
@@ -616,18 +682,66 @@ def dual_end_creative_hdr_32bit(
 
     env = torch.maximum(w_hi_env, w_lo_env)
     eff_gain_4k = 1.0 + env * (gain_safe - 1.0)
-    hdr_4k_guided = (base_lin * eff_gain_4k[..., None]).clamp_min(0.0)
+    # Restore draft_lin chromaticity strictly inside genuinely clipped highlights (max_s=0.92..0.99)
+    # OR saturated red-clipped fire (R>0.72 & R>1.55*B+0.15), so unclipped skin NEVER gets yellow-green bleed!
+    red_fire_clip = _smoothstep((r_ch - 0.72) / 0.20) * _smoothstep((r_ch - 1.55 * b_ch - 0.15) / 0.20)
+    gen_clip = _smoothstep((max_s - 0.92) / 0.07)
+    w_clip_c = torch.maximum(red_fire_clip, gen_clip) * _smoothstep((hdr_max - 1.15) / 0.30) * non_key
+    if float(w_clip_c.max().item()) > 1e-4:
+        c_base = base_lin / y_base.clamp_min(1e-5)[..., None]
+        c_draft_raw = (hdr_clean / y_hdr.clamp_min(1e-5)[..., None]).clamp(0.0, 10.0)
+        c_draft_lo = torch.nn.functional.interpolate(
+            c_draft_raw.permute(0, 3, 1, 2), size=(h_lo, w_lo), mode="area"
+        )
+        c_draft_hi = guided_upsample(
+            c_draft_lo, guide, max(int(radius), 4), max(float(guide_eps), 1e-3)
+        ).clamp(0.0, 10.0).permute(0, 2, 3, 1)
+        # Re-normalize guided chromaticity so luma709(c_draft_hi) == 1.0 (strictly hue/sat transfer only)
+        c_draft_hi = c_draft_hi / luma709(c_draft_hi).clamp_min(1e-5)[..., None]
+        c_blend = c_base * (1.0 - w_clip_c[..., None]) + c_draft_hi * w_clip_c[..., None]
+        hdr_4k_guided = (c_blend * (y_base * eff_gain_4k)[..., None]).clamp_min(0.0)
+    else:
+        hdr_4k_guided = (base_lin * eff_gain_4k[..., None]).clamp_min(0.0)
+
+    # Smooth log-radiance Gaussian de-banding strictly inside high-luminance glowing/fire regions (y > 0.14)
+    # Gate edge guard on LUMINANCE (not tiny noisy Blue channel inside orange flames!) so sharp foreground
+    # edges (eyes/hair/beards) stay razor sharp while compressed orange/red fire contours dissolve cleanly!
+    y_pre_db = luma709(hdr_4k_guided).clamp_min(1e-5)
+    log_pre = torch.log2(hdr_4k_guided.clamp_min(1e-4)).permute(0, 3, 1, 2)
+    log_y_pre = torch.log2(y_pre_db)[:, None]
+    lp_max3 = torch.nn.functional.max_pool2d(log_y_pre, 3, 1, 1)
+    lp_min3 = -torch.nn.functional.max_pool2d(-log_y_pre, 3, 1, 1)
+    log_edge_y = (lp_max3 - lp_min3)[:, 0]
+    # only where light is rebuilt, and in the saturated red-orange glow around it: everywhere else (skin, a red shirt)
+    # this blur would wipe real texture
+    lit = _smoothstep((eff_gain_4k - 1.05) / 0.45)
+    near_lit = (_gauss_2d(lit[:, None], max(4.0, r_broad * 1.05))[:, 0] * 8.0).clamp(0.0, 1.0)
+    flame = _smoothstep((r_ch - 0.45) / 0.15) * _smoothstep((r_ch - 2.0 * b_ch - 0.05) / 0.10)
+    lit = torch.maximum(lit, flame * near_lit)
+    fire_smooth_w = (
+        non_key
+        * lit
+        * _smoothstep((y_pre_db - 0.08) / 0.14)
+        * _smoothstep((0.55 - log_edge_y) / 0.25)
+    )[..., None]
+    if float(fire_smooth_w.max().item()) > 1e-4:
+        # Normalized (mask-weighted) Gaussian blur: dark foreground hair/eyes NEVER bleed into orange fire!
+        w_src = fire_smooth_w.permute(0, 3, 1, 2)
+        log_sm = _gauss_2d(log_pre * w_src, 3.0) / _gauss_2d(w_src, 3.0).clamp_min(1e-5)
+        hdr_sm = torch.exp2(log_sm).permute(0, 2, 3, 1).clamp_min(0.0)
+        hdr_4k_guided = hdr_4k_guided * (1.0 - 0.95 * fire_smooth_w) + hdr_sm * (0.95 * fire_smooth_w)
 
     # Step 6: Chromaticity & Blackbody Thermal Core Roll-off (ZERO salmon/pink shift, ZERO negative channels!)
     # - Moderate super-whites (1x..10x): preserve exact rich plate hue (golden yellow fire, crimson dragon speculars)
-    #   with optional highlight_color_purity boost (strictly clamped >= 0.0!).
+    #   with bounded highlight_color_purity boost (never crushes positive Blue/Green channels to 0.0!).
     # - Extreme thermal cores (> 10x, where 2+ channels clip): smoothly roll center slightly toward radiant incandescent
     #   white-gold so -6..-10 EV fire/sun cores exhibit authentic filmic blackbody temperature gradients!
     hcp = float(min(max(highlight_color_purity, 0.0), 1.0))
     y_4k = luma709(hdr_4k_guided)[..., None].clamp_min(1e-7)
     if hcp > 1e-4:
         sat_w = (non_key * torch.clamp((y_4k[..., 0] - 1.0) / 3.0, 0.0, 1.0) * torch.clamp((16.0 - y_4k[..., 0]) / 12.0, 0.0, 1.0))[..., None]
-        hdr_4k_guided = (y_4k + (hdr_4k_guided - y_4k) * (1.0 + 0.25 * hcp * sat_w)).clamp_min(0.0)
+        pushed = y_4k + (hdr_4k_guided - y_4k) * (1.0 + 0.25 * hcp * sat_w)
+        hdr_4k_guided = torch.maximum(pushed, hdr_4k_guided * 0.5).clamp_min(0.0)
         y_4k = luma709(hdr_4k_guided)[..., None].clamp_min(1e-7)
 
     # Neutral highlight roll-off strictly above 8x white inside multi-channel clipped cores (no forced yellow tint!)
@@ -645,7 +759,7 @@ def dual_end_creative_hdr_32bit(
     hdr_bchw = hdr_clean.permute(0, 3, 1, 2)
     base_bchw = base_lin.permute(0, 3, 1, 2)
     r_det = max(1, min(int(radius), 6))
-    base_lp_raw = _box(base_bchw, r_det)
+    base_lp_raw = _gauss_2d(base_bchw, max(0.8, r_det * 0.65))
     ch_unclipped = torch.clamp((0.985 - s_bchw) / 0.08, 0.0, 1.0)
     hf_ch = ((base_bchw + 1e-3) / (base_lp_raw + 1e-3)).clamp(0.55, 1.85)
     w_sum = ch_unclipped.sum(dim=1, keepdim=True)

@@ -27,6 +27,8 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.identity_fusion import (  # noqa: E402
+    POSE_MAX_PICTURES,
+    aperture_ref_multipliers,
     biased_attention,
     column_flags,
     describe,
@@ -83,10 +85,12 @@ class _FusionAttention:
         expr = token_mask(p.expression, lt, lh, lw) if with_expression else None
         occ = token_mask(p.occluder, lt, lh, lw)
         c = p.cfg
+        ap_t = None
         closed_t = None
-        if with_expression and p.lip_motion_json:
+        if p.lip_motion_json:
             from mmx_utils.lip_steering import parse_lip_signals
-            _, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
+            ap_t, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
+        closed_for_expr = closed_t if with_expression else None
         tpf = (int(lh) // 2) * (int(lw) // 2)
         # Long-clip (<Video 1>) softmax dilution guard: scale ONLY w_inside (non-lip structure/skin) gently when a
         # driving video has > 28x more tokens than <Picture 1>. NEVER amplify w_expression on mouth/lip tokens,
@@ -95,15 +99,15 @@ class _FusionAttention:
         w_ex = float(c["w_expression"])
         id_tok = sum(b - a for a, b in groups.identity)
         perf_tok = sum(b - a for a, b in groups.performance)
-        if c.get("long_clip_boost", True) and id_tok > 0 and perf_tok > id_tok and w_in > 1.0:
-            len_boost = min(4.0, math.sqrt(perf_tok / float(id_tok)))
+        if c.get("long_clip_boost", True) and id_tok > 0 and perf_tok > 28 * id_tok and w_in > 1.0:
+            len_boost = min(2.0, math.sqrt(perf_tok / float(28 * id_tok)))
             w_in = w_in * len_boost
             _LOG.info("H3 Identity Fusion: identity_inside %.2f raised to %.2f (x%.2f, long_clip_boost: %d plate "
                       "tokens for %d identity tokens).", float(c["w_inside"]), w_in, len_boost, perf_tok, id_tok)
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
                                     w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
-                                    closed_frames=closed_t, tokens_per_frame=tpf)
+                                    closed_frames=closed_for_expr, tokens_per_frame=tpf)
         bias = {
             "logw": logw.to(device, dtype), "id_cols": column_flags(S, groups.identity).to(device, dtype),
             "logp": logp.to(device, dtype) if groups.performance else None,
@@ -111,13 +115,23 @@ class _FusionAttention:
             "asym_rows": column_flags(S, groups.refs).to(device, dtype) if c.get("asymmetric") else None,
             "tgt_cols": column_flags(S, [groups.target]).to(device, dtype) if c.get("asymmetric") else None,
         }
-        bias["pose_logw"], bias["pose_cols"] = self._pose_bias(groups, layout, S, device, dtype)
+        bias["pose_logw"], bias["pose_cols"] = self._pose_bias(groups, layout, S, device, dtype, ap_t=ap_t, closed_t=closed_t)
+        if len(self._cache) >= 8:
+            self._cache.pop(next(iter(self._cache)))
         self._cache[key] = bias
         return bias
 
-    def _pose_bias(self, groups, layout, S, device, dtype):
+    def _pose_bias(self, groups, layout, S, device, dtype, ap_t=None, closed_t=None):
         pose = self.plan.pose
         if pose is None:
+            if ap_t is not None and len(groups.identity) >= 2:
+                spans = groups.identity[:POSE_MAX_PICTURES]
+                mult = aperture_ref_multipliers(ap_t, closed_t, len(spans))
+                if mult is not None:
+                    _text_len, _lt, lh, lw, _audio = layout.signature
+                    logw = pose_row_logweights(S, groups.target, mult, (int(lh) // 2) * (int(lw) // 2))
+                    cols = torch.stack([column_flags(S, [span]) for span in spans], dim=-1)
+                    return logw.to(device, dtype), cols.to(device, dtype)
             return None, None
         ref_angles, yaw, pitch, sigma = pose
         if len(groups.identity) != len(ref_angles):
@@ -400,7 +414,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                               "(with <Video 1> wired for video_contrastive, NO edit image). If unwired, "
                                               "automatically strips ONLY identity images (<Image N>) and keyframes from "
                                               "positive while KEEPING <Video 1> intact for 0-lag contrastive motion lock!",
-                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                                      extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Float.Input("flow_delta_scale", default=1.0, min=0.25, max=5.0, step=0.05, optional=True,
                                tooltip="Guidance / <Video 1> mass multiplier: for tara_redistribute use 1.15-1.65 "
                                        "(mass-conserving diagonal lip-lock weight); for video_contrastive use 2.0-3.5; "
@@ -425,7 +439,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 io.Image.Input("anchor_image", optional=True,
                                tooltip="Optional repainted frame-0 anchor crop; when lock_anchor_frame=True, pins "
                                        "latent frame 0 inside the edit mask.",
-                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                               extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Vae.Input("vae", optional=True,
                              tooltip="H3 Video VAE (only needed when anchor_image is wired with lock_anchor_frame=True).",
                              extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
@@ -434,8 +448,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                  extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 # L9.666 - appended; on = the behaviour saved workflows were made with
                 io.Boolean.Input("long_clip_boost", default=True, optional=True,
-                                 tooltip="On: when identity_inside is above 1 and the plate video has more tokens "
-                                         "than the pictures, identity_inside is raised by up to 4x (the used value is "
+                                 tooltip="On: when identity_inside is above 1 and the plate video has more than "
+                                         "28 times the pictures' tokens, identity_inside is raised by up to 2x (the used value is "
                                          "written to the log). Off: identity_inside is used exactly as set. No effect "
                                          "at identity_inside 1 or below.",
                                  extra_dict={"c2c_show_if": {"enabled": [True]}}),
@@ -550,7 +564,11 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             if not cloned:
                 model = model.clone()
                 cloned = True
-            rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+            ms = model.get_model_object("model_sampling")
+            qk_val = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+            rel_s = 1.01 if qk_val >= 1.0 else (0.0 if qk_val <= 0.0 else float(ms.percent_to_sigma(1.0 - qk_val)))
+            if hasattr(model, "remove_wrappers_with_key"):
+                model.remove_wrappers_with_key(pe.WrappersMP.DIFFUSION_MODEL, "mmx_flow_sync_guide_release")
             model.add_wrapper_with_key(
                 pe.WrappersMP.DIFFUSION_MODEL,
                 "mmx_flow_sync_guide_release",
@@ -579,6 +597,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             if fs_mode == "tara_rope_align":
                 import comfy.patcher_extension as pe
                 from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
+                if hasattr(model, "remove_wrappers_with_key"):
+                    model.remove_wrappers_with_key(pe.WrappersMP.DIFFUSION_MODEL, "mmx_flow_sync_rope_align")
                 model.add_wrapper_with_key(
                     pe.WrappersMP.DIFFUSION_MODEL,
                     "mmx_flow_sync_rope_align",
@@ -587,7 +607,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             elif fs_mode == "guide_release_tara":
                 import comfy.patcher_extension as pe
                 from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
-                rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+                qk_val = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
+                rel_s = 1.01 if qk_val >= 1.0 else (0.0 if qk_val <= 0.0 else float(ms.percent_to_sigma(1.0 - qk_val)))
+                if hasattr(model, "remove_wrappers_with_key"):
+                    model.remove_wrappers_with_key(pe.WrappersMP.DIFFUSION_MODEL, "mmx_flow_sync_guide_release")
                 model.add_wrapper_with_key(
                     pe.WrappersMP.DIFFUSION_MODEL,
                     "mmx_flow_sync_guide_release",
@@ -630,6 +653,26 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             inner_attn = prev_attn.inner if isinstance(prev_attn, _FusionAttention) else prev_attn
             plan_cache: dict = {}
 
+            def _run_tara_with_inner(q_in, k_in, v_in, a_tail, kw_in, tplan, m_log, id_lw_tgt, pose_lw_map, asym_spans):
+                if inner_attn is not None:
+                    # Compose inner_attn (e.g. NegPiP V-sign-flip, TST Q-scale) by capturing its transformed q/k/v
+                    captured = []
+                    def _cap(qc, kc, vc, *ca, **ckw):
+                        captured.append((qc, kc, vc))
+                        return qc
+                    try:
+                        inner_attn(_cap, q_in, k_in, v_in, *a_tail, **kw_in)
+                    except Exception:  # noqa: BLE001
+                        captured.clear()
+                    if captured:
+                        q_in, k_in, v_in = captured[0]
+                return tara_redistribute_attention(
+                    q_in, k_in, v_in, tplan,
+                    mass_log=m_log, id_logw=id_lw_tgt,
+                    pose_span_logw=pose_lw_map,
+                    asymmetric_ref_spans=asym_spans,
+                )
+
             def _tara_override(func, *a, **kw):
                 topts = kw.get("transformer_options") or {}
                 layout = topts.get("minimax_h3_layout")
@@ -654,7 +697,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 ckey = (getattr(layout, "signature", None), layout.seq_len, with_expr, is_noref)
                 entry = plan_cache.get(ckey)
                 if entry is None:
-                    groups = ref_groups(kinds, layout.segments, 0)
+                    eff_kinds = [k for k in kinds if k != "image"] if is_noref else kinds
+                    groups = ref_groups(eff_kinds, layout.segments, 0)
                     missing_id_only = (
                         (not use_spatial_id or is_noref)
                         and not groups.identity
@@ -684,42 +728,64 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             entry = False
                         else:
                             id_lw_tgt = None
+                            pose_lw_map = None
                             m_log: torch.Tensor | float = math.log(mass_val)
+                            ta, tb = groups.target
+                            ap_t_lip = None
+                            closed_t_lip = None
+                            if lip_motion_json:
+                                _, lt_sig, _, _, _ = layout.signature
+                                from mmx_utils.lip_steering import parse_lip_signals
+                                ap_t_lip, _, closed_t_lip = parse_lip_signals(str(lip_motion_json), int(lt_sig))
                             if use_spatial_id:
                                 _, lt, lh, lw, _ = layout.signature
                                 reg_m = token_mask(replacement_mask, lt, lh, lw)
                                 exp_m = token_mask(expression_mask, lt, lh, lw) if with_expr else None
                                 occ_m = token_mask(occluder_mask, lt, lh, lw)
-                                closed_t = None
-                                if with_expr and lip_motion_json:
-                                    from mmx_utils.lip_steering import parse_lip_signals
-                                    _, _, closed_t = parse_lip_signals(str(lip_motion_json), int(lt))
+                                closed_t = closed_t_lip if with_expr else None
                                 tpf = (int(lh) // 2) * (int(lw) // 2)
                                 eff_id_in = id_in
                                 if id_in > 1.0:
                                     id_tok = sum(b - a for a, b in groups.identity)
                                     perf_tok = sum(b - a for a, b in groups.performance)
-                                    if id_tok > 0 and perf_tok > id_tok:
-                                        eff_id_in = id_in * min(4.0, math.sqrt(perf_tok / float(id_tok)))
+                                    if id_tok > 0 and perf_tok > 28 * id_tok:
+                                        eff_id_in = id_in * min(2.0, math.sqrt(perf_tok / float(28 * id_tok)))
                                 logw_full, logp_full = row_logweights(
                                     layout.seq_len, groups.target, reg_m, exp_m, occ_m,
                                     w_inside=eff_id_in, w_outside=id_out, w_expression=id_ex,
                                     p_expression=p_ex, w_occluder=id_occ,
                                     closed_frames=closed_t, tokens_per_frame=tpf,
                                 )
-                                ta, tb = groups.target
                                 id_lw_tgt = logw_full[ta:tb]
-                                if exp_m is not None and abs(p_ex - 1.0) > 1e-4:
+                                has_closed = closed_t is not None and bool(closed_t.any().item())
+                                if exp_m is not None and (abs(p_ex - 1.0) > 1e-4 or has_closed):
                                     m_log = logp_full[ta:tb] + math.log(mass_val)
-                            asym_spans = groups.identity if (asymmetric_flow and groups.identity) else None
-                            entry = (tplan, id_lw_tgt, m_log, asym_spans)
+                            # Compose pose-weighted multi-ref identity when configured on _FusionAttention;
+                            # otherwise route dual open/closed refs from lip_motion_json when 2+ pictures exist.
+                            if isinstance(prev_attn, _FusionAttention) and prev_attn.plan.pose is not None and groups.identity:
+                                ref_angles, yaw, pitch, p_sig = prev_attn.plan.pose
+                                if len(groups.identity) == len(ref_angles):
+                                    _, lt, lh, lw, _ = layout.signature
+                                    tpf = (int(lh) // 2) * (int(lw) // 2)
+                                    mult = pose_frame_multipliers(yaw, pitch, ref_angles, int(lt), float(p_sig))
+                                    plog = pose_row_logweights(layout.seq_len, groups.target, mult, tpf)[ta:tb]
+                                    pose_lw_map = {span: plog[:, idx] for idx, span in enumerate(groups.identity)}
+                            elif ap_t_lip is not None and len(groups.identity) >= 2:
+                                _, lt, lh, lw, _ = layout.signature
+                                tpf = (int(lh) // 2) * (int(lw) // 2)
+                                mult = aperture_ref_multipliers(ap_t_lip, closed_t_lip, len(groups.identity))
+                                if mult is not None:
+                                    plog = pose_row_logweights(layout.seq_len, groups.target, mult, tpf)[ta:tb]
+                                    pose_lw_map = {span: plog[:, idx] for idx, span in enumerate(groups.identity)}
+                            asym_spans = list(groups.refs) if (asymmetric_flow and groups.refs) else None
+                            entry = (tplan, id_lw_tgt, pose_lw_map, m_log, asym_spans)
                             if len(plan_cache) >= 8:
                                 plan_cache.pop(next(iter(plan_cache)))
                             plan_cache[ckey] = entry
                 if not entry:
                     fallback = prev_attn if prev_attn is not None else inner_attn
                     return fallback(func, *a, **kw) if fallback is not None else func(*a, **kw)
-                tplan, id_lw_tgt, m_log, asym_spans = entry
+                tplan, id_lw_tgt, pose_lw_map, m_log, asym_spans = entry
                 if cou is not None and len(cou) > 1 and any(c != 0 for c in cou):
                     # Split mixed CFG batches so only conditional entries (c == 0) receive TARA redistribution.
                     n_chunk = int(q_t.shape[0]) // len(cou)
@@ -731,10 +797,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             sub = (q_t[sl], k_t[sl], v_t[sl]) + tuple(a[3:])
                             sub_kw = dict(kw, transformer_options=dict(topts, cond_or_uncond=[cv]))
                             if cv == 0:
-                                o_c = tara_redistribute_attention(
-                                    q_t[sl], k_t[sl], v_t[sl], tplan,
-                                    mass_log=m_log, id_logw=id_lw_tgt,
-                                    asymmetric_ref_spans=asym_spans,
+                                o_c = _run_tara_with_inner(
+                                    q_t[sl], k_t[sl], v_t[sl], a[3:], sub_kw, tplan, m_log,
+                                    id_lw_tgt, pose_lw_map, asym_spans,
                                 )
                                 if not bool(kw.get("skip_output_reshape")):
                                     bc, hc, sc, dc = o_c.shape
@@ -743,10 +808,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             else:
                                 parts.append(fallback(func, *sub, **sub_kw) if fallback is not None else func(*sub, **sub_kw))
                         return torch.cat(parts, dim=0)
-                out = tara_redistribute_attention(
-                    q_t, k_t, v_t, tplan,
-                    mass_log=m_log, id_logw=id_lw_tgt,
-                    asymmetric_ref_spans=asym_spans,
+                out = _run_tara_with_inner(
+                    q_t, k_t, v_t, a[3:], kw, tplan, m_log,
+                    id_lw_tgt, pose_lw_map, asym_spans,
                 )
                 if bool(kw.get("skip_output_reshape")):
                     return out
@@ -755,6 +819,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
 
             opts["optimized_attention_override"] = _tara_override
             model.model_options["transformer_options"] = opts
+            if hasattr(model, "add_callback_with_key"):
+                import comfy.patcher_extension as _pe_cb
+                if hasattr(_pe_cb, "CallbacksMP"):
+                    model.add_callback_with_key(_pe_cb.CallbacksMP.ON_CLEANUP, "mmx_tara_cache_clear", lambda *a, **kw: plan_cache.clear())
             rope_note = "temporal RoPE aligned onto target clock (TARA-H3)" if fs_mode == "tara_rope_align" else "native RoPE preserved"
             report += (
                 f"\nFlowSync {fs_mode} (1x-speed pin-to-pin lip lock): "
@@ -770,7 +838,11 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             if not cloned:
                 model = model.clone()
                 cloned = True
-            rel_s = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.0)))
+            ms = model.get_model_object("model_sampling")
+            qk_val = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.0)))
+            rel_s = 1.01 if qk_val >= 1.0 else (0.0 if qk_val <= 0.0 else float(ms.percent_to_sigma(1.0 - qk_val)))
+            if hasattr(model, "remove_wrappers_with_key"):
+                model.remove_wrappers_with_key(pe.WrappersMP.DIFFUSION_MODEL, "mmx_flow_sync_rope_align")
             model.add_wrapper_with_key(
                 pe.WrappersMP.DIFFUSION_MODEL,
                 "mmx_flow_sync_rope_align",
@@ -807,8 +879,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
 
             anc_img = anchor_image[:1, ..., :3].clone() if (lock_anchor_frame and anchor_image is not None and vae is not None) else None
             vae_ref = vae if anc_img is not None else None
+            ms = model.get_model_object("model_sampling")
             qk_pct = max(0.0, min(1.0, float(qk_sigma_end if qk_sigma_end is not None else 0.25)))
-            qk_sigma_thresh = 1.01 if qk_pct >= 1.0 else (0.0 if qk_pct <= 0.0 else qk_pct)
+            qk_sigma_thresh = 1.01 if qk_pct >= 1.0 else (0.0 if qk_pct <= 0.0 else float(ms.percent_to_sigma(1.0 - qk_pct)))
             fs_cfg = {
                 "mode": fs_mode,
                 "delta_scale": float(flow_delta_scale or 1.0),
@@ -909,8 +982,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             report += "\nAnother attention override (e.g. NegPiP) was installed first; it still runs inside this one."
         report += "\n(row counts are latent pixels of the masks; token rows are counted at run time)"
         if cfg["long_clip_boost"] and identity_inside > 1.0 and g.performance:
-            report += ("\nlong_clip_boost is on: identity_inside is raised by up to 4x when the plate has more tokens "
-                       "than the pictures; the used value is in the log.")
+            report += ("\nlong_clip_boost is on: identity_inside is raised by up to 2x when the plate has more than "
+                       "28 times the pictures' tokens; the used value is in the log.")
         if pose_line:
             report += "\n" + pose_line
         return model, report

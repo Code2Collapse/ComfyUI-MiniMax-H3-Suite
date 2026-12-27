@@ -39,7 +39,7 @@ def _out(o):
 
 def region_edit(model, control_net, video_vae, images, mask, control_video=None, audio_vae=None, audio=None,
                 strength=1.0, controlnet_where=WHERE[0], hint=HINTS[0], boundary_softness=1.0,
-                schedule=SCHEDULES[0], audio_mode="regenerate_if_silent", size_policy=SIZE_POLICIES[0], control_region=None,
+                schedule=SCHEDULES[0], audio_mode="keep", size_policy=SIZE_POLICIES[0], control_region=None,
                 sigma_start=1.0, sigma_end=0.0):
     if mask is None:
         raise ValueError("H3 Region Edit needs the mask of what to regenerate (1 = regenerate, 0 = keep the plate).")
@@ -56,22 +56,29 @@ def region_edit(model, control_net, video_vae, images, mask, control_video=None,
                          "'inpaint from the plate'.")
     inpaint = hint in ("inpaint from the plate", "both")
     cn_images, cn_mask = images, mask
-    if inpaint and images is not None and images.ndim == 4:
+    cn_control_video, cn_control_region = control_video, control_region
+    if size_policy != SIZE_POLICIES[0] and images is not None and images.ndim == 4:
         _ih, _iw = int(images.shape[1]), int(images.shape[2])
         _pr, _pb = (-_iw) % 16, (-_ih) % 16
         if _pr or _pb:
             import torch
 
             cn_images = torch.nn.functional.pad(images[..., :3].movedim(-1, 1), (0, _pr, 0, _pb), mode="replicate").movedim(1, -1)
-            if cn_mask is not None:
+            if cn_mask is not None and cn_mask.ndim >= 2 and tuple(cn_mask.shape[-2:]) == (_ih, _iw):
                 cn_mask = torch.nn.functional.pad(cn_mask, (0, _pr, 0, _pb), value=0.0)
+            if cn_control_video is not None and cn_control_video.ndim == 4 and tuple(cn_control_video.shape[1:3]) == (_ih, _iw):
+                cn_control_video = torch.nn.functional.pad(
+                    cn_control_video[..., :3].movedim(-1, 1), (0, _pr, 0, _pb), mode="replicate"
+                ).movedim(1, -1)
+            if cn_control_region is not None and cn_control_region.ndim >= 2 and tuple(cn_control_region.shape[-2:]) == (_ih, _iw):
+                cn_control_region = torch.nn.functional.pad(cn_control_region, (0, _pr, 0, _pb), value=0.0)
     res = _out(MiniMaxH3_MaskAwareControlNet.execute(
         model=model, control_net=control_net, vae=video_vae, strength=float(strength),
         preserved_strength=0.0 if controlnet_where == WHERE[0] else 1.0,
         boundary_softness=float(boundary_softness), affect_text_rows=False, inpaint=inpaint,
-        control_video=control_video if hint in ("control video", "both") else None,
+        control_video=cn_control_video if hint in ("control video", "both") else None,
         mask=cn_mask if inpaint else None, source_video=cn_images if inpaint else None,
-        sigma_start=float(sigma_start), sigma_end=float(sigma_end), control_region=control_region,
+        sigma_start=float(sigma_start), sigma_end=float(sigma_end), control_region=cn_control_region,
         schedule=schedule))
     patched, control_report = res[0], res[1]
     where = ("ControlNet steers only the regenerated area; outside the mask the latent keeps the plate and the "
@@ -122,8 +129,10 @@ class MiniMaxH3_RegionEdit(io.ComfyNode):
                                tooltip="ControlNet strength over the steps: constant, fade out (layout early, detail "
                                        "to the model), fade in, smooth fade out.",
                                        extra_dict={"c2c_section": "ControlNet"}),
-                io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="regenerate_if_silent",
-                               tooltip="keep the plate's sound, regenerate it, or follow the mask per 1/40 s."),
+                io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="keep",
+                               tooltip="keep: keep the plate's sound. regenerate: regenerate all audio. "
+                                       "follow mask: regenerate only masked 1/40 s ticks. "
+                                       "regenerate_if_silent: unlock audio only when no audio track is wired."),
                 io.Combo.Input("size_policy", options=list(SIZE_POLICIES), default=SIZE_POLICIES[0],
                                tooltip="A frame that is not a multiple of 16: refuse, or pad right / bottom.",
                                extra_dict={"c2c_section": "Input"}),
@@ -156,7 +165,7 @@ class MiniMaxH3_RegionEdit(io.ComfyNode):
     @classmethod
     def execute(cls, model, video_vae, images, mask, control_net=None, control_video=None, audio_vae=None, audio=None,
                 strength=1.0, controlnet_where=WHERE[0], hint=HINTS[0], boundary_softness=1.0,
-                schedule=SCHEDULES[0], audio_mode="regenerate_if_silent", size_policy=SIZE_POLICIES[0], control_region=None,
+                schedule=SCHEDULES[0], audio_mode="keep", size_policy=SIZE_POLICIES[0], control_region=None,
                 sigma_start=1.0, sigma_end=0.0) -> io.NodeOutput:
         m, latent, report = region_edit(model, control_net, video_vae, images, mask, control_video, audio_vae, audio,
                                         strength, controlnet_where, hint, boundary_softness, schedule, audio_mode,

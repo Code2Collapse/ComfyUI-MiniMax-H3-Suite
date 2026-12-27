@@ -76,8 +76,11 @@ class BigVideoVAE:
         else:
             cw, ch = match_canvas(orig.shape[2], orig.shape[1], self.width, self.height)
             if cw * ch <= nw * nh:
-                self.sizes.append((nw, nh))  # the native canvas is already as large: keep it
+                self.sizes.append((nw, nh))  # the native canvas is already as large
                 self.offsets.append(None)
+                if orig.numel() and (float(orig[..., :3].max()) > 1.01 or float(orig[..., :3].min()) < -1e-3):
+                    hdr_fit = h3_plate.float_resize(orig[:n, ..., :3], nw, nh, "disabled")
+                    return self.vae.encode(hdr_fit, *args, **kwargs)
                 return self.vae.encode(pixels, *args, **kwargs)
             self.offsets.append(None)
         # float Lanczos, stretch (core's Reference to Video geometry), no 8-bit clip of HDR / log plates
