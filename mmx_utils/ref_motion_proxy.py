@@ -162,7 +162,9 @@ def warp_face_float32(
 
     valid = weight > 1e-4
     out = fallback_img.copy() if fallback_img is not None else ref_img.copy()
-    out[valid] = accum[valid] / weight[valid, None]
+    # the cubic warp rings at hard edges: keep it inside the reference's own range (0..1 on SDR)
+    out[valid] = np.clip(accum[valid] / weight[valid, None], min(0.0, float(ref_img.min())),
+                         max(1.0, float(ref_img.max())))
     return out
 
 

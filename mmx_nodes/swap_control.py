@@ -424,7 +424,7 @@ class MiniMaxH3_SwapControl(io.ComfyNode):
                 f"NOTE: {100 * outside:.0f}% of the drawn face line points lie outside the mask. H3 keeps the plate "
                 "there, so those lines cannot move anything."
                 + (" Choose swap_scope lower_face if the chin must move." if swap_scope == "lips" and drive_jaw else ""))
-        eff_gate = min(float(confidence_gate), 0.05)
+        # the same gate the lines were drawn with, or the warnings describe another picture
         if swap_scope in ("face", "head", "person") and not has_pupils(
                 kps, eff_gate):
             lines.append(

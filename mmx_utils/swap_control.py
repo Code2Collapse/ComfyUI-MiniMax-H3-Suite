@@ -223,6 +223,9 @@ def _poly_stroke(img: np.ndarray, pts_xy: np.ndarray, colour: tuple[float, float
         _line(img, int(round(a[0])), int(round(a[1])), int(round(b[0])), int(round(b[1])), colour, t)
 
 
+REST_MAR = 0.08  # the largest mouth opening (over 0.75 eye distances) that still counts as a closed, resting mouth
+
+
 def extract_lip_motion(
     keypoints: np.ndarray,
     *,
@@ -280,10 +283,12 @@ def extract_lip_motion(
 
     # Subtract clip's p05 resting baseline so closed mouths sit cleanly at 0.0, then normalise to 0..1.
     mar_floor = float(np.percentile(raw_mar[valid], 5)) if valid.any() else 0.0
-    mar_rel = np.maximum(raw_mar - max(mar_floor, float(closed_mar_threshold) * 0.6), 0.0)
+    # A resting baseline is small. A clip whose mouth never closes has a large p05: that is an open mouth, not a rest
+    # pose, so at most REST_MAR of it is taken off.
+    mar_rel = np.maximum(raw_mar - max(min(mar_floor, REST_MAR), float(closed_mar_threshold) * 0.6), 0.0)
     mar_scale = max(0.28, float(np.percentile(mar_rel[valid], 95)) if valid.any() else 0.35)
     aperture = np.clip(mar_rel / max(mar_scale, 1e-4), 0.0, 1.0)
-    eff_closed_thresh = max(float(closed_mar_threshold), mar_floor + 0.01) if mar_floor < 0.08 else float(closed_mar_threshold)
+    eff_closed_thresh = max(float(closed_mar_threshold), mar_floor + 0.01) if mar_floor < REST_MAR else float(closed_mar_threshold)
     closed = (raw_mar < eff_closed_thresh) & valid
 
     # Relative jaw drop above clip's closed/rest baseline
