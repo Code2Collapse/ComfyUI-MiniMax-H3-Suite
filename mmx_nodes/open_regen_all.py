@@ -325,21 +325,12 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
 
     # 3. conditioning, target latent, model, sigmas
     if ic:
-        import comfy_extras.nodes_minimax_h3 as _nh3
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo, MiniMaxH3SigmaShift
-        from mmx_utils.resample import common_upscale_float
-        _orig_nh3_resize = getattr(_nh3, "_resize", None)
-        if _orig_nh3_resize is not None:
-            _nh3._resize = lambda img, w, h, crop="disabled": common_upscale_float(
-                img.movedim(-1, 1), w, h, "lanczos", crop
-            ).movedim(1, -1)
-        try:
+        from mmx_utils.resample import float_core_references
+        with float_core_references():  # full precision, core range (L9.671)
             cond, ref_latent = _out(MiniMaxH3ReferenceToVideo.execute(
                 clip=clip, prompt=R.build_prompt(prompt), width=out_w, height=out_h, length=padded,
                 ref_image_size="match", vae=vae, audio_vae=audio_vae, ref_videos={"ref_video_0": draft}))[:2]
-        finally:
-            if _orig_nh3_resize is not None:
-                _nh3._resize = _orig_nh3_resize
         target, frames_n, rrep = OR.refine_latent(latent, OR.AUDIO_MODES[0], audio_vae, None,
                                                    reference_latent=ref_latent)
         m, lrep = OR.apply_lora_recipe(model, opts.get("ic_lora"), 1.0,

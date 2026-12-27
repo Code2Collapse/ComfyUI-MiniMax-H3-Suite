@@ -12,7 +12,9 @@ with no clamp, so results agree with the old path to 8-bit rounding on SDR input
 
 from __future__ import annotations
 
+import contextlib
 import math
+import threading
 
 import torch
 
@@ -109,4 +111,33 @@ def common_upscale_float(samples: torch.Tensor, width: int, height: int, upscale
     return out.movedim(2, 1).reshape(orig_shape[:-2] + (height, width))
 
 
-__all__ = ["common_upscale_float", "lanczos_resize", "lanczos_weights"]
+def reference_resize(img: torch.Tensor, width: int, height: int, crop: str = "disabled") -> torch.Tensor:
+    """Core MiniMax H3 ``_resize`` in float: same geometry and same 0..1 range, without the rounding to 256 levels.
+
+    The range matters: the video VAE and the text model only know 0..1. Unclipped Lanczos rings at sharp edges and gave
+    them -0.33..1.37 for an ordinary picture (L9.671). [B, H, W, C] in and out."""
+    x = torch.nan_to_num(img.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    return common_upscale_float(x.movedim(-1, 1), width, height, "lanczos", crop).movedim(1, -1).clamp(0.0, 1.0)
+
+
+_CORE_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def float_core_references():
+    """Core's Reference to Video uses :func:`reference_resize` inside this block; core is put back afterwards."""
+    import comfy_extras.nodes_minimax_h3 as core  # noqa: WPS433 - core is imported lazily
+
+    with _CORE_LOCK:
+        old = getattr(core, "_resize", None)
+        if old is None:
+            yield
+            return
+        core._resize = reference_resize
+        try:
+            yield
+        finally:
+            core._resize = old
+
+
+__all__ = ["common_upscale_float", "float_core_references", "lanczos_resize", "lanczos_weights", "reference_resize"]

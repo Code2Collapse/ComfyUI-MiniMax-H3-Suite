@@ -175,20 +175,11 @@ class MiniMaxH3_TaggedReferenceToVideo(io.ComfyNode):
     def execute(cls, clip, references, prompt, width=1344, height=768, length=124, ref_image_size="match",
                 compliance="strict", vae=None, audio_vae=None) -> io.NodeOutput:
         compiled, b, report = TR.compile_prompt(references, prompt, compliance)
-        import comfy_extras.nodes_minimax_h3 as _nh3
-        from mmx_utils.resample import common_upscale_float
-        _orig_nh3_resize = getattr(_nh3, "_resize", None)
-        if _orig_nh3_resize is not None:
-            _nh3._resize = lambda img, w, h, crop="disabled": common_upscale_float(
-                img.movedim(-1, 1), w, h, "lanczos", crop
-            ).movedim(1, -1)
-        try:
+        from mmx_utils.resample import float_core_references
+        with float_core_references():  # full precision, core range (L9.671)
             out = _core_ref2va().execute(clip=clip, prompt=compiled, width=width, height=height, length=length,
                                          ref_image_size=ref_image_size, vae=vae, audio_vae=audio_vae,
                                          **TR.ref2va_inputs(b))
-        finally:
-            if _orig_nh3_resize is not None:
-                _nh3._resize = _orig_nh3_resize
         res = getattr(out, "result", None) or getattr(out, "args", None) or out
         positive, latent = res[0], res[1]
         report += _missing_vae_notes(b, vae, audio_vae)

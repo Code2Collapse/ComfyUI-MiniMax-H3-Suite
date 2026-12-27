@@ -35,7 +35,9 @@ def _canvas(image, width, height):
     """A picture fitted to the canvas as the First frame would be: cover-cropped, float32 HDR-safe lanczos."""
     from mmx_utils.resample import common_upscale_float
     samples = image[:1, :, :, :3].movedim(-1, 1)
-    return common_upscale_float(samples, width, height, "lanczos", "center").movedim(1, -1)
+    out = common_upscale_float(samples, width, height, "lanczos", "center").movedim(1, -1)
+    # no ringing past the picture's own range (0..1 for an ordinary picture; light above 1.0 is kept)
+    return out.clamp(min(0.0, float(samples.min())), max(1.0, float(samples.max())))
 
 
 def load_mask(name, width, height):

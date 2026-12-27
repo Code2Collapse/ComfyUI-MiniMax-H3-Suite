@@ -459,15 +459,9 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
 
     @classmethod
     def execute(cls, ref_video_size="native", **kwargs) -> io.NodeOutput:
-        import comfy_extras.nodes_minimax_h3 as _nh3
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
-        from mmx_utils.resample import common_upscale_float
-        _orig_nh3_resize = getattr(_nh3, "_resize", None)
-        if _orig_nh3_resize is not None:
-            _nh3._resize = lambda img, w, h, crop="disabled": common_upscale_float(
-                img.movedim(-1, 1), w, h, "lanczos", crop
-            ).movedim(1, -1)
-        try:
+        from mmx_utils.resample import float_core_references
+        with float_core_references():  # full precision, core range (L9.671)
             videos = [v for v in (kwargs.get("ref_videos") or {}).values() if v is not None]
             if ref_video_size not in ("match", "exact") or kwargs.get("vae") is None or not videos:
                 return io.NodeOutput(*MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2])
@@ -481,9 +475,6 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
                     k + 1, w, h, "" if off is None else " (RoPE offset {:.2f} px against {}x{})".format(
                         off, kwargs["width"], kwargs["height"])))
             return io.NodeOutput(cond, latent)
-        finally:
-            if _orig_nh3_resize is not None:
-                _nh3._resize = _orig_nh3_resize
 
 
 NODES = [MiniMaxH3_V2VWindows, MiniMaxH3_LongGeneration, MiniMaxH3_MultiGuide, MiniMaxH3_ReferenceToVideoHiRes]
