@@ -19,7 +19,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .color_space import is_scene_linear
+from .color_space import is_scene_linear, limit_new_values
 
 REPORT: list = []
 
@@ -73,9 +73,7 @@ def _work_device(images, use_gpu):
 
 def _downsample_rgb(frames, long_side=_LONG_SIDE, is_hdr=None):
     rgb = frames[..., :3]
-    if is_hdr is None:
-        is_hdr = _is_hdr_tensor(rgb)
-    if not is_hdr:
+    if is_hdr is False:  # None: not clamped. Deciding per block of frames would make a false step in the statistics.
         rgb = rgb.clamp(0.0, 1.0)
     rgb = rgb.permute(0, 3, 1, 2)
     h, w = rgb.shape[-2:]
@@ -280,7 +278,7 @@ def _apply_transform(images, start, end, a, b, device, is_hdr=None):
             luma = torch.sum(rgb * lw, dim=-1, keepdim=True)
             hw = ((luma - _HL_LO) / max(_HL_HI - _HL_LO, 1e-6)).clamp(0.0, 1.0)
             hw = hw * hw * (3.0 - 2.0 * hw)
-            new = torch.lerp(corrected, rgb, hw).clamp(0.0, 1.0)
+            new = limit_new_values(torch.lerp(corrected, rgb, hw), rgb)
         view[..., :3] = new.to(view.device)
 
 def _describe_transform(a, b):
@@ -309,7 +307,7 @@ def _apply_gain_curve(images, gain, device, is_hdr=None):
             luma = torch.sum(rgb * lw, dim=-1, keepdim=True)
             hw = ((luma - _HL_LO) / max(_HL_HI - _HL_LO, 1e-6)).clamp(0.0, 1.0)
             hw = hw * hw * (3.0 - 2.0 * hw)
-            new = torch.lerp(corrected, rgb, hw).clamp(0.0, 1.0)
+            new = limit_new_values(torch.lerp(corrected, rgb, hw), rgb)
         view[..., :3] = new.to(view.device)
 
 @torch.no_grad()
@@ -435,7 +433,7 @@ def _fix_warmup_frames(images, bnd, warmup, device, is_hdr=None):
         rgb = images[idx, ..., :3].to(device)
         res = rgb * gain.to(device)
         if not is_hdr:
-            res = res.clamp(0.0, 1.0)
+            res = limit_new_values(res, rgb)
         images[idx, ..., :3] = res.to(device=images.device, dtype=images.dtype)
 
 @torch.no_grad()
@@ -470,7 +468,7 @@ def _despike_seam(images, bnd, device, radius=2, min_step=_DESPIKE_MIN, is_hdr=N
         rgb = images[t, ..., :3].to(device)
         res = rgb * scale
         if not is_hdr:
-            res = res.clamp(0.0, 1.0)
+            res = limit_new_values(res, rgb)
         images[t, ..., :3] = res.to(device=images.device, dtype=images.dtype)
 
 @torch.no_grad()
@@ -504,7 +502,7 @@ def _smooth_seam_ramp(images, bnd, blend, device, strength=_RAMP_STRENGTH, is_hd
         scale = 1.0 + (scale - 1.0) * float(strength)
         new_rgb = curr_rgb * scale
         if not is_hdr:
-            new_rgb = new_rgb.clamp(0.0, 1.0)
+            new_rgb = limit_new_values(new_rgb, curr_rgb)
         images[t, ..., :3] = new_rgb.to(device=images.device, dtype=images.dtype)
 
 @torch.no_grad()
@@ -955,7 +953,7 @@ def _local_color_match(
             mode="bilinear",
             align_corners=False,
         )
-        corrected = (x + diff * strength).clamp(0.0, 1.0)
+        corrected = limit_new_values(x + diff * strength, x)
     out = orig.clone()
     out[..., :3] = corrected.squeeze(0).permute(1, 2, 0)
     return out
@@ -1032,7 +1030,7 @@ def _warp_blend_seam(
     )
     warped_right = warped_right.squeeze(0).permute(1, 2, 0)
     if not is_hdr:
-        warped_right = warped_right.clamp(0.0, 1.0)
+        warped_right = warped_right.clamp(min(0.0, float(right_rgb.min())), max(1.0, float(right_rgb.max())))
     start = max(
         0,
         boundary - window,

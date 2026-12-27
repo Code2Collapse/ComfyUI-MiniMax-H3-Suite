@@ -125,7 +125,8 @@ def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], 
     sel = region > 0.5
     lo, hi = float(lp[sel].min()), float(lp[sel].max())
     edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate.device)
-    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges), edges
+    # The bins above use the sRGB decode for every plate, so the estimator and the grain must use it too (HDR as well).
+    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges, scene_linear=False), edges
 
 
 def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,
@@ -144,7 +145,8 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
         top = 1.0
     shape = [x / top for x in nlf]
     zero = torch.zeros_like(result[..., :3].float())
-    g = _add_grain(zero + result[..., :3].float(), torch.ones_like(region), shape, edges, 1.0, int(seed))
+    g = _add_grain(zero + result[..., :3].float(), torch.ones_like(region), shape, edges, 1.0, int(seed),
+                   scene_linear=False)          # as in _plate_nlf
     g = g - result[..., :3].float()
     unit = _band_rms(_bands(_luma(g))[0], region)
     if unit <= 1e-8:
@@ -181,9 +183,9 @@ def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, 
 
 def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode: str, *, strength: float = 0.8,
                colour: bool = True, protect_mouth_eyes: bool = True, grain: bool = True, seed: int = 0,
-               flow_fn: FlowFn | None = None, settle: bool = True) -> tuple[torch.Tensor, dict]:
+               flow_fn: FlowFn | None = None, settle: bool = True, hdr: bool | None = None) -> tuple[torch.Tensor, dict]:
     """One frame: gen / plate [H,W,C] float 0-1 at the same size, alpha [H,W] = the paste weight. Returns the new
-    gen (outside alpha > 0 unchanged) and a measured info dict."""
+    gen (outside alpha > 0 unchanged) and a measured info dict. hdr: scene-linear clip (None = decide from this frame)."""
     if mode not in SKIN_MODES[1:]:
         raise ValueError(f"skin must be one of {SKIN_MODES}, got {mode!r}")
     region = (alpha > 0.5).float()
@@ -195,7 +197,7 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     p = plate[..., :3].float()
     if float(strength) == 0.0:          # L9.564: mixing by 0 returned g; skip the flow / pyramids / grain
         info["skipped"] = "strength 0 (output unchanged)"
-        return _finish(g, gen, p), info
+        return _finish(g, gen, p, hdr), info
     same = mode == SKIN_MODES[1]
     yg, yp = _luma(g), _luma(p)
     bg, bp = _bands(yg), _bands(yp)
@@ -250,16 +252,18 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     if settle:
         res = _settle_bands(res, region, alpha, info, float(strength), (0, 1, 2, 3) if grain else (1, 2, 3))
     info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
-    return _finish(res, gen, p), info
+    return _finish(res, gen, p, hdr), info
 
 
-def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-    """Clamp to [0, 1], or to the range of the plate and the crop when they are scene-linear HDR, so highlights stay
-    (L9.564). On SDR footage the crop's own range must not count: it comes from the float Lanczos resize, whose ringing
-    overshoots 0..1 (review: up to 1.10)."""
-    hdr = is_scene_linear(p, gen)
-    lo = min(0.0, float(p.min()), float(gen.min())) if hdr else 0.0
-    hi = max(1.0, float(p.max()), float(gen.max())) if hdr else 1.0
+def _finish(res: torch.Tensor, gen: torch.Tensor, p: torch.Tensor, hdr: bool | None = None) -> torch.Tensor:
+    """Clamp to 0..1 widened to the plate's own range, so its highlights and footroom stay (L9.564). The generated crop's
+    range counts only on scene-linear HDR: on SDR footage it comes from the float Lanczos resize, whose ringing overshoots
+    0..1 (review: up to 1.10)."""
+    if hdr is None:
+        hdr = is_scene_linear(p, gen)
+    lo, hi = min(0.0, float(p.min())), max(1.0, float(p.max()))
+    if hdr:
+        lo, hi = min(lo, float(gen.min())), max(hi, float(gen.max()))
     res = res.clamp(lo, hi)
     if gen.shape[-1] > 3:
         res = torch.cat([res, gen[..., 3:].float().clamp(0, 1)], dim=-1)
@@ -289,6 +293,7 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
     res = out.clone()
     infos = []
     ih, iw = int(out.shape[1]), int(out.shape[2])
+    hdr = is_scene_linear(plate, out)          # once per clip, from full frames: per crop, highlights popped on and off
     for i, b in enumerate(boxes):
         _c2c_interrupt_check()  # L9.525 Stop button
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
@@ -302,7 +307,7 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
         a_sub = alphas[i][sy0:sy1, sx0:sx1]
         new, info = skin_frame(out[i, y0:y1, x0:x1], pl, a_sub, mode,
                                strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
-                               seed=seed, flow_fn=flow_fn)
+                               seed=seed, flow_fn=flow_fn, hdr=hdr)
         res[i, y0:y1, x0:x1] = new
         info["frame"] = i
         infos.append(info)

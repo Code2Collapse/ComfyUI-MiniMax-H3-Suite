@@ -75,6 +75,12 @@ def is_scene_linear(*images: torch.Tensor | None) -> bool:
     return far >= max(2, _FAR_SHARE * total) or (total > 0 and near >= _NEAR_SHARE * total)
 
 
+def limit_new_values(new: torch.Tensor, old: torch.Tensor) -> torch.Tensor:
+    """Clamp an edit of display-referred frames to 0..1 without cutting light that was already there: a pixel that was
+    outside 0..1 before the edit may keep its old value. For 0..1 input this is clamp(0, 1), bit for bit."""
+    return torch.minimum(torch.maximum(new, old.clamp(max=0.0)), old.clamp(min=1.0))
+
+
 def _device_dtype(t: torch.Tensor) -> tuple[torch.device, torch.dtype]:
     return t.device, t.dtype
 
