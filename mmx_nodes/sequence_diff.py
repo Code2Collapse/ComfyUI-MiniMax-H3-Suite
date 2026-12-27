@@ -261,6 +261,7 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
         scores: list[float] = []
         worst: list[tuple[float, int, torch.Tensor]] = []          # min-heap of the worst frames' heatmaps
         resized = False
+        broken: list[int] = []
         for s in range(0, len(pairs), int(chunk)):
             _c2c_interrupt_check()  # L9.525 Stop button
             part = pairs[s:s + int(chunk)]
@@ -271,8 +272,10 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
             if mask is not None:
                 m = mask if mask.shape[0] == 1 else mask[[min(i, mask.shape[0] - 1) for i, _ in part]]
             sc, heat = compare_chunk(xa, xb, method, m)
-            sc = torch.where(torch.isfinite(sc), sc, torch.zeros_like(sc))
-            heat = torch.where(torch.isfinite(heat), heat, torch.zeros_like(heat))
+            # a frame with NaN / Inf cannot be compared: count it as fully different, never as identical
+            broken += [int(numbers[s + k]) for k in torch.nonzero(~torch.isfinite(sc)).flatten().tolist()]
+            sc = torch.where(torch.isfinite(sc), sc, torch.ones_like(sc))
+            heat = torch.where(torch.isfinite(heat), heat, torch.ones_like(heat))
             for k, v in enumerate(sc.tolist()):
                 pos = s + k
                 scores.append(float(v))
@@ -283,6 +286,9 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
                     heapq.heapreplace(worst, item)
         if resized:
             notes.append("B was resized to A's size for the comparison")
+        if broken:
+            notes.append(f"{len(broken)} frame(s) hold NaN or Inf and count as fully different (1.0): "
+                         + ", ".join(map(str, broken[:20])) + (" ..." if len(broken) > 20 else ""))
         if method == "ms-ssim":
             notes.append("ms-ssim is multi-scale structural similarity, not a learned perceptual metric")
         kept = sorted(worst, key=lambda t: t[1])
