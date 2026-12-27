@@ -438,19 +438,24 @@ function setWidgetVisible(node, w, visible) {
         w.__c2cCard.refreshSoon?.();
         return;
     }
-    if (!w._mmxOrigType && w.type !== "hidden") w._mmxOrigType = w.type;
     if (!w._mmxOrigComputeSize && typeof w.computeSize === "function") w._mmxOrigComputeSize = w.computeSize;
+    if (!w._mmxOrigComputeLayoutSize && typeof w.computeLayoutSize === "function") w._mmxOrigComputeLayoutSize = w.computeLayoutSize;
+    if (!w._mmxOrigDraw && typeof w.draw === "function") w._mmxOrigDraw = w.draw;
     if (visible) {
-        if (w._mmxOrigType) w.type = w._mmxOrigType;
         w.hidden = false;
         if (w.options) w.options.hidden = false;
         if (w._mmxOrigComputeSize) w.computeSize = w._mmxOrigComputeSize;
         else delete w.computeSize;
+        if (w._mmxOrigComputeLayoutSize) w.computeLayoutSize = w._mmxOrigComputeLayoutSize;
+        else delete w.computeLayoutSize;
+        if (w._mmxOrigDraw) w.draw = w._mmxOrigDraw;
+        else delete w.draw;
     } else {
-        w.type = "hidden";
         w.hidden = true;
         if (w.options) w.options.hidden = true;
         w.computeSize = () => [0, -4];
+        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+        w.draw = () => {};
     }
 }
 

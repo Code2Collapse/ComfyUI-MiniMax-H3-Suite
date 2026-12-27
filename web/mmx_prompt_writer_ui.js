@@ -70,18 +70,26 @@ function getW(node, name) {
 function setHidden(w, hide) {
     if (!w) return;
     if (hide) {
-        if (!w.__mmxPwSaved) w.__mmxPwSaved = { type: w.type, computeSize: w.computeSize };
+        if (!w.__mmxPwSaved) w.__mmxPwSaved = { computeSize: w.computeSize, computeLayoutSize: w.computeLayoutSize, draw: w.draw };
         w.hidden = true;
-        w.type = "converted-widget";
+        w.options = w.options || {};
+        w.options.hidden = true;
         w.computeSize = () => [0, -4];
+        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+        w.draw = () => {};
     } else if (w.__mmxPwSaved) {
         w.hidden = false;
-        w.type = w.__mmxPwSaved.type;
+        if (w.options) w.options.hidden = false;
         if (w.__mmxPwSaved.computeSize) w.computeSize = w.__mmxPwSaved.computeSize;
         else delete w.computeSize;
+        if (w.__mmxPwSaved.computeLayoutSize) w.computeLayoutSize = w.__mmxPwSaved.computeLayoutSize;
+        else delete w.computeLayoutSize;
+        if (w.__mmxPwSaved.draw) w.draw = w.__mmxPwSaved.draw;
+        else delete w.draw;
         delete w.__mmxPwSaved;
     } else {
         w.hidden = false;
+        if (w.options) w.options.hidden = false;
     }
 }
 
