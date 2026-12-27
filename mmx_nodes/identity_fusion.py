@@ -95,9 +95,11 @@ class _FusionAttention:
         w_ex = float(c["w_expression"])
         id_tok = sum(b - a for a, b in groups.identity)
         perf_tok = sum(b - a for a, b in groups.performance)
-        if id_tok > 0 and perf_tok > id_tok and w_in > 1.0:
+        if c.get("long_clip_boost", True) and id_tok > 0 and perf_tok > id_tok and w_in > 1.0:
             len_boost = min(4.0, math.sqrt(perf_tok / float(id_tok)))
             w_in = w_in * len_boost
+            _LOG.info("H3 Identity Fusion: identity_inside %.2f raised to %.2f (x%.2f, long_clip_boost: %d plate "
+                      "tokens for %d identity tokens).", float(c["w_inside"]), w_in, len_boost, perf_tok, id_tok)
         logw, logp = row_logweights(S, groups.target, region, expr, occ, w_inside=w_in,
                                     w_outside=c["w_outside"], w_expression=w_ex,
                                     p_expression=c["p_expression"], w_occluder=c["w_occluder"],
@@ -430,6 +432,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 io.Boolean.Input("lock_anchor_frame", default=False, optional=True,
                                  tooltip="Lock latent frame 0 (H3's 1-frame VAE token) inside the mask to anchor_image.",
                                  extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["guide_release", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
+                # L9.666 - appended; on = the behaviour saved workflows were made with
+                io.Boolean.Input("long_clip_boost", default=True, optional=True,
+                                 tooltip="On: when identity_inside is above 1 and the plate video has more tokens "
+                                         "than the pictures, identity_inside is raised by up to 4x (the used value is "
+                                         "written to the log). Off: identity_inside is used exactly as set. No effect "
+                                         "at identity_inside 1 or below.",
+                                 extra_dict={"c2c_show_if": {"enabled": [True]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -451,12 +460,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 driving_video_latent=None, lip_flow_steer=0.0, closed_lip_lock=0.0,
                 live_lip_qc=False, flow_sync_mode="off", source_positive=None, flow_delta_scale=1.0,
                 qk_motion_lock=0.60, qk_block_start=0, qk_block_end=24, qk_sigma_end=0.25,
-                anchor_image=None, vae=None, lock_anchor_frame=False) -> io.NodeOutput:
+                anchor_image=None, vae=None, lock_anchor_frame=False, long_clip_boost=True) -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
                                     block_end, asymmetric_flow, reference_angles, head_pose, head_pose_json,
-                                    pose_sharpness_deg, lip_motion_json=lip_motion_json)
+                                    pose_sharpness_deg, lip_motion_json=lip_motion_json,
+                                    long_clip_boost=long_clip_boost)
         cloned = bool(enabled)
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
@@ -859,7 +869,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
     def _fusion(cls, model, positive, replacement_mask, expression_mask, occluder_mask, enabled, identity_inside,
                 identity_outside, identity_on_expression, plate_on_expression, identity_on_occluder, expression_from,
                 start_percent, end_percent, block_start, block_end, asymmetric_flow, reference_angles="",
-                head_pose=None, head_pose_json="", pose_sharpness_deg=30.0, lip_motion_json=""):
+                head_pose=None, head_pose_json="", pose_sharpness_deg=30.0, lip_motion_json="",
+                long_clip_boost=True):
         if not enabled:
             return model, "H3 Identity Fusion: disabled - the model passes through unchanged."
         kinds = _visual_ref_kinds(positive)
@@ -872,7 +883,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         cfg = {"w_inside": identity_inside, "w_outside": identity_outside, "w_expression": identity_on_expression,
                "p_expression": plate_on_expression, "w_occluder": identity_on_occluder, "block_start": block_start,
                "block_end": block_end, "start_percent": start_percent, "end_percent": end_percent,
-               "asymmetric": bool(asymmetric_flow), "performance_index": 0}
+               "asymmetric": bool(asymmetric_flow), "performance_index": 0,
+               "long_clip_boost": bool(long_clip_boost)}
         pose, pose_line = cls._pose(kinds, reference_angles, head_pose, head_pose_json, pose_sharpness_deg)
         plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas, pose=pose,
                      lip_motion_json=str(lip_motion_json or ""))
@@ -896,6 +908,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         if existing is not None:
             report += "\nAnother attention override (e.g. NegPiP) was installed first; it still runs inside this one."
         report += "\n(row counts are latent pixels of the masks; token rows are counted at run time)"
+        if cfg["long_clip_boost"] and identity_inside > 1.0 and g.performance:
+            report += ("\nlong_clip_boost is on: identity_inside is raised by up to 4x when the plate has more tokens "
+                       "than the pictures; the used value is in the log.")
         if pose_line:
             report += "\n" + pose_line
         return model, report
