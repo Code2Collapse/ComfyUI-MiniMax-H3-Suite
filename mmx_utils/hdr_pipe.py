@@ -16,16 +16,12 @@ import torch
 import torch.nn.functional as F
 
 from . import hdr_math as HM
+from .color_space import is_scene_linear
 
 
 def is_hdr_tensor(x: torch.Tensor) -> bool:
-    """Return True if tensor contains values outside SDR [0, 1] tolerance."""
-    if x is None or not torch.is_tensor(x) or x.numel() == 0:
-        return False
-    xf = x[..., :3].detach()
-    if xf.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
-        return False
-    return bool(float(xf.max()) > 1.01 or float(xf.min()) < -1e-3)
+    """True for scene-linear HDR. Resize overshoot on SDR frames does not count (color_space.is_scene_linear)."""
+    return is_scene_linear(x)
 
 
 def compress_hdr_for_sdr(
@@ -83,6 +79,21 @@ def compress_hdr_for_sdr(
     return sdr_work, state
 
 
+def _limit_to_source_range(out_pos: torch.Tensor, src_pos: torch.Tensor, knee: float, radius: int) -> torch.Tensor:
+    """Scale down highlights that are brighter than the source gets within `radius` source pixels.
+
+    The shoulder inverse is exponential, so a few percent of edge overshoot from an upscaler would come back as a rim
+    twice as bright as the highlight itself. Below the knee nothing changes. [1, H, W, 3]."""
+    k = 2 * int(radius) + 1
+    top = src_pos.amax(dim=-1)[:, None]
+    top = F.max_pool2d(F.max_pool2d(top, (k, 1), 1, (int(radius), 0)), (1, k), 1, (0, int(radius)))
+    if tuple(top.shape[-2:]) != tuple(out_pos.shape[1:3]):
+        top = F.interpolate(top, size=out_pos.shape[1:3], mode="bilinear", align_corners=False)
+    peak = out_pos.amax(dim=-1)
+    gain = (top[:, 0].clamp_min(knee) / peak.clamp_min(1e-7)).clamp_max(1.0)
+    return out_pos * gain[..., None]
+
+
 def reexpand_hdr_from_sdr(
     regen_sdr: torch.Tensor,
     state: dict | None,
@@ -132,6 +143,7 @@ def reexpand_hdr_from_sdr(
             guide = torch.log2(y_est_hi.clamp_min(1e-4))
             g_hi = HM.guided_upsample(g_lo, guide, radius=int(radius), eps=float(guide_eps)).clamp(-4.0, 6.0)
             out_pos = reg_est * torch.exp2(g_hi[:, 0])[..., None]
+            out_pos = _limit_to_source_range(out_pos, src_p, knee, int(radius))
 
             neg_p = torch.nan_to_num(neg_src_all[si : si + 1].to(dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=-16384.0)
             if float(neg_p.min()) < 0.0:

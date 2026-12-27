@@ -15,6 +15,8 @@ from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 import torch
 import torch.nn.functional as F
 
+from .color_space import is_scene_linear
+
 DEFAULT_GRID = 24          # cells on the short side of the low-pass: colour and broad tone only
 CHUNK = 8                  # frames per step (bounded memory on long 2K / 4K clips)
 
@@ -61,6 +63,7 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
     device = device or out.device
     T, H, W = out.shape[0], out.shape[1], out.shape[2]
     result = torch.empty((T, H, W, out.shape[3]), dtype=torch.float32, device=out.device)
+    is_hdr = is_scene_linear(out, reference)       # once per clip: guessed per chunk, one bright pixel switched the maths
     for a in range(0, T, CHUNK):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         b = min(T, a + CHUNK)
@@ -70,12 +73,6 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
         if r.shape[-2:] != (H, W):
             r = F.interpolate(r, size=(H, W), mode="bilinear", align_corners=False,
                               antialias=r.shape[-2] > H or r.shape[-1] > W)
-        is_hdr = (
-            float(o.max().item()) > 1.01
-            or float(r.max().item()) > 1.01
-            or float(o.min().item()) < -1e-3
-            or float(r.min().item()) < -1e-3
-        )
         if is_hdr:
             o_neg = o.clamp_max(0.0)
             o_log = torch.log1p(o.clamp_min(0.0) / 0.18)

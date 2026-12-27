@@ -48,6 +48,33 @@ _SRGB_BREAK = 0.04045
 _SRGB_LINEAR_BREAK = 0.0031308
 
 
+# A resize or sharpen with a ringing kernel leaves SDR frames a little outside 0..1 near hard edges: Lanczos and cubic
+# reach about -0.2 .. 1.2. Anything past these limits is light, not ringing.
+_RING_LO, _RING_HI = -0.25, 1.25
+_FAR_SHARE, _NEAR_SHARE = 1e-5, 0.05
+
+
+def is_scene_linear(*images: torch.Tensor | None) -> bool:
+    """Do these clips hold scene-linear HDR (True) or display-referred 0..1 frames with, at most, resize overshoot?
+
+    One decision for everything passed in, from a SHARE of the pixels: call it once per clip. True when at least
+    0.001 % of the pixels (and at least 2) lie beyond any resize overshoot, or 5 % lie outside 0..1 at all. A single
+    pixel at 1.02 must not switch the colour maths of a clip."""
+    total = far = near = 0
+    for img in images:
+        if img is None or not torch.is_tensor(img) or not img.is_floating_point() or img.numel() == 0:
+            continue
+        for frame in (img if img.ndim > 3 else img[None]):
+            rgb = frame[..., :3]
+            hi, lo = rgb.amax(dim=-1), rgb.amin(dim=-1)
+            total += hi.numel()
+            if float(hi.max()) <= 1.01 and float(lo.min()) >= -1e-3:
+                continue
+            near += int(((hi > 1.01) | (lo < -1e-3)).sum())
+            far += int(((hi > _RING_HI) | (lo < _RING_LO)).sum())
+    return far >= max(2, _FAR_SHARE * total) or (total > 0 and near >= _NEAR_SHARE * total)
+
+
 def _device_dtype(t: torch.Tensor) -> tuple[torch.device, torch.dtype]:
     return t.device, t.dtype
 

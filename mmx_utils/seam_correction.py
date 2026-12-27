@@ -19,6 +19,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .color_space import is_scene_linear
+
 REPORT: list = []
 
 
@@ -57,7 +59,7 @@ _WARMUP_MAX = 2
 
 _DESPIKE_MIN = 0.004
 
-_RAMP_STRENGTH = 0.7
+_RAMP_STRENGTH = 1.0  # the ramp has to reach the target: at 0.7 the presets low / medium left a third more step
 _RAMP_MIN_DEV = 0.0005
 
 _HL_LO = 0.70
@@ -257,7 +259,7 @@ def _blend_toward_identity(a, b, strength):
     return eye + (a - eye) * strength, b * strength
 
 def _is_hdr_tensor(t: torch.Tensor) -> bool:
-    return bool(t.numel() > 0 and (float(t.max()) > 1.001 or float(t.min()) < -0.001))
+    return is_scene_linear(t)
 
 
 @torch.no_grad()

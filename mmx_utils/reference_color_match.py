@@ -8,7 +8,8 @@ import torch
 import torch.nn.functional as F
 
 from .temporal import centred_window
-from .color_space import linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear
+from .color_space import (is_scene_linear, linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb,
+                          srgb_to_linear)
 
 
 _c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
@@ -149,7 +150,9 @@ def reference_color_match_frames(
     if streaming:
         ref = ref.to(cd)
         ref_mask = ref_mask.to(cd)
-    is_hdr_ref = float(ref[..., :3].max().item()) > 1.01 or float(ref[..., :3].min().item()) < -1e-3
+    # One decision per clip: guessed per frame, one overshooting pixel made that frame jump in colour (L9.661).
+    is_hdr_ref = is_scene_linear(ref)
+    is_hdr = is_scene_linear(images)
     ref_lin = ref[..., :3].float() if is_hdr_ref else srgb_to_linear(ref[..., :3])
     ref_lab = linear_srgb_to_oklab(ref_lin)
     chans = (0, 1, 2) if match_lightness else (1, 2)
@@ -165,8 +168,7 @@ def reference_color_match_frames(
         _c2c_interrupt_check()  # L9.525 Stop button
         frame = images[i].to(cd) if streaming else images[i]
         em_i = em[i].to(cd) if streaming else em[i]
-        is_hdr_f = float(frame[..., :3].max().item()) > 1.01 or float(frame[..., :3].min().item()) < -1e-3
-        lin = frame[..., :3].float() if is_hdr_f else srgb_to_linear(frame[..., :3])
+        lin = frame[..., :3].float() if is_hdr else srgb_to_linear(frame[..., :3])
         lab = linear_srgb_to_oklab(lin)
         edit_sel = em_i > 0.5
         src_mean, src_std = _masked_stats(lab, em_i, chans)
@@ -196,8 +198,7 @@ def reference_color_match_frames(
         _c2c_interrupt_check()  # L9.525 Stop button
         src_frame = images[i].to(cd) if streaming else out[i]
         alpha = (em[i].to(cd) if streaming else em[i]).clamp(0.0, 1.0)
-        is_hdr_s = float(src_frame[..., :3].max().item()) > 1.01 or float(src_frame[..., :3].min().item()) < -1e-3
-        lab = linear_srgb_to_oklab(src_frame[..., :3].float() if is_hdr_s else srgb_to_linear(src_frame[..., :3]))
+        lab = linear_srgb_to_oklab(src_frame[..., :3].float() if is_hdr else srgb_to_linear(src_frame[..., :3]))
         if mode == "histogram":
             lo_w, hi_w = centred_window(i, n, temporal_smooth)
             corrected = lab.clone()
@@ -212,7 +213,7 @@ def reference_color_match_frames(
             corrected = _mean_std_correct(lab, ref_mean, ref_std, sm_mean, sm_std, chans)
         lab_corr = lab + (corrected - lab) * float(strength)
         rgb_lin = oklab_to_linear_srgb(lab_corr)
-        rgb = rgb_lin if is_hdr_s else linear_to_srgb(rgb_lin)
+        rgb = rgb_lin if is_hdr else linear_to_srgb(rgb_lin)
         m = alpha.unsqueeze(-1)
         blended = src_frame[..., :3].float() * (1.0 - m) + rgb.float() * m
         base_orig = images[i, ..., :3].float().to(cd) if streaming else images[i, ..., :3].float()

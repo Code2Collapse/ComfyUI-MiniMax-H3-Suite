@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from .temporal import centred_window
-from .color_space import linear_luma, srgb_to_linear
+from .color_space import is_scene_linear, linear_luma, srgb_to_linear
 from .feather_composite import gaussian_blur_mask
 from .frequency import laplacian_pyramid, reconstruct_pyramid
 from .plate_restore import _build_ring, _grow_mask, _resize_hwc, _resize_mask_hw, interior_mask
@@ -96,11 +96,18 @@ def _flat_mask(luma_hw: torch.Tensor) -> torch.Tensor:
     return grad < thresh
 
 
+def _light(img_hwc: torch.Tensor, scene_linear: bool) -> torch.Tensor:
+    """Linear-light luma [H, W] of a display-referred (sRGB) or scene-linear image."""
+    rgb = img_hwc[..., :3].float()
+    return linear_luma(rgb if scene_linear else srgb_to_linear(rgb))
+
+
 def _nlf_per_bin(
     img_hwc: torch.Tensor,
     region_mask: torch.Tensor,
     flat_mask: torch.Tensor,
     edges: torch.Tensor,
+    scene_linear: bool = False,
 ) -> list[float]:
     """Noise level function: per-channel std(residual) in luma bins.
 
@@ -109,9 +116,7 @@ def _nlf_per_bin(
     generated crop's bin 3 and the grain synthesis's bin 3 were three
     different brightnesses, and the per-bin comparison compared nothing.
     """
-    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
-    lin = img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3])
-    luma = linear_luma(lin)
+    luma = _light(img_hwc, scene_linear)
     residual = img_hwc[..., :3].float() - _from_nchw(_median3x3_nchw(_to_nchw(img_hwc)), img_hwc.dtype)
     sel = (region_mask > 0.5) & flat_mask
     if not sel.any():
@@ -171,7 +176,7 @@ _PATCH_MIN_COVER = 0.75
 _MTF_MAX_PATCHES = 384
 
 
-def _ring_patch_spectrum(img_hwc: torch.Tensor, ring: torch.Tensor, patch: int):
+def _ring_patch_spectrum(img_hwc: torch.Tensor, ring: torch.Tensor, patch: int, scene_linear: bool = False):
     """Welch-averaged radial power spectrum of luma over ring patches.
 
     A patch qualifies when at least 75% of it lies in the ring; the ring is
@@ -185,8 +190,7 @@ def _ring_patch_spectrum(img_hwc: torch.Tensor, ring: torch.Tensor, patch: int):
     `counts` says which radial bins this patch size can populate at all; on a
     16-point grid some cannot, and they must not be read as zero power.
     """
-    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
-    luma = linear_luma(img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3].float()))
+    luma = _light(img_hwc, scene_linear)
     stride = max(4, patch // 4)
     h, w = luma.shape
     bins = _radial_bins(patch, luma.device)
@@ -268,6 +272,7 @@ def _add_grain(
     luma_edges: torch.Tensor,
     grain_strength: float,
     frame_seed: int,
+    scene_linear: bool = False,
 ) -> torch.Tensor:
     if grain_strength <= 0.0 or max(missing_nlf) <= 1e-8:
         return img_hwc
@@ -291,9 +296,7 @@ def _add_grain(
     # was a crash on every GPU run.
     noise_hwc = (noise_hwc / response).to(img_hwc.device)
 
-    is_hdr = float(img_hwc[..., :3].max().item()) > 1.01 or float(img_hwc[..., :3].min().item()) < -1e-3
-    lin = img_hwc[..., :3].float() if is_hdr else srgb_to_linear(img_hwc[..., :3])
-    luma = linear_luma(lin)
+    luma = _light(img_hwc, scene_linear)
     scale = _interp_nlf_at_luma(luma, luma_edges, missing_nlf) * float(grain_strength)
     scaled = noise_hwc * scale.unsqueeze(-1)
 
@@ -305,7 +308,8 @@ def _add_grain(
 
 
 def _lowpass_contrast_ratio(plate_hwc: torch.Tensor, gen_hwc: torch.Tensor,
-                            ring: torch.Tensor, sigma: float = 4.0) -> float:
+                            ring: torch.Tensor, sigma: float = 4.0,
+                            scene_linear: bool = False) -> float:
     """Energy ratio plate/generated of the ring's heavily low-passed luma.
 
     This is the contrast reference, and it has to be measured where no MTF
@@ -316,7 +320,7 @@ def _lowpass_contrast_ratio(plate_hwc: torch.Tensor, gen_hwc: torch.Tensor,
     A sigma-4 Gaussian passes nothing above ~0.04 cycles/px.
     """
     def lp(img):
-        luma = linear_luma(srgb_to_linear(img[..., :3].float()))[None, None]
+        luma = _light(img, scene_linear)[None, None]
         r = max(1, int(round(3 * sigma)))
         x = torch.arange(-r, r + 1, dtype=torch.float32, device=luma.device)
         k = torch.exp(-(x ** 2) / (2 * sigma ** 2))
@@ -342,6 +346,7 @@ def _compute_level_gains(
     gen_hwc: torch.Tensor,
     ring: torch.Tensor,
     max_gain: float,
+    scene_linear: bool = False,
 ) -> list[float]:
     """Radial amplitude gain curve (length _MTF_BINS) from ring spectra.
 
@@ -353,8 +358,8 @@ def _compute_level_gains(
     do not fit.
     """
     for patch in (_MTF_PATCH, 16):
-        ps, cnt, n_p = _ring_patch_spectrum(plate_hwc, ring, patch)
-        gs, _, n_g = _ring_patch_spectrum(gen_hwc, ring, patch)
+        ps, cnt, n_p = _ring_patch_spectrum(plate_hwc, ring, patch, scene_linear)
+        gs, _, n_g = _ring_patch_spectrum(gen_hwc, ring, patch, scene_linear)
         if n_p >= 2 and n_g >= 2:
             break
     else:
@@ -368,7 +373,7 @@ def _compute_level_gains(
     # (see _lowpass_contrast_ratio). Bins at or below the first populated one
     # carry no reliable MTF information and keep gain 1.
     ref = valid[0]
-    base = _lowpass_contrast_ratio(plate_hwc, gen_hwc, ring)
+    base = _lowpass_contrast_ratio(plate_hwc, gen_hwc, ring, scene_linear=scene_linear)
     raw: dict[int, float] = {}
     for k in valid:
         ratio = (float(ps[k]) / float(gs[k])) / base
@@ -408,6 +413,8 @@ def detail_match_frames(
     streaming = device is not None and device != out_dev
     cd = device if streaming else out_dev
     no_edit = edit_mask is None
+    # one decision for plate and crop: their luma bins and spectra are compared with each other
+    scene_linear = is_scene_linear(original_images[:n], cropped_images[:n])
 
     per_frame_gains: list[list[float]] = []
     per_frame: list[dict[str, Any]] = []
@@ -439,7 +446,7 @@ def detail_match_frames(
         edit_grown = _grow_mask(em, grow_px)
         edit_feather = gaussian_blur_mask(edit_grown.unsqueeze(0).unsqueeze(0), max(1, grow_px // 2))[0, 0]
 
-        gains = _compute_level_gains(plate_crop, gen_crop, ring, max_gain) if ring_ok else [1.0] * _MTF_BINS
+        gains = _compute_level_gains(plate_crop, gen_crop, ring, max_gain, scene_linear) if ring_ok else [1.0] * _MTF_BINS
         per_frame_gains.append(gains)
 
         # Grain loss is measured LIKE FOR LIKE: plate ring vs generated ring,
@@ -450,17 +457,17 @@ def detail_match_frames(
         # between two regions became added grain - an identical input came
         # out grainier. The deficit measured here is then applied inside the
         # edit, exactly as the MTF gains are.
-        plate_luma = linear_luma(srgb_to_linear(plate_crop[..., :3]))
+        plate_luma = _light(plate_crop, scene_linear)
         flat_plate = _flat_mask(plate_luma)
-        flat_gen = _flat_mask(linear_luma(srgb_to_linear(gen_crop[..., :3])))
+        flat_gen = _flat_mask(_light(gen_crop, scene_linear))
         if ring_ok:
             rv = plate_luma[ring > 0.5]
             lo, hi = float(rv.min()), float(rv.max())
         else:
             lo, hi = 0.0, 1.0
         edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate_luma.device)
-        nlf_plate = _nlf_per_bin(plate_crop, ring, flat_plate, edges) if ring_ok else [0.0] * _NLF_BINS
-        nlf_gen = _nlf_per_bin(gen_crop, ring, flat_gen, edges) if ring_ok else [0.0] * _NLF_BINS
+        nlf_plate = _nlf_per_bin(plate_crop, ring, flat_plate, edges, scene_linear) if ring_ok else [0.0] * _NLF_BINS
+        nlf_gen = _nlf_per_bin(gen_crop, ring, flat_gen, edges, scene_linear) if ring_ok else [0.0] * _NLF_BINS
 
         ctx_entry: dict[str, Any] = {
             "x": x,
@@ -510,7 +517,7 @@ def detail_match_frames(
         ]
         edges = ctx["edges"].to(cd) if streaming else ctx["edges"]
 
-        working = _add_grain(working, edit_feather, missing, edges, grain, seed + i)
+        working = _add_grain(working, edit_feather, missing, edges, grain, seed + i, scene_linear)
 
         # Write back at crop resolution (geometry unchanged)
         if working.shape[0] != cropped_images[i].shape[0] or working.shape[1] != cropped_images[i].shape[1]:

@@ -27,6 +27,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .color_space import is_scene_linear
 from .frequency import low_freq
 
 
@@ -50,21 +51,21 @@ def _luma(img_nchw: torch.Tensor) -> torch.Tensor:
     return (0.2126 * img_nchw[:, 0:1] + 0.7152 * img_nchw[:, 1:2] + 0.0722 * img_nchw[:, 2:3])
 
 
-def _perceptual_luma_proxy(img_nchw: torch.Tensor) -> torch.Tensor:
+def _perceptual_luma_proxy(img_nchw: torch.Tensor, scene_linear: bool) -> torch.Tensor:
     """Fixed-scale perceptual luma proxy in [0, 1] so a single 100x HDR glint never crushes dark feathers."""
     y = _luma(img_nchw).clamp_min(0.0)
-    if float(y.max().item()) > 1.001:
+    if scene_linear:
         return torch.log1p(y * 4.0) / math.log1p(4.0 * 16.0)
     return y.clamp(0.0, 1.0)
 
 
-def _structure_coherence(img_nchw: torch.Tensor) -> torch.Tensor:
+def _structure_coherence(img_nchw: torch.Tensor, scene_linear: bool = False) -> torch.Tensor:
     """Structure-tensor orientation coherence [N, 1, H, W] in [0, 1].
 
     Returns ~1.0 along aligned linear structures (feather barbules, fur shafts, covert bars)
     and ~0.0 on flat sky or isotropic grain/noise.
     """
-    y = _perceptual_luma_proxy(img_nchw)
+    y = _perceptual_luma_proxy(img_nchw, scene_linear)
     # 3x3 Scharr gradients
     kx = torch.tensor([[-3.0, 0.0, 3.0], [-10.0, 0.0, 10.0], [-3.0, 0.0, 3.0]],
                       device=y.device, dtype=y.dtype).view(1, 1, 3, 3) / 32.0
@@ -87,9 +88,9 @@ def _structure_coherence(img_nchw: torch.Tensor) -> torch.Tensor:
     return (coh * energy_gate).clamp(0.0, 1.0)
 
 
-def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80) -> torch.Tensor:
+def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80, scene_linear: bool = False) -> torch.Tensor:
     """Detect pixels bordering bright backlit sky/highlights [N, 1, H, W] in [0, 1]."""
-    y = _perceptual_luma_proxy(img_nchw)
+    y = _perceptual_luma_proxy(img_nchw, scene_linear)
     bright = ((y - float(threshold)) / max(0.05, 1.0 - float(threshold))).clamp(0.0, 1.0)
     # Dilate bright highlight region by 5px so adjacent dark feather rims are protected
     near_bright = F.max_pool2d(F.pad(bright, (4, 4, 4, 4), mode="replicate"), kernel_size=9, stride=1)
@@ -98,7 +99,9 @@ def _backlit_rim_mask(img_nchw: torch.Tensor, threshold: float = 0.80) -> torch.
     return rim.clamp(0.0, 1.0)
 
 
-def _compute_flow_and_occ(prev_hwc: np.ndarray, curr_hwc: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+def _compute_flow_and_occ(
+    prev_hwc: np.ndarray, curr_hwc: np.ndarray, scene_linear: bool = False
+) -> tuple[np.ndarray, np.ndarray] | None:
     """Dense optical flow (curr -> prev) + forward-backward occlusion mask [H, W] float32 in [0, 1]."""
     try:
         import cv2
@@ -107,7 +110,7 @@ def _compute_flow_and_occ(prev_hwc: np.ndarray, curr_hwc: np.ndarray) -> tuple[n
     # Fixed-scale perceptual log compression so one 100x glint never squashes dark feathers into 28 uint8 levels.
     y0 = np.maximum(0.0, 0.2126 * prev_hwc[..., 0] + 0.7152 * prev_hwc[..., 1] + 0.0722 * prev_hwc[..., 2])
     y1 = np.maximum(0.0, 0.2126 * curr_hwc[..., 0] + 0.7152 * curr_hwc[..., 1] + 0.0722 * curr_hwc[..., 2])
-    if max(float(y0.max()), float(y1.max())) > 1.001:
+    if scene_linear:
         denom = float(np.log1p(4.0 * 16.0))
         y0 = np.log1p(y0 * 4.0) / denom
         y1 = np.log1p(y1 * 4.0) / denom
@@ -195,10 +198,9 @@ def process_micro_detail_lock(
     out_dev = src_host.device
     dev = work_device if work_device is not None else out_dev
     clip_min = float(src_host.min().item()) if src_host.numel() else 0.0
-    clip_max = float(src_host.max().item()) if src_host.numel() else 0.0
-    is_linear_in = input_space == "linear_hdr" or (
-        input_space == "auto" and (clip_max > 1.001 or clip_min < -0.001)
-    )
+    # One decision for the whole clip: a few overshoot pixels must not switch single frames to the HDR luma curve.
+    scene_linear = is_scene_linear(src_host)
+    is_linear_in = input_space == "linear_hdr" or (input_space == "auto" and scene_linear)
     use_srgb_conv = bool(linear_light) and not is_linear_in
 
     r_fine = max(1, int(fine_radius))
@@ -243,7 +245,7 @@ def process_micro_detail_lock(
             band2 = band2 * (1.0 - donor_mix) + d_band2 * donor_mix
 
         # Structure-tensor orientation coherence (boosts aligned barbules/fur, spares flat sky/grain)
-        coh = _structure_coherence(f_srgb)
+        coh = _structure_coherence(f_srgb, scene_linear)
         avg_coh += float(coh.mean().item())
         strand_weight = (1.0 - coh_gate) + coh_gate * coh
 
@@ -253,7 +255,7 @@ def process_micro_detail_lock(
 
         # Backlit rim halo clamp: suppress dark negative overshoot next to bright sky
         if halo_clamp > 1e-6:
-            rim = _backlit_rim_mask(f_srgb, threshold=float(backlit_threshold))
+            rim = _backlit_rim_mask(f_srgb, threshold=float(backlit_threshold), scene_linear=scene_linear)
             neg_b2 = b2_enh.clamp(max=0.0)
             neg_b1 = b1_enh.clamp(max=0.0)
             b2_enh = b2_enh - (halo_clamp * rim) * (neg_b2 - band2.clamp(max=0.0))
@@ -262,7 +264,7 @@ def process_micro_detail_lock(
         # Optical-Flow Temporal HF Lock (stabilize ONLY Band 2 across frames -> zero barbule boiling!)
         curr_np = f_srgb[0].permute(1, 2, 0).detach().cpu().numpy()
         if t_lock > 1e-6 and prev_band2 is not None and prev_np is not None:
-            fl = _compute_flow_and_occ(prev_np, curr_np)
+            fl = _compute_flow_and_occ(prev_np, curr_np, scene_linear)
             if fl is not None:
                 flow_bwd, trust_hw = fl
                 warped_b2 = _warp_nchw(prev_band2, flow_bwd)

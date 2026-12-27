@@ -50,6 +50,8 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from .color_space import is_scene_linear
+
 
 _c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
 
@@ -477,7 +479,8 @@ def grain_match(
     p_max = float(plate[..., :3].max().item()) if plate.numel() else 0.0
     g_max = float(generated[..., :3].max().item()) if generated.numel() else 0.0
     raw_peak = max(p_max, g_max)
-    shared_peak = raw_peak if raw_peak > 1.001 else 1.0
+    gen_linear = is_scene_linear(generated)  # clip-wide: a share of the pixels, not one overshooting pixel
+    shared_peak = raw_peak if raw_peak > 1.001 and (gen_linear or is_scene_linear(plate)) else 1.0
     plate_prof = measure_profile(plate, outside, luma_peak=shared_peak)
     if plate_prof["pixels"] < MIN_BAND_PIXELS:
         return generated, zeros, {"skipped": "no plate pixels outside the mask to measure grain on",
@@ -510,9 +513,8 @@ def grain_match(
         )[:, 0]
         grain_crop = synthesize_grain(gen_luma_crop, plate_prof, missing, seed, temporal).to(generated.device)
         grain_crop = grain_crop * a_crop.unsqueeze(-1)
-        is_hdr_clip = bool(generated.numel() and (float(generated[..., :3].max()) > 1.001 or float(generated[..., :3].min()) < -1e-4))
         raw_crop = gen_crop + grain_crop
-        added_crop = raw_crop if is_hdr_clip else raw_crop.clamp(0.0, 1.0)
+        added_crop = raw_crop if gen_linear else raw_crop.clamp(0.0, 1.0)
         keep_crop = (a_crop <= 0.0).unsqueeze(-1)
         out = generated.clone()
         out_crop_rgb = torch.where(keep_crop, gen_crop, added_crop).to(generated.dtype)
@@ -525,9 +527,8 @@ def grain_match(
         grain = grain * a.unsqueeze(-1)
         rgb = generated[..., :3].float()
         # Clip-wide HDR detection: avoids hard clipping discontinuity at 1.0 inside HDR gradients!
-        is_hdr_clip = bool(generated.numel() and (float(generated[..., :3].max()) > 1.001 or float(generated[..., :3].min()) < -1e-4))
         raw_rgb = rgb + grain
-        added = raw_rgb if is_hdr_clip else raw_rgb.clamp(0.0, 1.0)
+        added = raw_rgb if gen_linear else raw_rgb.clamp(0.0, 1.0)
         keep = (a <= 0.0).unsqueeze(-1)
         out_rgb = torch.where(keep, rgb, added).to(generated.dtype)
         out = torch.cat([out_rgb, generated[..., 3:]], dim=-1) if generated.shape[-1] > 3 else out_rgb
