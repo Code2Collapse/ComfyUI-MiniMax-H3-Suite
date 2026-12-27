@@ -117,6 +117,12 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
             step_state["mask"] = out_mask
             return out_mask
 
+        def _whole_clip(kwargs, full_shapes) -> bool:
+            """False when this call is one tile or window: its masks are already cropped, and the full-clip step mask
+            does not fit them (H3 Tiled Diffusion, H3 Context Window Sampling, core context windows)."""
+            shapes = kwargs.get("latent_shapes")
+            return shapes is None or [tuple(s[1:]) for s in shapes] == [tuple(s[1:]) for s in full_shapes]
+
         def _apply_model_sync(executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
             bm = executor.class_obj
             mask_cur = step_state.get("mask")
@@ -127,6 +133,7 @@ class MiniMaxH3_DifferentialDenoise(io.ComfyNode):
                 and hasattr(bm, "_denoise_mask_values")
                 and getattr(bm, "latent_shapes", None) is not None
                 and len(bm.latent_shapes) >= 2
+                and _whole_clip(kwargs, bm.latent_shapes)
             ):
                 s_val = float(t.flatten()[0].item()) if hasattr(t, "flatten") else float(t)
                 if abs(s_val - s_last) < 1e-3:
