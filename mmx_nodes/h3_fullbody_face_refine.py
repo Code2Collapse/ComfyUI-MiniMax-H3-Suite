@@ -246,7 +246,8 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
                                tooltip="Outer-ring CIE-Lab color & exposure match strength."),
                 io.Float.Input("grain_match", default=0.80, min=0.0, max=2.0, step=0.05,
                                tooltip="Match full-body plate's cinema sensor grain inside the refined face."),
-                io.Int.Input("pyramid_levels", default=5, min=2, max=8, step=1),
+                io.Int.Input("pyramid_levels", default=5, min=2, max=8, step=1,
+                             tooltip="Number of size levels used to blend the refined face into the frame. More levels give a wider, softer blend."),
             ],
             outputs=[
                 io.Image.Output("stitched_video", tooltip="Full-body video with razor-sharp refined face and 0.00000000 border bleed."),

@@ -618,6 +618,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     "prompt",
                     default="Restore natural fine detail, skin texture, and sharp edges while preserving exact motion.",
                     multiline=True,
+                    tooltip="What the restored video should look like. Describe detail and texture, not new content.",
                 ),
                 io.Combo.Input(
                     "resolution_mode",
@@ -641,11 +642,13 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     "target_width",
                     default=1920, min=128, max=4096, step=16,
                     extra_dict={"c2c_show_if": {"resolution_mode": ["exact_width_height"]}},
+                    tooltip="Output width in pixels. Used only when resolution_mode is exact_width_height.",
                 ),
                 io.Int.Input(
                     "target_height",
                     default=1080, min=128, max=4096, step=16,
                     extra_dict={"c2c_show_if": {"resolution_mode": ["exact_width_height"]}},
+                    tooltip="Output height in pixels. Used only when resolution_mode is exact_width_height.",
                 ),
                 io.Combo.Input(
                     "aspect_policy",
@@ -675,6 +678,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     "seed",
                     default=42, min=0, max=2**53 - 1,
                     control_after_generate=True,
+                    tooltip="Seed of the restoration noise. The same seed and settings repeat the same result.",
                 ),
                 io.Combo.Input(
                     "profile",
@@ -718,6 +722,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     "hd_ref_frame_index",
                     default=0, min=0, max=100000, step=1,
                     extra_dict={"c2c_section": "References", "c2c_show_if": {"auto_hd_reference": [True]}},
+                    tooltip="Which input frame (0 = first) is used as the sharp anchor when hd_reference is not wired. A number past the end uses the last frame.",
                 ),
                 io.String.Input(
                     "taomate_dir",
@@ -749,9 +754,9 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                 io.Mask.Input("protect_mask", optional=True, tooltip="VFX protect mask (areas kept 100% locked to 32-bit source plate)."),
             ],
             outputs=[
-                io.Image.Output(display_name="images"),
-                io.Video.Output(display_name="video"),
-                io.String.Output(display_name="report"),
+                io.Image.Output(display_name="images", tooltip="The restored frames."),
+                io.Video.Output(display_name="video", tooltip="The restored frames as a video."),
+                io.String.Output(display_name="report", tooltip="Text summary of the size, settings and steps used."),
             ],
         )
 

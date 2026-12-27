@@ -25,6 +25,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from ..interrupt_check import check as _c2c_interrupt_check
+
 
 
 ENCODER_PREFIXES = ("encoder", "quant_conv", "latents_mean", "latents_std")
@@ -334,6 +336,7 @@ class DetailHead(nn.Module):
         if max_frames and not torch.is_grad_enabled() and q.shape[0] > max_frames:
             outs = []
             for f in range(0, q.shape[0], max_frames):
+                _c2c_interrupt_check()  # L9.525 Stop button
                 o, state = self.forward(q[f:f + max_frames], rgb[f:f + max_frames], state)
                 outs.append(o)
             return torch.cat(outs, 0), state
@@ -663,6 +666,7 @@ def decode_latent(model: H3PerceiverFastDecoder, z: torch.Tensor, on_block=None,
         if still:
             zi = zi.repeat(1, 1, model.block, 1, 1)
         for f0, rgb in model.iter_decode(zi, only_first_frame=still, clamp_output=clamp_output):
+            _c2c_interrupt_check()  # L9.525 Stop button
             out[i, f0:f0 + rgb.shape[0]] = rgb.permute(0, 2, 3, 1).float().cpu()
             if on_block is not None:
                 on_block()

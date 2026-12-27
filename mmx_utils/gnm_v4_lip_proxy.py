@@ -28,6 +28,8 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from .interrupt_check import check as _c2c_interrupt_check
+
 
 def default_gnm_dir() -> str:
     fallback = "/mnt/data/comfyui-models/gnm/v4_0"
@@ -376,6 +378,7 @@ def _track_yunet_boxes(frames_u8: list[np.ndarray], yunet_path: str | None) -> t
     raw_boxes: list[np.ndarray | None] = [None] * n
     prev_box: np.ndarray | None = None
     for i, img in enumerate(frames_u8):
+        _c2c_interrupt_check()  # L9.525 Stop button
         box_i = _detect_face_box_single(img, yunet_hi, yunet_lo, prev_box=prev_box)
         if box_i is not None:
             raw_boxes[i] = box_i
@@ -1014,6 +1017,7 @@ def build_gnm_v4_lip_proxy(
         plate_pts68 = np.empty((t_len, 68, 2), dtype=np.float32)
         mp_pinned = np.zeros((t_len,), dtype=bool)
         for i in range(t_len):
+            _c2c_interrupt_check()  # L9.525 Stop button
             mp68 = _mp_face_pts68(frames_u8[i])
             if mp68 is not None:
                 plate_pts68[i] = mp68
@@ -1378,6 +1382,7 @@ def _lip_metrics_from_solved(solved: dict[str, np.ndarray], m: Any) -> dict[str,
     inner_y = np.zeros((n, 2), dtype=np.float32)
 
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         v = np.asarray(
             m(identity=med_id, expression=solved["expression"][i], rotations=solved["rotations"][i], translation=solved["translation"][i]),
             dtype=np.float32,
@@ -1460,6 +1465,7 @@ def evaluate_gnm_lipsync_qc(
     # Render Nuke 50/50 Merge + Yellow Plate Hairlines + Cyan (Plate) / Magenta (Output) GNM Lip Contours!
     merge_out = np.empty((n, h, w, 3), dtype=np.float32)
     for i in range(n):
+        _c2c_interrupt_check()  # L9.525 Stop button
         ov = cv2.addWeighted(pl_u8[i], 0.50, ed_u8[i], 0.50, 0.0)
         xl, yt, xr, yb = [int(round(float(v))) for v in pm["lip_bbox"][i]]
         yui, yli = [int(round(float(v))) for v in pm["inner_y"][i]]

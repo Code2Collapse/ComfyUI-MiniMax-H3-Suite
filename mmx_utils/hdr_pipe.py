@@ -17,6 +17,7 @@ import torch.nn.functional as F
 
 from . import hdr_math as HM
 from .color_space import is_scene_linear
+from .interrupt_check import check as _c2c_interrupt_check
 
 
 def is_hdr_tensor(x: torch.Tensor) -> bool:
@@ -122,6 +123,7 @@ def reexpand_hdr_from_sdr(
     out_frames = []
     with torch.no_grad():
         for i in range(n_out):
+            _c2c_interrupt_check()  # L9.525 Stop button
             si = min(i, n_src - 1)
             r_s = torch.nan_to_num(regen_sdr[i : i + 1, ..., :3].float(), nan=0.0, posinf=4.0, neginf=0.0).clamp_min(0.0)
             # Unclamped sRGB -> linear
