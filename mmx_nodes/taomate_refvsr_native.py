@@ -27,19 +27,6 @@ except Exception:  # noqa: BLE001
     _mm = None
 
 
-_UPSAMPLER_CACHE: dict = {}
-
-
-def _get_cached_upsampler(path: Path, dev: torch.device):
-    key = (str(path), path.stat().st_mtime)
-    if key not in _UPSAMPLER_CACHE:
-        _UPSAMPLER_CACHE.clear()
-        gc.collect()
-        _UPSAMPLER_CACHE[key] = load_taomate_upscaler(path, device="cpu")
-    model = _UPSAMPLER_CACHE[key]
-    return model.to(device=dev)
-
-
 def _default_refvsr_dir() -> str:
     fallback = "/mnt/data/comfyui-models/minimax-refvsr"
     try:
@@ -145,7 +132,8 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
         if _mm is not None and dev.type == "cuda":
             _mm.free_memory(4 * 1024 ** 3, dev)
 
-        model = _get_cached_upsampler(upsampler_path, dev)
+        # loaded per run and freed below: a module-level cache kept 1.4 GB of RAM that no unload button could release
+        model = load_taomate_upscaler(upsampler_path, device=dev)
         try:
             with torch.inference_mode():
                 x = vid.to(device=dev, dtype=torch.float32)
@@ -153,7 +141,8 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
                     up = model(x, (int(lt), int(out_lh), int(out_lw)))
                 up = up.to(device=vid.device, dtype=vid.dtype)
         finally:
-            model.to("cpu")
+            del model
+            gc.collect()
             if dev.type == "cuda":
                 torch.cuda.empty_cache()
 

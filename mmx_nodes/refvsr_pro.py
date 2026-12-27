@@ -900,7 +900,9 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
 
             device = mm.get_torch_device()
             if device.type == "cuda":
-                mm.free_memory(16 * 1024 ** 3, device)
+                # The worker is another process and cannot ask ComfyUI for room: hand over everything. Its low-VRAM
+                # mode alone peaks at 19.2 GiB (upstream, 121 frames, 480p to 2K).
+                mm.free_memory(float("inf"), device)
                 mm.soft_empty_cache()
 
             env = _worker_env(device, profile)
@@ -937,6 +939,9 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
                     neg_raw = F.interpolate(neg_raw, size=(geom["out_h"], geom["out_w"]), mode="bilinear", align_corners=False)
                 st_out["neg_src"] = neg_raw.movedim(1, -1)
                 res_final = _HP.reexpand_hdr_from_sdr(res_final, st_out, radius=8, guide_eps=1e-3)
+                if not preserve_hdr_highlights:
+                    # still in the plate's linear light, but without what the SDR model cannot hold
+                    res_final = res_final.clamp(0.0, 1.0)
 
             # 32-bit float VFX finishing (color match, HDR highlight rescue, mask & protect_mask)
             final_images = composite_vfx_finish(
@@ -960,7 +965,7 @@ class MiniMaxH3_RefVSR(io.ComfyNode):
             )
             if finishing_active:
                 fin_mp4 = work_dir / "finished.mp4"
-                mp4_frames = _HP.compress_hdr_for_sdr(final_images, input_space="auto")[0] if hdr_worker_state is not None else final_images
+                mp4_frames = _HP.compress_hdr_for_sdr(final_images, input_space="linear_hdr")[0] if hdr_worker_state is not None else final_images
                 _write_images_to_mp4(mp4_frames, fin_mp4, fps)
                 video_bytes = fin_mp4.read_bytes()
             else:

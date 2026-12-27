@@ -289,7 +289,10 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
 
         def _resize_float(t: torch.Tensor, tw: int, th: int, crop: str = "disabled") -> torch.Tensor:
             from mmx_utils.resample import common_upscale_float
-            return common_upscale_float(t[..., :3].float().movedim(-1, 1), tw, th, "lanczos", crop).movedim(1, -1)
+            src = t[..., :3].float()
+            out = common_upscale_float(src.movedim(-1, 1), tw, th, "lanczos", crop).movedim(1, -1)
+            # float precision, but no Lanczos ringing outside what the picture holds (0..1 for SDR)
+            return out.clamp(min(0.0, float(src.min())), max(1.0, float(src.max()))) if src.numel() else out
 
         # ── keyframes (fl2va) ───────────────────────────────────────────────
         images = []
