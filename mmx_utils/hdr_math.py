@@ -332,7 +332,9 @@ def gain_map_join(draft_lin: torch.Tensor, regen_srgb: torch.Tensor, eps: float 
     y_hdr = luma709(hdr.permute(0, 2, 3, 1))[:, None]
     down_lin = torch.nn.functional.interpolate(regen_lin, size=(h, w), mode="area")
     y_down = luma709(down_lin.permute(0, 2, 3, 1))[:, None]
-    log_gain_lo = torch.log2((y_hdr + float(eps)) / (y_down + float(eps))).clamp(-6.0, 10.0)
+    # eps only guards the division: added to both sides it pulled the gain to 1 and lifted blacks (0.0005 -> 0.0014)
+    y_hdr = y_hdr.clamp_min(1e-7)
+    log_gain_lo = torch.log2(y_hdr / torch.maximum(y_down, y_hdr.clamp_max(float(eps)))).clamp(-6.0, 10.0)
     guide = torch.log2(luma709(regen_lin.permute(0, 2, 3, 1)).clamp_min(1e-4))[:, None]
     log_gain_hi = guided_upsample(log_gain_lo, guide, radius, guide_eps).clamp(-6.0, 10.0)
     gain_hi = torch.exp2(log_gain_hi)

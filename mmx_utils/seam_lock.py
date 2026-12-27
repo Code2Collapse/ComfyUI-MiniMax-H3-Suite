@@ -34,7 +34,8 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 
-from .color_space import linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear
+from .color_space import (is_scene_linear, linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb,
+                          srgb_to_linear)
 from .plate_restore import (PROTECT_MODES, _grow_mask, expected_crop_size, inward_feather, linear_alpha_blend,
                             protect_alpha, recover_vae_crop)
 
@@ -587,6 +588,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     dev = device or originals.device
     rects = [tuple(int(round(b[k])) for k in ("x", "y", "width", "height")) for b in boxes]
     shots = scene_cuts(originals[:n])
+    scene_linear = is_scene_linear(originals[:n], crops[:n])
     box_masks = None if masks is None else [resize_mask(masks[i].float(), r[2], r[3]).cpu() for i, r in enumerate(rects)]
     jitter = jitter_after = mask_jitter(box_masks, shots) if box_masks else 0.0
     note = ""
@@ -644,8 +646,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             # Lifted-black shadow floor preservation (VFX hazy/Log/foggy film plates):
             # Measure scalar luminance lift strictly on the unchanged outside ring (never tinting channels,
             # never adding milky fog to true deep blacks <= 0.005 or HDR plates).
-            is_hdr_plate = float(plate[..., :3].max().item()) > 1.01 or float(plate[..., :3].min().item()) < -1e-3
-            if m is not None and not is_hdr_plate and bool((m < 0.05).any()):
+            if m is not None and not scene_linear and bool((m < 0.05).any()):
                 pl_lin = srgb_to_linear(plate[..., :3])
                 nw_lin = srgb_to_linear(new[..., :3])
                 ring_sel = (m < 0.05)
@@ -675,7 +676,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             alpha = alpha + (inward_feather(m, 2).to(alpha) - alpha).clamp_min(0) * (use * s.hide_old_subject).to(alpha)
 
         def paste(top, a):
-            return linear_alpha_blend(plate, top, a)
+            return linear_alpha_blend(plate, top, a, scene_linear)
 
         done_full = paste(new, alpha)
         sy0, sy1, sx0, sx1 = y0 - y, y1 - y, x0 - x, x1 - x

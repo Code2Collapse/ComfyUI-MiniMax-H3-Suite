@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from .temporal import centred_window
-from .color_space import linear_luma, linear_to_srgb, srgb_to_linear
+from .color_space import is_scene_linear, linear_luma, linear_to_srgb, srgb_to_linear
 from .drift_qc import inject_pixel_shift
 from .feather_composite import gaussian_blur_mask, mask_confined_blend
 from .registration import masked_ncc_shift
@@ -52,8 +52,14 @@ def border_ramp_alpha(
     return alpha
 
 
-def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
-    """HDR-safe linear-light alpha composite (extended sRGB <-> linear RGB, bit-exact at alpha <= 0 and alpha >= 1)."""
+def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tensor,
+                       scene_linear: bool | None = None) -> torch.Tensor:
+    """Linear-light alpha composite, bit-exact at alpha <= 0 and alpha >= 1.
+
+    ``scene_linear``: True = the images already hold linear light (HDR), mix them as they are; False = sRGB, decode
+    first. None = decide from these images; a caller that works frame by frame decides once per clip instead."""
+    if scene_linear is None:
+        scene_linear = is_scene_linear(plate, top)
     a = alpha.float()
     if a.ndim == plate.ndim - 1:
         a = a.unsqueeze(-1)
@@ -65,7 +71,7 @@ def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tens
     rgb_c = min(3, c)
     p_rgb = p[..., :rgb_c]
     t_rgb = t[..., :rgb_c]
-    if rgb_c == 3:
+    if rgb_c == 3 and not scene_linear:
         blended_rgb = linear_to_srgb(srgb_to_linear(t_rgb) * a + srgb_to_linear(p_rgb) * (1.0 - a))
     else:
         blended_rgb = t_rgb * a + p_rgb * (1.0 - a)
@@ -160,6 +166,7 @@ def paste_crop_with_feather(
     img_h: int,
     img_w: int,
     cropped_mask: torch.Tensor | None = None,
+    scene_linear: bool | None = None,
 ) -> torch.Tensor:
     """Paste *crop* into *frame* at (x,y) with SubjectUncrop feather semantics.
 
@@ -170,7 +177,7 @@ def paste_crop_with_feather(
     if cropped_mask is not None:
         alpha = alpha * cropped_mask.clamp(0.0, 1.0).to(dtype=out.dtype, device=out.device)
     region = out[y : y + h, x : x + w, :]
-    out[y : y + h, x : x + w, :] = linear_alpha_blend(region, crop, alpha)
+    out[y : y + h, x : x + w, :] = linear_alpha_blend(region, crop, alpha, scene_linear)
     return out
 
 
@@ -187,13 +194,15 @@ def uncrop_paste_frames(
     """Batch uncrop paste (SubjectUncrop body)."""
     img_h, img_w = original_images.shape[1], original_images.shape[2]
     out = original_images.clone()
+    scene_linear = is_scene_linear(original_images, cropped_images)
     for i, b in enumerate(boxes):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
         crop = resize_image(cropped_images[i], w, h)
         m = resize_mask(cropped_masks[i], w, h) if cropped_masks is not None else None
         out[i] = paste_crop_with_feather(
-            out[i], crop, x, y, w, h, feather, img_h, img_w, cropped_mask=m
+            out[i], crop, x, y, w, h, feather, img_h, img_w, cropped_mask=m,
+            scene_linear=scene_linear,
         )
     return out
 
@@ -490,6 +499,7 @@ def restore_frames(
     cd = device if streaming else out_dev
 
     no_edit_mask = edit_mask is None
+    scene_linear = is_scene_linear(original_images[:n], cropped_images[:n])  # once per clip, not per frame
     per_frame: list[dict[str, Any]] = []
     raw_coeffs: list[torch.Tensor] = []
     ring_means: list[float] = []
@@ -660,7 +670,8 @@ def restore_frames(
         # mask_confined_blend takes a batch ([B,H,W,C] images, [B,H,W] mask). Handed one frame's [h,w] alpha it read
         # the mask's first three COLUMNS as a per-channel alpha: square crops kept the plate where the edit should
         # be, other crops raised a size error (L9.97)
-        blended = mask_confined_blend(plate_crop[None], working[None], alpha_crop[None], colour_match=0.0)[0]
+        blended = mask_confined_blend(plate_crop[None], working[None], alpha_crop[None], colour_match=0.0,
+                                      scene_linear=scene_linear)[0]
         if streaming:
             out[i, y : y + h, x : x + w, :] = blended.to(out_dev, out_dtype)
             full_restore_mask[i, y : y + h, x : x + w] = alpha_crop.to(out_dev)
@@ -754,6 +765,7 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
     """
     img_h, img_w = original_images.shape[1], original_images.shape[2]
     out = original_images.clone()
+    scene_linear = is_scene_linear(original_images, cropped_images)  # once per clip, not per frame
     ledger = []
     for i, b in enumerate(boxes):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
@@ -774,7 +786,7 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
         crop_v = crop[sy0:sy1, sx0:sx1, :]
         alpha_v = alpha[sy0:sy1, sx0:sx1]
         region = out[i, y0:y1, x0:x1, :]
-        new = linear_alpha_blend(region, crop_v, alpha_v)
+        new = linear_alpha_blend(region, crop_v, alpha_v, scene_linear)
         out[i, y0:y1, x0:x1, :] = new
         zero = alpha_v <= 0.0
         changed = (new - original_images[i, y0:y1, x0:x1, :].to(new)).abs().amax(dim=-1)

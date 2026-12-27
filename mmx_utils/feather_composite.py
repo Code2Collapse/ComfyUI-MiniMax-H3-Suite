@@ -83,8 +83,10 @@ def mask_confined_blend(
     mask: torch.Tensor,
     *,
     colour_match: float = 0.0,
+    scene_linear: bool | None = None,
 ) -> torch.Tensor:
-    """Composite with invariant 5: exterior pixels are the literal plate tensor."""
+    """Composite with invariant 5: exterior pixels are the literal plate tensor. ``scene_linear``: see
+    plate_restore.linear_alpha_blend."""
     m = mask.float()
     if m.ndim == 3:
         m = m.unsqueeze(-1)
@@ -104,7 +106,7 @@ def mask_confined_blend(
 
     from .plate_restore import linear_alpha_blend
 
-    blended = linear_alpha_blend(plate_rgb, adjusted, m_blend)
+    blended = linear_alpha_blend(plate_rgb, adjusted, m_blend, scene_linear)
     active = m_blend[..., :1] > 0
     active = active.expand_as(plate_rgb)
     out_rgb = torch.where(active, blended, plate_rgb)

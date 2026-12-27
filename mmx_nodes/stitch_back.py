@@ -17,6 +17,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.affine_transform import affine_crop_batch, inverse_affine_theta
+from mmx_utils.color_space import is_scene_linear
 from mmx_utils.device import run_with_cpu_fallback
 from mmx_utils.feather_composite import (
     gaussian_blur_mask,
@@ -166,6 +167,7 @@ class MiniMaxH3_StitchBack(io.ComfyNode):
                 dev = plate.device
 
         dt = plate.dtype
+        scene_linear = is_scene_linear(plate)  # once per clip, not per chunk
 
         def _work(dev):
             out = plate[..., :3].clone()
@@ -236,7 +238,8 @@ class MiniMaxH3_StitchBack(io.ComfyNode):
                 mm_ = m_src * wv
 
                 base = out[c0:c1].to(dev).float()
-                chunk_out = mask_confined_blend(base, warped, mm_, colour_match=float(colour_match))
+                chunk_out = mask_confined_blend(base, warped, mm_, colour_match=float(colour_match),
+                                                scene_linear=scene_linear)
                 out[c0:c1] = chunk_out.to(out.device, dt)
                 composite_masks[c0:c1] = mm_.squeeze(-1)
 
