@@ -1043,7 +1043,8 @@
    },
    "widgets_values": [
     "# luma (linear, 1.0 = diffuse white): stops the H3 VAE adds (negative = it darkens)\n0.0032: -0.877\n0.032: -0.406\n0.32: -0.143\n3.2: -0.086\n32: -0.177\n316: -0.145\n1430: -0.397",
-    1.0
+    1.0,
+    "custom_table"
    ]
   },
   {
