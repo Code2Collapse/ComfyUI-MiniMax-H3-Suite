@@ -29,7 +29,7 @@ KEYFRAME_MODES = ("standard", "bidirectional")          # == mmx_utils.remake.KE
 # node's define_schema). Older saves end earlier (inputs appended later are missing = their defaults).
 REMAKE_WIDGETS = ("prompt", "pins", "frames", "short_edge", "keyframe_mode", "stage2_method", "lock_anchor_frame",
                   "anchor_lock_strength", "backward_audio_mode", "ref_short_edge", "canvas_mode",
-                  "tail_pad")                           # L9.588
+                  "tail_pad", "silent_audio_mode")      # L9.588, L9.664
 REMAKE_DEFAULTS = {"keyframe_mode": "standard", "lock_anchor_frame": False, "pins": ""}
 
 RULES: List[Dict[str, str]] = [
