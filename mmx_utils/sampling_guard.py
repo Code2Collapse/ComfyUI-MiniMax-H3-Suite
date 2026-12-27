@@ -103,10 +103,10 @@ def check_accelerator_conflicts(
     lost = sorted(k[1] for k in allowed_cache & set(dit) if CACHE_KEY in to and not _is_block_cache_patch(dit[k])
                   ) if CACHE_KEY in to and FIRST_BLOCK_CACHE_KEY not in to else []
     if lost:
-        raise ValueError(
-            f"MiniMax H3: another patch sits on double_block {lost}, where Block Cache T8 keeps its own hooks - "
-            "the cache would skip blocks wrongly. Put that node on other blocks, or drop one."
-        )
+        # a warning, not an error: saved workflows that run with this combination must keep running (L9.661)
+        logging.getLogger(__name__).warning(
+            "MiniMax H3: another patch sits on double_block %s, where Block Cache T8 keeps its own hooks - the cache "
+            "may skip blocks wrongly. Put that node on other blocks, or drop one.", lost)
 
 
 # --- L8.63 / L8.67: third-party accelerators, keys verified in their code ---

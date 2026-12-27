@@ -63,7 +63,7 @@ def strength_curve_from_faces(
 
 
 
-def _combine(base: torch.Tensor, vmask: torch.Tensor) -> torch.Tensor:
+def _combine(base: torch.Tensor, vmask: torch.Tensor, channels: int) -> torch.Tensor:
     """The incoming spatial noise mask times the per-frame strength. Masks from Set AV Noise Mask / Hard Keyframes
     are [1,1,T,h,w] and broadcast; they used to be dropped unless the shape matched exactly (L8.28), which
     regenerated the whole frame, background included."""
@@ -71,7 +71,8 @@ def _combine(base: torch.Tensor, vmask: torch.Tensor) -> torch.Tensor:
         shape = torch.broadcast_shapes(base.shape, vmask.shape)
     except RuntimeError:
         shape = None
-    if shape is None or tuple(shape) != tuple(vmask.shape):
+    # the strength mask has one channel; the incoming one may have one per video channel (H3 Masked Replace)
+    if shape is None or tuple(shape) not in (tuple(vmask.shape), (vmask.shape[0], channels, *vmask.shape[2:])):
         raise ValueError(f"Per-Frame Denoise: the incoming noise mask {tuple(base.shape)} does not fit the video "
                          f"latent {tuple(vmask.shape)}. Make the mask for this latent (same length and size).")
     return (base * vmask).clamp(0, 1)
@@ -98,11 +99,11 @@ def merge_per_frame_video_mask(
     if prev is not None and getattr(prev, "is_nested", False) and hasattr(prev, "unbind"):
         pm = list(prev.unbind())
         base = pm[0].to(vmask.device, torch.float32)
-        vmask = _combine(base, vmask)
+        vmask = _combine(base, vmask, video.shape[1])
         pm[0] = vmask.to(pm[0].dtype)
         new_mask = type(prev)(tuple(pm))
     elif isinstance(prev, torch.Tensor):
-        vmask = _combine(prev.to(vmask.device, torch.float32), vmask)
+        vmask = _combine(prev.to(vmask.device, torch.float32), vmask, video.shape[1])
         audio_zero = torch.zeros_like(audio)
         try:
             import comfy.nested_tensor as nested_tensor
@@ -132,5 +133,5 @@ def scale_video_noise_mask(
     s = _strength_per_step(strength_px, latent_t).view(1, 1, latent_t, 1, 1).to(video.device, torch.float32)
     vmask = s.expand(video.shape[0], 1, latent_t, video.shape[-2], video.shape[-1]).contiguous()
     if prev_video_mask is not None:
-        vmask = _combine(prev_video_mask.to(vmask.device, torch.float32), vmask)
+        vmask = _combine(prev_video_mask.to(vmask.device, torch.float32), vmask, video.shape[1])
     return vmask, s

@@ -6,9 +6,10 @@ Prior art: InstructPix2Pix dual guidance (arXiv 2211.09800) and Phantom (arXiv 2
 Works at cfg 1 (turbo): it is a DIFFUSION_MODEL wrapper (core comfy/ldm/minimax/model.py runs every forward through
 `get_all_wrappers(WrappersMP.DIFFUSION_MODEL, transformer_options)`), not a cfg function.
 
-The no-reference pass drops `refs` and their condition latents from the minimax payload but KEEPS the keyframes (the
-I2V first frame / FL2VA anchors) and their latents, so keyframe anchoring is in both passes and is not amplified.
-The prebuilt `layout` is dropped too, so core rebuilds a PackedLayout(keyframes=..., refs=None) for the shorter
+The no-reference pass drops the PICTURE references and their condition latents from the minimax payload but KEEPS the
+driving videos, audio references and keyframes (the I2V first frame / FL2VA anchors) and their latents, so those are in
+both passes and are not amplified. With no picture reference there is nothing to guide and only one pass runs.
+The prebuilt `layout` is dropped too, so core rebuilds a PackedLayout(keyframes=..., refs=kept) for the shorter
 sequence; the unpatchified outputs have the same shape in both passes.
 """
 

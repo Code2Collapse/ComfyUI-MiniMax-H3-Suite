@@ -103,8 +103,9 @@ def pixel_mask_to_h3_latent(
         x = _dilate(x, spatial_dilate)
 
     vae_factor = 16
-    lat_h = max(1, (int(height) + vae_factor - 1) // vae_factor if int(height) % vae_factor else int(height) // vae_factor)
-    lat_w = max(1, (int(width) + vae_factor - 1) // vae_factor if int(width) % vae_factor else int(width) // vae_factor)
+    # floor, as the VAE does: it centre-crops, it never pads (1922x1081 is a 120x67 latent)
+    lat_h = max(1, int(height) // vae_factor)
+    lat_w = max(1, int(width) // vae_factor)
     # off the 16 px grid the VAE encodes the CENTRE-cropped frame; pooling from the top-left edge put masked pixels
     # into kept cells (measured: up to 182 cells on 1922x1081). Crop the mask exactly like the frame.
     x = vae_centre_crop(x, vae_factor)

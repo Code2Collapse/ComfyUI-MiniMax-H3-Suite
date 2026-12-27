@@ -314,7 +314,9 @@ def perturb_sigmas_detail_daemon(
         s = (s + (amt * 0.18 * s_span) * bell).clamp(s_end, s_start)
 
     # Enforce smooth minimum step spacing so res_multistep / er_sde stay well-conditioned
-    ds_min = 0.25 * s_span / max(1, n - 1)
+    # The spacing grows with the settings and is full from the node defaults (0.20 / 0.25) up. A fixed one is wider than
+    # the first steps of a shift-12 schedule, so amount 0.02 moved them as far as 0.20 did.
+    ds_min = 0.25 * s_span / max(1, n - 1) * min(1.0, max(abs(amt) / 0.20, focus / 0.25))
     s[0] = s_start
     s[-1] = s_end
     for i in range(1, n - 1):

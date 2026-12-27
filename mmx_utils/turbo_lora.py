@@ -324,8 +324,27 @@ def _apply_bypass_lora(new_model, lora, modules, strength):
             while f"bypass_lora_{idx}" in existing:
                 idx += 1
             key = f"bypass_lora_{idx}"
+        _eject_before(new_model, injections)
         new_model.set_injections(key, injections)
     return n
+
+
+def _eject_before(new_model, injections) -> None:
+    """Make every injection already on the patcher eject `injections` first.
+
+    Core ejects in insertion order. Two hooks on one module then leave the first one behind: the last eject restores
+    the forward it found, which is the first hook's. A second eject of the same hook does nothing."""
+    from comfy.patcher_extension import PatcherInjection
+
+    def chained(old):
+        def eject(model_patcher):
+            for new in reversed(injections):
+                new.eject(model_patcher)
+            old.eject(model_patcher)
+        return PatcherInjection(inject=old.inject, eject=eject)
+
+    for key, entries in list((getattr(new_model, "injections", None) or {}).items()):
+        new_model.injections[key] = [chained(old) for old in entries]
 
 
 def _apply_merge_lora(new_model, lora, modules, strength):

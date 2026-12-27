@@ -469,11 +469,22 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 model = model.clone()
                 cloned = True
             install(model, w_ref, s0, s1)
-            refs = len(_visual_ref_kinds(positive))
+            kinds = _visual_ref_kinds(positive)
+            pictures = kinds.count("image")
             report += (f"\nReference guidance: w_ref={w_ref:g}, window {guidance_start_percent:g}-"
-                       f"{guidance_end_percent:g} of the steps (+1 model pass per step inside it); "
-                       f"{refs} reference(s) in the positive" + ("" if refs else " - NONE, so it does nothing") +
-                       ". Experimental, not A/B-tested on H3 weights.")
+                       f"{guidance_end_percent:g} of the steps")
+            if pictures:
+                report += (f" (+1 model pass per step inside it); {len(kinds)} reference(s) in the positive, "
+                           f"{pictures} of them picture(s)")
+            else:
+                # a driving video stays in both passes, so without a picture the two passes are the same
+                report += (f"; {len(kinds)} reference(s) in the positive, no picture - it does nothing (only picture "
+                           "references are guided; a driving video or audio reference stays in both passes)")
+                if kinds:
+                    logging.getLogger(__name__).warning(
+                        "H3 Identity Fusion: reference_guidance=%g has no effect, the positive has no picture "
+                        "reference (only: %s).", w_ref, ", ".join(kinds))
+            report += ". Experimental, not A/B-tested on H3 weights."
 
         want_lip_steer = (
             float(mouth_cfg_boost or 0.0) > 1e-6

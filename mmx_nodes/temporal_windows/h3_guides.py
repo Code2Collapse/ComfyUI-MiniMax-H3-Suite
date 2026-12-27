@@ -9,6 +9,8 @@ the H3 payload's guide list is filtered and its guide latents and token layout r
 ComfyUI's own H3 context windows rebuild them. Every sampling run (each temporal window, each tile, sync
 mode) passes through here, so nothing else needs to know about it."""
 
+import copy
+
 import torch
 
 import comfy.ldm.minimax.model
@@ -74,6 +76,40 @@ def release(keyframes, step):
     return out, changed
 
 
+def without_released(layout, keyframes, step):
+    """The windowed layout without the rows of the guide parts released at `step`. All other rows keep their
+    coordinates: no position in core's PackedLayout depends on which keyframes are present."""
+    drop = []  # one flag per keyframe segment, in PackedLayout's order: video rows, then audio rows, per keyframe
+    for kf in keyframes:
+        until = kf.get(UNTIL) or {}
+        for part, kind in (("latent", "cond"), ("audio_latent", "cond_audio")):
+            if kf.get(part) is not None:
+                n = until.get(part, 0)
+                drop.append((kind, bool(n and step >= n)))
+    guides = [s for s in layout.segments if s[2] in ("cond", "cond_audio")]
+    if [s[2] for s in guides] != [k for k, _ in drop]:
+        raise ValueError("H3 guide release: the windowed token layout does not match the guide list.")
+    gone = {s[0] for s, (_, d) in zip(guides, drop) if d}
+    keep = torch.ones(layout.seq_len, dtype=torch.bool)
+    segments, row = [], 0
+    for a, b, kind in layout.segments:
+        if a in gone and kind in ("cond", "cond_audio"):
+            keep[a:b] = False
+            continue
+        segments.append((row, row + b - a, kind))
+        row += b - a
+    new_row = torch.cumsum(keep, 0) - 1
+    out = copy.copy(layout)
+    out.position_ids = layout.position_ids[keep.to(layout.position_ids.device)]
+    for pos, update in (("img_pos", "img_update"), ("audio_pos", "audio_update")):
+        rows = getattr(layout, pos)
+        k = keep.to(rows.device)[rows]
+        setattr(out, pos, new_row.to(rows.device)[rows[k]])
+        setattr(out, update, getattr(layout, update)[k])
+    out.segments, out.seq_len = segments, row
+    return out
+
+
 class UntilWrapper:
     def __init__(self):
         self.cache = {}
@@ -112,11 +148,10 @@ class UntilWrapper:
         layout = payload.get("layout")
         if layout is not None:
             if hasattr(layout, "window"):
-                raise ValueError(
-                    "UntilWrapper (guide release) cannot be combined with Tiled Diffusion / Context Window "
-                    "windowed layouts because rebuilding PackedLayout would reset global RoPE coordinates."
-                )
-            new["layout"] = comfy.ldm.minimax.model.PackedLayout(*layout.signature, keyframes=kept, refs=payload.get("refs"))
+                # a tile / context window keeps the clip's own coordinates; a rebuilt PackedLayout would restart them
+                new["layout"] = without_released(layout, payload["keyframes"], step)
+            else:
+                new["layout"] = comfy.ldm.minimax.model.PackedLayout(*layout.signature, keyframes=kept, refs=payload.get("refs"))
         if len(self.cache) >= 8:
             self.cache.pop(next(iter(self.cache)))
         self.cache[key] = (payload, new)
