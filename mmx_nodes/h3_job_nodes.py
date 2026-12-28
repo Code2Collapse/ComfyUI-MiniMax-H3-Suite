@@ -539,6 +539,7 @@ class MiniMaxH3_JobController(io.ComfyNode):
                       changes="alternate take" if alternate else ("" if policy == "first" else "retry"),
                       alternate=bool(alternate))
         win = track = mwin = dwin = None
+        rate_note = ""
         if media is not None and is_handle(media):
             mf = int(spec["media_first"])
             g0, g1 = p["global"]
@@ -562,6 +563,7 @@ class MiniMaxH3_JobController(io.ComfyNode):
                     raise ValueError(f"H3 Job Controller: the driving clip has {len(driving)} frames; this segment needs "
                                      f"the plate's frames up to {g1 - mf} - give a driving clip as long as the plate "
                                      "(H3 Media Conform: same range and frame rate).")
+                rate_note = driving_rate_note(media, driving)
                 dwin = generation_window(driving, g0 - mf, g1 - mf, int(p.get("pad_head") or 0),
                                          int(p.get("pad_tail") or 0))
         ctx = _context_frames(j, p) if p["context_frames"] else torch.zeros((1, 8, 8, 3))
@@ -570,10 +572,12 @@ class MiniMaxH3_JobController(io.ComfyNode):
                     "plan": p, "controller": str(getattr(cls.hidden, "unique_id", None) or ""), "approval": spec["approval"],
                     "max_retries": spec["max_retries"], "alternate": alternate, "shot": p.get("shot"),
                     "scene": p.get("scene"), "transition": p.get("transition"), "prompt": text}
+        if rate_note:
+            seg_json["note"] = rate_note[3:]                    # Job Commit shows it: its status is what a job displays
         status = (f"job {j.m['name']}: segment {sid + 1} of {len(j.m['plan'])}, attempt {att['n']}, seed {seed}"
                   + (f", shot {p['shot'] + 1} ({p['transition']})" if p.get("shot") is not None else "")
                   + (f" - alternate take '{alternate}'" if alternate else "")
-                  + (f" ({note})" if note else "")
+                  + (f" ({note})" if note else "") + rate_note
                   + (" - context latent not handed on: the previous segment generated frames past its accepted end "
                      "(blend), so its latent's last steps would be out of step; the pixel context is used"
                      if _latent_runs_past_accepted_end(j, p) else ""))
@@ -581,6 +585,17 @@ class MiniMaxH3_JobController(io.ComfyNode):
         return io.NodeOutput(win if win is not None else b, track if track is not None else b, ctx, seed,
                              int(p["model_frames"]), json.dumps(seg_json), status, text, _context_latent(j, p),
                              mwin if mwin is not None else b, dwin if dwin is not None else b)
+
+
+def driving_rate_note(media, driving) -> str:
+    """L9.672: the driving clip is cut frame for frame, so at another frame rate the performance plays at the wrong
+    speed. Below 0.2 % (23.976 against 24) nothing is said."""
+    a, b = float(media.fps), float(driving.fps)
+    if abs(b / a - 1.0) <= 0.002:
+        return ""
+    return (f" - WARNING: the driving clip is {b:g} fps and the plate {a:g} fps, but they are matched frame for frame: "
+            f"the performance plays {'slower' if b > a else 'faster'} than it was acted (x{a / b:.2f} speed) and off its "
+            f"sound. Put H3 Media Conform (fps_policy constant, target_fps {a:g}) on the driving clip")
 
 
 def generation_window(handle, lo: int, hi: int, hold: int, pad_tail: int = 0):
@@ -1217,6 +1232,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
                             getattr(cls.hidden, "extra_pnginfo", None))
         if msg:
             notes.append(msg)
+        if seg.get("note"):
+            notes.append(str(seg["note"]))
         status = f"job {j.m['name']} [{j.state}]: " + "; ".join(notes)
         return io.NodeOutput(status, json.dumps(j.summary()), final, ui={"text": [status]})
 
