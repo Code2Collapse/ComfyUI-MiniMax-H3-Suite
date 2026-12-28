@@ -122,6 +122,72 @@ def plan_frame_handles(
     return cur, 0, 0, note
 
 
+#: positions inside H3's 17-frame cycle where a new latent frame starts (groups of 1, 4, 4, 4, 4)
+_H3_GROUP_STARTS = frozenset((0, 1, 5, 9, 13))
+
+
+def plan_repeated_handles(current_frames: int, repeat: int, *, handle_frames: int = 0, padding_mode: str = "disabled",
+                          handle_side: str = "head") -> tuple[int, int, int, str]:
+    """plan_frame_handles for a clip whose every frame is then shown *repeat* times (half speed = 2).
+
+    Returns (frames after repeating, head_pad, tail_pad, note); the pads count frames BEFORE repeating. L9.672: H3 packs
+    4 frames into one latent frame, so a mouth that opens or closes within one frame lands a frame early or late; at
+    half speed a latent frame holds only 2 plate frames."""
+    r, cur, req = int(repeat), max(0, int(current_frames)), int(handle_frames)
+    if r <= 1:
+        return plan_frame_handles(cur, handle_frames=req, padding_mode=padding_mode, handle_side=handle_side)
+    if padding_mode == "disabled":
+        target, head, tail, note = plan_frame_handles(cur, handle_frames=req, handle_side=handle_side)
+        return target * r, head, tail, f"{note}; every frame x{r} = {target * r} frames"
+    if req < 0:
+        raise ValueError("H3 Frame Handles: repeat_frames works with added handles, not with trimming. Set handle_frames "
+                         "to 0 or more, or padding_mode to disabled.")
+    _up, _next, ok, label = _mode_funcs(padding_mode)
+    pad = next((p for p in range(req, req + 200) if (cur + p) * r >= 5 and ok((cur + p) * r)), None)
+    if pad is None:
+        raise ValueError(f"H3 Frame Handles: no {label} frame count is a multiple of {r}, so repeat_frames {r} cannot be "
+                         "used with this padding_mode. Set repeat_frames to 1 or use the H3 grid.")
+    total = (cur + pad) * r
+    note = f"padded {pad} frame(s), every frame x{r} = {total} frames ({label})"
+    if handle_side == "tail":
+        return total, 0, pad, note
+    if handle_side == SPLIT_SIDE and pad > 0:
+        head = 1
+        if label == "H3":
+            head = next((h for h in range(1, pad + 1) if h * r % 17 in _H3_GROUP_STARTS), 0)
+            if not head:
+                need = next(h for h in range(1, 18) if h * r % 17 in _H3_GROUP_STARTS)
+                head = 1
+                note += (f"; the first plate frame still shares an H3 latent frame with a handle - set handle_frames to "
+                         f"{need} or more to avoid that")
+        return total, head, pad - head, f"{note}, {head} of the added frames at head"
+    return total, pad, 0, note
+
+
+def pad_and_repeat(images: torch.Tensor, *, head_pad: int = 0, tail_pad: int = 0, pad_style: str = "repeat",
+                   repeat: int = 1) -> torch.Tensor:
+    """apply_frame_padding, then every frame *repeat* times in a row - with one copy of the clip, not two."""
+    if int(repeat) <= 1 or images.shape[0] == 0:
+        return apply_frame_padding(images, head_pad=head_pad, tail_pad=tail_pad, pad_style=pad_style)
+    idx = apply_frame_padding(torch.arange(images.shape[0]).view(-1, 1), head_pad=head_pad, tail_pad=tail_pad,
+                              pad_style=pad_style).view(-1).repeat_interleave(int(repeat))
+    return images.index_select(0, idx.to(images.device))
+
+
+def stretch_audio(audio: Optional[dict], repeat: int, *, back: bool = False) -> Optional[dict]:
+    """The sound played *repeat* times slower (deeper), or *back* to normal speed."""
+    if audio is None or int(repeat) <= 1:
+        return audio
+    wf, r = audio["waveform"], int(repeat)
+    x = wf.reshape(1, -1, wf.shape[-1]).float()
+    if back:
+        n = x.shape[-1] // r
+        x = torch.nn.functional.avg_pool1d(x[..., :n * r], r) if n else x[..., :0]
+    else:
+        x = torch.nn.functional.interpolate(x, scale_factor=float(r), mode="linear", align_corners=False)
+    return {**audio, "waveform": x.reshape(*wf.shape[:-1], x.shape[-1]).to(wf.dtype)}
+
+
 def apply_frame_padding(
     images: torch.Tensor,
     *,
@@ -257,10 +323,13 @@ HANDLES_CONTRACT = "h3.frame_handles v1"
 
 
 def handles_record(*, original_frames: int, final_frames: int, head_pad: int, tail_pad: int, fps: float,
-                   padding_mode: str) -> dict:
+                   padding_mode: str, repeat_frames: int = 1) -> dict:
     """What a Frame Handles pass did, for the trim-back pass (its ``undo_handles`` input)."""
-    return {"contract": HANDLES_CONTRACT, "original_frames": int(original_frames), "final_frames": int(final_frames),
-            "head_pad": int(head_pad), "tail_pad": int(tail_pad), "fps": float(fps), "padding_mode": str(padding_mode)}
+    rec = {"contract": HANDLES_CONTRACT, "original_frames": int(original_frames), "final_frames": int(final_frames),
+           "head_pad": int(head_pad), "tail_pad": int(tail_pad), "fps": float(fps), "padding_mode": str(padding_mode)}
+    if int(repeat_frames) > 1:
+        rec["repeat_frames"] = int(repeat_frames)
+    return rec
 
 
 def parse_handles_record(text: str) -> dict:
@@ -278,7 +347,19 @@ def parse_handles_record(text: str) -> dict:
 
 def undo_frame_handles(images: torch.Tensor, audio: Optional[dict], rec: dict) -> tuple[torch.Tensor, Optional[dict], str]:
     """Remove exactly the frames (and the sound) a Frame Handles pass ADDED, so the delivered clip starts on the
-    plate's first frame. Frames it trimmed are gone and are not invented back (said in the report)."""
+    plate's first frame. Frames it trimmed are gone and are not invented back (said in the report). A clip whose frames
+    were repeated (repeat_frames) goes back to normal speed first: the first of each group of repeats is kept."""
+    r = max(1, int(rec.get("repeat_frames") or 1))
+    if r > 1:
+        n = int(images.shape[0])
+        if n != int(rec["final_frames"]):
+            raise ValueError(f"H3 Frame Handles: {n} frames came back but the first Frame Handles made "
+                             f"{rec['final_frames']} (every frame x{r}). The clip must come back at the same length, or "
+                             "the repeats cannot be removed exactly.")
+        plain = {k: v for k, v in rec.items() if k != "repeat_frames"}
+        plain["final_frames"] = n // r
+        out_images, out_audio, note = undo_frame_handles(images[::r], stretch_audio(audio, r, back=True), plain)
+        return out_images, out_audio, f"undo: every frame was shown x{r}, 1 of {r} kept: {n} -> {n // r} frames\n{note}"
     head = max(0, int(rec["head_pad"]))
     tail = max(0, int(rec["tail_pad"]))
     keep = int(rec["original_frames"]) if head or tail else int(images.shape[0])
