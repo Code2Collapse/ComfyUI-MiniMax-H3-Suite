@@ -3188,14 +3188,16 @@
               0,
               0,
               0,
-              1
+              1,
+              "H3 24 fps"
             ],
             "widgets_values_named": {
               "start": 0,
               "count": 0,
               "lookbehind": 0,
               "lookahead": 0,
-              "step": 1
+              "step": 1,
+              "sound_clock": "H3 24 fps"
             },
             "color": "#12132f",
             "bgcolor": "#0c0d23"

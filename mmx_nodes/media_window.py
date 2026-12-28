@@ -33,7 +33,18 @@ from mmx_vendor.c2c_core.video import reader as _reader  # noqa: E402
 C2C_VIDEO = io.Custom("C2C_VIDEO")
 WINDOW_CONTRACT = "h3.frame_window"
 WINDOW_VERSION = "1.0"
+H3_FPS = 24.0
+SOUND_CLOCKS = ("as recorded", "H3 24 fps")
 _HANDLE_FIELDS = ("source", "selection", "frame_count", "fps", "width", "height", "selected_indices")
+
+
+def sound_on_h3_clock(audio, rate: float) -> dict:
+    """The sound played ``rate`` times as long (rate = footage fps / 24), so frame k's sound sits at k / 24 s."""
+    wave = audio["waveform"]
+    n = max(1, int(round(wave.shape[-1] * rate)))
+    flat = wave.reshape(1, -1, wave.shape[-1]).float()
+    out = torch.nn.functional.interpolate(flat, size=n, mode="linear", align_corners=False) if wave.shape[-1] else flat
+    return {"waveform": out.reshape(*wave.shape[:-1], out.shape[-1]).to(wave.dtype), "sample_rate": audio["sample_rate"]}
 
 
 def is_handle(obj) -> bool:
@@ -200,6 +211,12 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
                 io.Int.Input("lookbehind", default=0, min=0, max=1000, tooltip="Extra frames before the window, e.g. for a tracker. Reported separately, never counted as window frames.", extra_dict={'c2c_section': 'Context'}),
                 io.Int.Input("lookahead", default=0, min=0, max=1000, tooltip="Extra frames after the window.", extra_dict={'c2c_section': 'Context'}),
                 io.Int.Input("step", default=1, min=1, max=100, tooltip="Take every Nth frame (inside the window and the handles)."),
+                # L9.672, appended last
+                io.Combo.Input("sound_clock", options=list(SOUND_CLOCKS), default=SOUND_CLOCKS[0], optional=True,
+                               tooltip="H3 always counts 24 frames per second. With footage at another rate (25, 30 "
+                                       "fps ...) the recorded sound runs away from the mouth. 'H3 24 fps' stretches "
+                                       "it so every frame keeps its own sound; use it for the sound H3 hears, not for "
+                                       "the final movie. 24 and 23.976 fps footage is left untouched."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="Lookbehind + window + lookahead, in order."),
@@ -212,7 +229,8 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, media, start=0, count=81, lookbehind=0, lookahead=0, step=1) -> io.NodeOutput:
+    def execute(cls, media, start=0, count=81, lookbehind=0, lookahead=0, step=1,
+                sound_clock=SOUND_CLOCKS[0]) -> io.NodeOutput:
         if not is_handle(media):
             raise ValueError("H3 Frame Window Reader: 'media' is not a C2C video handle - connect H3 Media Probe.")
         n = len(media.selected_indices())
@@ -263,6 +281,11 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
         if step == 1:
             audio = lazy_audio_for_handle(media.trimmed(before, after))      # L9.79: the generation hears the window
             window["audio"] = "the sound of these frames"
+            rate = float(media.fps) / H3_FPS
+            if sound_clock == SOUND_CLOCKS[1] and abs(rate - 1.0) > 0.002:      # 23.976: 0.12 frame over 124 frames
+                audio = sound_on_h3_clock(audio, rate)
+                window["audio"] = (f"the sound of these frames, stretched x{rate:.4f} from {float(media.fps):g} fps to "
+                                   f"H3's {H3_FPS:g} fps - for the generation only, not for the final movie")
         else:
             audio = LazyAudio(path=None, stream_index=0, start_sec=0.0, duration_sec=len(positions) / float(media.fps))
             window["audio"] = "silence: every Nth frame has no single sound span"
