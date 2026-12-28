@@ -22,6 +22,7 @@ from mmx_utils.frame_handles import (
     handles_record,
     parse_handles_record,
     plan_frame_handles,
+    HANDLE_SIDES,
     undo_frame_handles,
     sync_audio_to_frame_change,
 )
@@ -57,9 +58,11 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
                                tooltip="Frame grid to land on. H3: 17n+5, WAN: 4n+1, LTX2: 8n+1 - the count is "
                                        "rounded UP to the grid after handle_frames (handle_frames 0 = pad only to the "
                                        "next legal count). disabled: exactly handle_frames, no grid."),
-                io.Combo.Input("handle_side", options=["head", "tail"], default="head",
+                io.Combo.Input("handle_side", options=list(HANDLE_SIDES), default="head",
                                tooltip="Side where frames (and matching audio) are added or removed: head = before "
-                                       "the first frame, tail = after the last."),
+                                       "the first frame, tail = after the last. split = one added frame before "
+                                       "the first, the others after the last, so the first plate frame shares no "
+                                       "H3 latent frame with a frozen handle; trimming works like tail."),
                 io.Float.Input("fps", default=float(FPS), min=1.0, max=120.0, step=0.01,
                                tooltip="Frame rate used to convert padded/trimmed frames to audio samples "
                                        "(frames / fps x sample_rate). Only matters with audio wired; stored in "

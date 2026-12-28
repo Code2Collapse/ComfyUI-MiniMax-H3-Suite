@@ -17,6 +17,11 @@ from .wan_ltx_grid import (
     is_wan_compatible,
 )
 
+# L9.672: H3 encodes the first frame alone and every later group of 4 together. With one handle frame in front, no plate
+# frame shares a latent frame with a frozen handle; the rest of the handles go behind the last frame.
+SPLIT_SIDE = "split (1 head, rest tail)"
+HANDLE_SIDES = ("head", "tail", SPLIT_SIDE)
+
 PADDING_MODES = (
     "disabled",
     "H3 (17n+5)",
@@ -58,7 +63,16 @@ def plan_frame_handles(
     *handle_frames* is the editorial request (repeat first/last frame).
     When *padding_mode* is active and *handle_frames* is 0, auto-pad to the next
   compatible count (AV-Handles pattern).
+
+    *handle_side* SPLIT_SIDE plans like "tail" (same target, trims at the tail) and moves one added frame to the head.
     """
+    if handle_side == SPLIT_SIDE:
+        target, head, tail, note = plan_frame_handles(
+            current_frames, handle_frames=handle_frames, padding_mode=padding_mode, handle_side="tail",
+            auto_pad_when_zero=auto_pad_when_zero)
+        if tail > 0:
+            return target, 1, tail - 1, f"{note}, 1 of them at head"
+        return target, head, tail, note
     cur = max(0, int(current_frames))
     req = int(handle_frames)
     calc_up, calc_next, is_compat, label = _mode_funcs(padding_mode)
@@ -123,6 +137,9 @@ def apply_frame_padding(
     """
     if images.shape[0] == 0:
         return images
+    if head_pad > 0 and tail_pad > 0 and pad_style != "reflect":   # one allocation: a 4K clip is ~27 GB per copy
+        return torch.cat([images[:1].expand(head_pad, *images.shape[1:]), images,
+                          images[-1:].expand(tail_pad, *images.shape[1:])], dim=0)
     out = images
     n0 = int(out.shape[0])
     if head_pad > 0:
