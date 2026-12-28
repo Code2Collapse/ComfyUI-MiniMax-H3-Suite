@@ -97,5 +97,476 @@
    "warmup_steps": 3,
    "temporal_guard": true
   }
+ },
+ {
+  "old_node_id": "NGH3Director",
+  "new_node_id": "MiniMaxH3_DirectorUnified",
+  "note": "D0.48 (L7.153): NGH3Director is now H3 Director (all jobs) with job='project plan'.",
+  "set_inputs": {
+   "job": "project plan"
+  },
+  "dynamic_combo_prepend": "job",
+  "rename_inputs": {
+   "context": "job.context",
+   "idea": "job.idea",
+   "shots": "job.shots",
+   "project_seconds": "job.project_seconds",
+   "chunk_seconds": "job.chunk_seconds",
+   "width": "job.width",
+   "height": "job.height",
+   "mode": "job.mode",
+   "continuity": "job.continuity",
+   "pin_frames": "job.pin_frames",
+   "soundscape": "job.soundscape",
+   "music": "job.music",
+   "prepend_text": "job.prepend_text",
+   "style": "job.style",
+   "prompt_override": "job.prompt_override",
+   "seed": "job.seed",
+   "steps": "job.steps",
+   "sampler_name": "job.sampler_name",
+   "scheduler": "job.scheduler",
+   "shift_video": "job.shift_video",
+   "shift_audio": "job.shift_audio",
+   "turbo": "job.turbo",
+   "turbo_lora_fl2va": "job.turbo_lora_fl2va",
+   "turbo_lora_ref2va": "job.turbo_lora_ref2va",
+   "resize_method": "job.resize_method",
+   "ref_image_size": "job.ref_image_size",
+   "resume": "job.resume",
+   "resume_delete_done": "job.resume_delete_done",
+   "control_strength": "job.control_strength",
+   "control_start": "job.control_start",
+   "control_end": "job.control_end",
+   "models": "job.models",
+   "output": "job.output",
+   "spectrum": "job.spectrum"
+  },
+  "output_slots": {
+   "0": 15,
+   "1": 16
+  },
+  "new_outputs": [
+   {
+    "name": "video",
+    "type": "VIDEO"
+   },
+   {
+    "name": "images",
+    "type": "IMAGE"
+   },
+   {
+    "name": "audio",
+    "type": "AUDIO"
+   },
+   {
+    "name": "model",
+    "type": "MODEL"
+   },
+   {
+    "name": "positive",
+    "type": "CONDITIONING"
+   },
+   {
+    "name": "latent",
+    "type": "LATENT"
+   },
+   {
+    "name": "fps",
+    "type": "FLOAT"
+   },
+   {
+    "name": "width",
+    "type": "INT"
+   },
+   {
+    "name": "height",
+    "type": "INT"
+   },
+   {
+    "name": "length",
+    "type": "INT"
+   },
+   {
+    "name": "prompt",
+    "type": "STRING"
+   },
+   {
+    "name": "retake_info",
+    "type": "STRING"
+   },
+   {
+    "name": "render_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "plan",
+    "type": "STRING"
+   },
+   {
+    "name": "plan_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "result",
+    "type": "NG_RESULT"
+   },
+   {
+    "name": "chunks",
+    "type": "NG_CHUNK"
+   }
+  ]
+ },
+ {
+  "old_node_id": "MiniMaxH3_Director",
+  "new_node_id": "MiniMaxH3_DirectorUnified",
+  "note": "D0.48 (L7.153): MiniMaxH3_Director is now H3 Director (all jobs) with job='timeline to sampler'.",
+  "set_inputs": {
+   "job": "timeline to sampler"
+  },
+  "dynamic_combo_prepend": "job",
+  "rename_inputs": {
+   "model": "job.model",
+   "model_ref2va": "job.model_ref2va",
+   "clip": "job.clip",
+   "vae": "job.vae",
+   "audio_vae": "job.audio_vae",
+   "global_prompt": "job.global_prompt",
+   "start_second": "job.start_second",
+   "end_second": "job.end_second",
+   "duration_seconds": "job.duration_seconds",
+   "start_frame": "job.start_frame",
+   "end_frame": "job.end_frame",
+   "duration_frames": "job.duration_frames",
+   "timeline_data": "job.timeline_data",
+   "use_custom_audio": "job.use_custom_audio",
+   "use_custom_motion": "job.use_custom_motion",
+   "inpaint_audio": "job.inpaint_audio",
+   "local_prompts": "job.local_prompts",
+   "segment_lengths": "job.segment_lengths",
+   "frame_rate": "job.frame_rate",
+   "display_mode": "job.display_mode",
+   "guide_strength": "job.guide_strength",
+   "custom_width": "job.custom_width",
+   "custom_height": "job.custom_height",
+   "resize_method": "job.resize_method",
+   "divisible_by": "job.divisible_by",
+   "img_compression": "job.img_compression",
+   "override_audio": "job.override_audio",
+   "ref_image_size": "job.ref_image_size",
+   "shift_video": "job.shift_video",
+   "shift_audio": "job.shift_audio",
+   "ref_images": "job.ref_images",
+   "ref_image_notes": "job.ref_image_notes",
+   "start": "job.start",
+   "end": "job.end",
+   "duration": "job.duration",
+   "width": "job.width",
+   "height": "job.height",
+   "prepend_text": "job.prepend_text"
+  },
+  "output_slots": {
+   "0": 3,
+   "1": 4,
+   "2": 5,
+   "3": 2,
+   "4": 6,
+   "5": 7,
+   "6": 8,
+   "7": 9,
+   "8": 10,
+   "9": 11
+  },
+  "new_outputs": [
+   {
+    "name": "video",
+    "type": "VIDEO"
+   },
+   {
+    "name": "images",
+    "type": "IMAGE"
+   },
+   {
+    "name": "audio",
+    "type": "AUDIO"
+   },
+   {
+    "name": "model",
+    "type": "MODEL"
+   },
+   {
+    "name": "positive",
+    "type": "CONDITIONING"
+   },
+   {
+    "name": "latent",
+    "type": "LATENT"
+   },
+   {
+    "name": "fps",
+    "type": "FLOAT"
+   },
+   {
+    "name": "width",
+    "type": "INT"
+   },
+   {
+    "name": "height",
+    "type": "INT"
+   },
+   {
+    "name": "length",
+    "type": "INT"
+   },
+   {
+    "name": "prompt",
+    "type": "STRING"
+   },
+   {
+    "name": "retake_info",
+    "type": "STRING"
+   },
+   {
+    "name": "render_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "plan",
+    "type": "STRING"
+   },
+   {
+    "name": "plan_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "result",
+    "type": "NG_RESULT"
+   },
+   {
+    "name": "chunks",
+    "type": "NG_CHUNK"
+   }
+  ]
+ },
+ {
+  "old_node_id": "NGDirectorStudio",
+  "new_node_id": "MiniMaxH3_DirectorUnified",
+  "note": "D0.48 (L7.153): NGDirectorStudio is now H3 Director (all jobs) with job='finished video'.",
+  "set_inputs": {
+   "job": "finished video"
+  },
+  "dynamic_combo_prepend": "job",
+  "rename_inputs": {
+   "clip": "job.clip",
+   "vae": "job.vae",
+   "audio_vae": "job.audio_vae",
+   "model_fl2va": "job.model_fl2va",
+   "model_ref2va": "job.model_ref2va",
+   "idea": "job.idea",
+   "shots": "job.shots",
+   "project_seconds": "job.project_seconds",
+   "chunk_seconds": "job.chunk_seconds",
+   "width": "job.width",
+   "height": "job.height",
+   "mode": "job.mode",
+   "continuity": "job.continuity",
+   "pin_frames": "job.pin_frames",
+   "soundscape": "job.soundscape",
+   "music": "job.music",
+   "prepend_text": "job.prepend_text",
+   "contexts.*": "job.contexts.*",
+   "seed": "job.seed",
+   "steps": "job.steps",
+   "sampler_name": "job.sampler_name",
+   "scheduler": "job.scheduler",
+   "shift_video": "job.shift_video",
+   "shift_audio": "job.shift_audio"
+  },
+  "output_slots": {
+   "0": 0,
+   "1": 1,
+   "2": 2,
+   "3": 12,
+   "4": 13,
+   "5": 14
+  },
+  "new_outputs": [
+   {
+    "name": "video",
+    "type": "VIDEO"
+   },
+   {
+    "name": "images",
+    "type": "IMAGE"
+   },
+   {
+    "name": "audio",
+    "type": "AUDIO"
+   },
+   {
+    "name": "model",
+    "type": "MODEL"
+   },
+   {
+    "name": "positive",
+    "type": "CONDITIONING"
+   },
+   {
+    "name": "latent",
+    "type": "LATENT"
+   },
+   {
+    "name": "fps",
+    "type": "FLOAT"
+   },
+   {
+    "name": "width",
+    "type": "INT"
+   },
+   {
+    "name": "height",
+    "type": "INT"
+   },
+   {
+    "name": "length",
+    "type": "INT"
+   },
+   {
+    "name": "prompt",
+    "type": "STRING"
+   },
+   {
+    "name": "retake_info",
+    "type": "STRING"
+   },
+   {
+    "name": "render_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "plan",
+    "type": "STRING"
+   },
+   {
+    "name": "plan_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "result",
+    "type": "NG_RESULT"
+   },
+   {
+    "name": "chunks",
+    "type": "NG_CHUNK"
+   }
+  ]
+ },
+ {
+  "old_node_id": "MiniMaxH3_DirectorAllInOne",
+  "new_node_id": "MiniMaxH3_DirectorUnified",
+  "note": "D0.48 (L7.153): MiniMaxH3_DirectorAllInOne is now H3 Director (all jobs) with job='finished video (all-in-one)'.",
+  "set_inputs": {
+   "job": "finished video (all-in-one)"
+  },
+  "dynamic_combo_prepend": "job",
+  "rename_inputs": {
+   "mode": "job.mode",
+   "model": "job.model",
+   "clip": "job.clip",
+   "vae": "job.vae",
+   "audio_vae": "job.audio_vae",
+   "aspect_ratio": "job.aspect_ratio",
+   "megapixels": "job.megapixels",
+   "multiple": "job.multiple",
+   "resize_method": "job.resize_method",
+   "duration_seconds": "job.duration_seconds",
+   "chunk_duration_seconds": "job.chunk_duration_seconds",
+   "ref_image_size": "job.ref_image_size",
+   "hybrid_continuation": "job.hybrid_continuation",
+   "seed": "job.seed",
+   "steps": "job.steps",
+   "sampler_name": "job.sampler_name",
+   "scheduler": "job.scheduler",
+   "shift_video": "job.shift_video",
+   "shift_audio": "job.shift_audio",
+   "prompt": "job.prompt",
+   "timeline_data": "job.timeline_data",
+   "model_fl2va": "job.model_fl2va"
+  },
+  "output_slots": {
+   "0": 1,
+   "1": 2,
+   "2": 10
+  },
+  "new_outputs": [
+   {
+    "name": "video",
+    "type": "VIDEO"
+   },
+   {
+    "name": "images",
+    "type": "IMAGE"
+   },
+   {
+    "name": "audio",
+    "type": "AUDIO"
+   },
+   {
+    "name": "model",
+    "type": "MODEL"
+   },
+   {
+    "name": "positive",
+    "type": "CONDITIONING"
+   },
+   {
+    "name": "latent",
+    "type": "LATENT"
+   },
+   {
+    "name": "fps",
+    "type": "FLOAT"
+   },
+   {
+    "name": "width",
+    "type": "INT"
+   },
+   {
+    "name": "height",
+    "type": "INT"
+   },
+   {
+    "name": "length",
+    "type": "INT"
+   },
+   {
+    "name": "prompt",
+    "type": "STRING"
+   },
+   {
+    "name": "retake_info",
+    "type": "STRING"
+   },
+   {
+    "name": "render_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "plan",
+    "type": "STRING"
+   },
+   {
+    "name": "plan_warnings",
+    "type": "STRING"
+   },
+   {
+    "name": "result",
+    "type": "NG_RESULT"
+   },
+   {
+    "name": "chunks",
+    "type": "NG_CHUNK"
+   }
+  ]
  }
 ]

@@ -25,8 +25,11 @@ export function restoredProviderValues(saved) {
 
 function widgetValues(node) {
   const values = {};
+  const unified = node?.comfyClass === "MiniMaxH3_DirectorUnified";
   for (const widget of node.widgets || []) {
-    if (widget.name) values[widget.name] = widget.value;
+    if (!widget.name) continue;
+    values[widget.name] = widget.value;
+    if (unified && widget.name.startsWith("job.")) values[widget.name.slice(4)] = widget.value;
   }
   return values;
 }
@@ -50,13 +53,14 @@ export function upstreamNode(graph, input) {
 // The context nodes wired into the Director's autogrow inputs, in socket order.
 // The Context nodes behind a Director (through its Connector) or a Connector, in input order.
 export function contextNodes(director) {
-  if (director.comfyClass === "NGH3Director") {
-    const connector = upstreamNode(director.graph, director.inputs?.find((input) => input.name === "context"));
+  const job = director?.widgets?.find((w) => w.name === "job")?.value;
+  if (director.comfyClass === "NGH3Director" || (director.comfyClass === "MiniMaxH3_DirectorUnified" && job === "project plan")) {
+    const connector = upstreamNode(director.graph, director.inputs?.find((input) => input.name === "context" || input.name === "job.context"));
     return connector?.comfyClass === "NGContextConnector" ? contextNodes(connector) : [];
   }
   const found = [];
   for (const input of director.inputs || []) {
-    if (!input.name.startsWith("contexts.") && !/^context_(image|video|audio|text)\./.test(input.name)) continue;
+    if (!input.name.startsWith("contexts.") && !input.name.startsWith("job.contexts.") && !/^context_(image|video|audio|text)\./.test(input.name)) continue;
     const source = upstreamNode(director.graph, input);
     const media = source && mediaOf(source);
     if (media) found.push({ media, node: source });
@@ -88,8 +92,9 @@ export function connectedProvider(node) {
     return provider;
   }
   // The Director and the Storyboard take the AI provider of the Context Connector on their "context" input.
-  if (node.comfyClass === "NGH3Director" || node.comfyClass === "NGStoryboard") {
-    const connector = upstreamNode(node.graph, node.inputs?.find((input) => input.name === "context"));
+  if (node.comfyClass === "NGH3Director" || node.comfyClass === "NGStoryboard"
+      || (node.comfyClass === "MiniMaxH3_DirectorUnified" && node.widgets?.find((w) => w.name === "job")?.value === "project plan")) {
+    const connector = upstreamNode(node.graph, node.inputs?.find((input) => input.name === "context" || input.name === "job.context"));
     return connector ? connectedProvider(connector) : null;
   }
   return null;

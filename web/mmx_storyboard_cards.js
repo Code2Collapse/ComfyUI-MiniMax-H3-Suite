@@ -21,7 +21,8 @@ import {
 import { mountPanel } from "./c2c_ui/index.js";
 
 const SCRIPT_NODES = new Set(["MiniMaxH3_ScriptSplit", "MiniMaxH3_MultishotSampler"]);
-const DIRECTOR_NODES = new Set(["MiniMaxH3_Director", "MiniMaxH3_DirectorAllInOne"]);
+const DIRECTOR_NODES = new Set(["MiniMaxH3_Director", "MiniMaxH3_DirectorAllInOne", "MiniMaxH3_DirectorUnified"]);
+const UNIFIED_STORYBOARD_JOBS = new Set(["timeline to sampler", "finished video (all-in-one)"]);
 const ST_KEY = "_mmxShotCards";
 const STYLE_ID = "mmx-shot-cards-v1";
 
@@ -167,7 +168,8 @@ function buildDom(node) {
   };
   node[ST_KEY] = st;
 
-  const targetWidget = () => widgetByName(node, isDirector ? "timeline_data" : "script");
+  const targetWidget = () => widgetByName(node, isDirector ? "timeline_data" : "script")
+    || (node.comfyClass === "MiniMaxH3_DirectorUnified" ? widgetByName(node, "job.timeline_data") : null);
 
   const pullFromWidget = () => {
     if (st.writing) return;
@@ -372,7 +374,26 @@ app.registerExtension({
     const origCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const r = origCreated?.apply(this, arguments);
-      buildDom(this);
+      const syncUnified = () => {
+        if (name !== "MiniMaxH3_DirectorUnified") { buildDom(this); return; }
+        const job = widgetByName(this, "job")?.value;
+        if (UNIFIED_STORYBOARD_JOBS.has(job)) {
+          buildDom(this);
+          if (this[ST_KEY]?.root) this[ST_KEY].root.style.display = "";
+        } else if (this[ST_KEY]?.root) {
+          this[ST_KEY].root.style.display = "none";
+        }
+      };
+      if (name === "MiniMaxH3_DirectorUnified") {
+        const jw = widgetByName(this, "job");
+        if (jw && !jw.__mmxScHooked) {
+          jw.__mmxScHooked = true;
+          const orig = jw.callback;
+          jw.callback = function (...a) { const res = orig?.apply(this, a); syncUnified(); return res; };
+        }
+      }
+      syncUnified();
+      queueMicrotask(syncUnified);
       if ((this.size?.[0] || 0) < 380) this.size[0] = 380;
       return r;
     };

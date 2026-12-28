@@ -6,9 +6,24 @@
  */
 
 const linkArr = (l) => Array.isArray(l);
+const origin = (l) => (linkArr(l) ? l[1] : l?.origin_id);
+const oslot = (l) => (linkArr(l) ? l[2] : l?.origin_slot);
+const setOslot = (l, v) => { if (linkArr(l)) l[2] = v; else l.origin_slot = v; };
 const target = (l) => (linkArr(l) ? l[3] : l?.target_id);
 const tslot = (l) => (linkArr(l) ? l[4] : l?.target_slot);
 const setTslot = (l, v) => { if (linkArr(l)) l[4] = v; else l.target_slot = v; };
+
+function renameByMap(name, map) {
+  if (!name || !map) return name;
+  if (Object.prototype.hasOwnProperty.call(map, name)) return map[name];
+  for (const [k, v] of Object.entries(map)) {
+    if (k.endsWith(".*") && v.endsWith(".*")) {
+      const kp = k.slice(0, -1), vp = v.slice(0, -1);
+      if (name.startsWith(kp)) return vp + name.slice(kp.length);
+    }
+  }
+  return name;
+}
 
 /** @returns {"migrated"|"problem"} */
 export function migrateNode(node, row, links) {
@@ -25,6 +40,13 @@ export function migrateNode(node, row, links) {
     names = row.old_widget_ids;
     if (vals.length < names.length) return "problem";
   }
+  const outMap = row.output_slots || null;
+  if (outMap && Array.isArray(node.outputs)) {
+    for (let i = 0; i < node.outputs.length; i++) {
+      const linked = (node.outputs[i]?.links || []).length > 0;
+      if (linked && !Object.prototype.hasOwnProperty.call(outMap, String(i))) return "problem";
+    }
+  }
   const move = row.move_last || [];
   if (names) {
     const saved = new Map(names.map((n, i) => [n, vals[i]]));
@@ -38,6 +60,28 @@ export function migrateNode(node, row, links) {
       ? row.new_widget_order
       : names.filter((n) => !move.includes(n)).concat(move);
     node.widgets_values = order.map((n) => (saved.has(n) ? saved.get(n) : (row.defaults || {})[n]));
+  } else if (row.dynamic_combo_prepend) {
+    const key = row.dynamic_combo_prepend;
+    const jobVal = row.set_inputs?.[key];
+    if (Array.isArray(vals) && jobVal !== undefined && vals[0] !== jobVal) {
+      node.widgets_values = [jobVal, ...vals];
+    } else if (node.widgets_values && typeof node.widgets_values === "object" && !Array.isArray(node.widgets_values)) {
+      const nextObj = {};
+      for (const [k, v] of Object.entries(node.widgets_values)) nextObj[renameByMap(k, row.rename_inputs)] = v;
+      for (const [k, v] of Object.entries(row.set_inputs || {})) nextObj[k] = v;
+      node.widgets_values = nextObj;
+    }
+  }
+  if (Array.isArray(node.inputs) && row.rename_inputs) {
+    for (const inp of node.inputs) {
+      if (!inp) continue;
+      const nn = renameByMap(inp.name, row.rename_inputs);
+      if (nn !== inp.name) {
+        if (inp.widget && inp.widget.name === inp.name) inp.widget.name = nn;
+        if (inp.label === inp.name) inp.label = nn;
+        inp.name = nn;
+      }
+    }
   }
   if (Array.isArray(node.inputs) && Array.isArray(row.new_widget_order)) {
     const rank = (inp) => {
@@ -61,6 +105,22 @@ export function migrateNode(node, row, links) {
       if (l && target(l) === node.id && remap.has(tslot(l))) setTslot(l, remap.get(tslot(l)));
     }
     node.inputs = next;
+  }
+  if (outMap) {
+    const newOuts = (row.new_outputs || []).map((o) => ({ name: o.name, type: o.type, links: null }));
+    const old = Array.isArray(node.outputs) ? node.outputs : [];
+    old.forEach((o, i) => {
+      const j = outMap[String(i)];
+      if (j === undefined || !newOuts[j]) return;
+      newOuts[j] = { ...o, name: newOuts[j].name, type: newOuts[j].type, slot_index: j };
+      if (newOuts[j].label === o.name) delete newOuts[j].label;
+    });
+    for (const l of Array.isArray(links) ? links : []) {
+      if (l && origin(l) === node.id && Object.prototype.hasOwnProperty.call(outMap, String(oslot(l)))) {
+        setOslot(l, outMap[String(oslot(l))]);
+      }
+    }
+    node.outputs = newOuts;
   }
   node.type = row.new_node_id;
   if (node.properties && node.properties["Node name for S&R"] === row.old_node_id) {

@@ -131,9 +131,69 @@ function attach(node) {
   nodes.set(follow, refresh); follow();
 }
 
+const UNIFIED_STUDIO_JOBS = new Set(["project plan", "finished video"]);
+const UNIFIED_OUTPUTS = {
+  "project plan": new Set(["result", "chunks"]),
+  "timeline to sampler": new Set(["model", "positive", "latent", "audio", "fps", "width", "height", "length", "prompt", "retake_info"]),
+  "finished video": new Set(["video", "images", "audio", "render_warnings", "plan", "plan_warnings"]),
+  "finished video (all-in-one)": new Set(["images", "audio", "prompt"]),
+};
+
+function syncUnifiedOutputs(node) {
+  if (node?.comfyClass !== "MiniMaxH3_DirectorUnified") return;
+  const job = node.widgets?.find((w) => w.name === "job")?.value;
+  const keep = UNIFIED_OUTPUTS[job];
+  if (!keep) return;
+  const hiddenOut = new Set();
+  (node.outputs || []).forEach((o, i) => {
+    const linked = Array.isArray(o?.links) && o.links.length > 0;
+    if (!linked && !keep.has(o?.name)) hiddenOut.add(i);
+  });
+  node.__mmxUnifiedHiddenOut = hiddenOut;
+  // Nodes 2.0 index-safe DOM hiding
+  if (globalThis.LiteGraph?.vueNodesMode || globalThis.app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled") === true) {
+    const el = document.querySelector(`.lg-node[data-node-id="${CSS.escape(String(node.id))}"]`);
+    if (el) {
+      for (const keyEl of el.querySelectorAll("[data-slot-key]")) {
+        const m = /^(.*)-out-(\d+)$/.exec(keyEl.dataset?.slotKey || "");
+        if (!m || m[1] !== String(node.id)) continue;
+        const row = keyEl.closest(".lg-slot");
+        if (row) row.style.display = hiddenOut.has(Number(m[2])) ? "none" : "";
+      }
+    }
+  }
+  node.setDirtyCanvas?.(true, true);
+}
+
 app.registerExtension({
   name: "mmxd.ng.director_studio",
-  nodeCreated(node) { if (["NGH3Director", "NGDirectorStudio"].includes(node.comfyClass)) attach(node); },
+  nodeCreated(node) {
+    if (["NGH3Director", "NGDirectorStudio"].includes(node.comfyClass)) { attach(node); return; }
+    if (node.comfyClass === "MiniMaxH3_DirectorUnified") {
+      const sync = () => {
+        const job = node.widgets?.find((w) => w.name === "job")?.value;
+        const wantStudio = UNIFIED_STUDIO_JOBS.has(job);
+        const dom = node.widgets?.find((w) => w.name === "h3_director");
+        if (wantStudio) {
+          if (!dom) attach(node);
+          else if (dom.element) dom.element.style.display = "";
+        } else if (dom?.element) {
+          dom.element.style.display = "none";
+        }
+        syncUnifiedOutputs(node);
+      };
+      const jw = node.widgets?.find((w) => w.name === "job");
+      if (jw && !jw.__mmxStudioHooked) {
+        jw.__mmxStudioHooked = true;
+        const orig = jw.callback;
+        jw.callback = function (...a) { const r = orig?.apply(this, a); sync(); return r; };
+      }
+      const origCfg = node.onConfigure;
+      node.onConfigure = function (...a) { const r = origCfg?.apply(this, a); queueMicrotask(sync); return r; };
+      sync();
+      queueMicrotask(sync);
+    }
+  },
   loadedGraphNode() { nodes.forEach((refresh) => refresh()); },
 });
 document.addEventListener("ng-context-changed", () => nodes.forEach((_refresh, follow) => follow()));

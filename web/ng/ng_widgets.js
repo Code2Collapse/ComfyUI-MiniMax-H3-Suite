@@ -42,7 +42,15 @@ export function contextId(widgets, media) {
 }
 
 export function values(node) {
-  return Object.fromEntries((node.widgets || []).filter((w) => w.name).map((w) => [w.name, w.value]));
+  const out = {};
+  for (const w of node.widgets || []) {
+    if (!w.name) continue;
+    out[w.name] = w.value;
+    if (node?.comfyClass === "MiniMaxH3_DirectorUnified" && w.name.startsWith("job.")) {
+      out[w.name.slice(4)] = w.value;
+    }
+  }
+  return out;
 }
 
 export function analysisFingerprint(media,widgets) {
@@ -64,10 +72,14 @@ export function noteChange() {
 }
 
 export function applyValues(node, changes) {
+  const unified = node?.comfyClass === "MiniMaxH3_DirectorUnified";
   for (const widget of node.widgets || []) {
-    if (!(widget.name in changes)) continue;
+    const key = (widget.name in changes)
+      ? widget.name
+      : (unified && widget.name?.startsWith("job.") && (widget.name.slice(4) in changes) ? widget.name.slice(4) : null);
+    if (!key) continue;
     const old = widget.value;
-    widget.value = changes[widget.name];
+    widget.value = changes[key];
     widget.callback?.(widget.value);
     // the hook ComfyUI's own widgets call: it drops a "missing model" mark once another file is chosen
     node.onWidgetChanged?.(widget.name, widget.value, old, widget);

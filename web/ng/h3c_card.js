@@ -105,7 +105,8 @@ function attach(node, media) {
   let source = null, controller = null, removed = false, timer = null;
 
   const say = (text, warn = false) => { S.status = text; S.statusWarn = warn; render(); };
-  const directors = () => downstreamNodes(node).filter((entry) => entry.comfyClass === "NGH3Director").map((entry) => values(entry));
+  const directors = () => downstreamNodes(node).filter((entry) => entry.comfyClass === "NGH3Director"
+    || (entry.comfyClass === "MiniMaxH3_DirectorUnified" && entry.widgets?.find((w) => w.name === "job")?.value === "project plan")).map((entry) => values(entry));
   // Cards earlier in the graph keep their ID and name (a loaded workflow); a pasted card, or a preset loaded here, gives way.
   function keepOwnIdentity(all = false) {
     const nodes = node.graph?._nodes || [], at = nodes.indexOf(node);

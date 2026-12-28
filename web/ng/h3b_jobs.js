@@ -84,7 +84,8 @@ export function boardJobs({ S, node, app, api, pictures, change, render, flash, 
 
   // The Director that shares this node's Context Connector (or the only one in the graph).
   function director() {
-    const directors = (G()?._nodes || []).filter((n) => n.comfyClass === "NGH3Director");
+    const directors = (G()?._nodes || []).filter((n) => n.comfyClass === "NGH3Director"
+      || (n.comfyClass === "MiniMaxH3_DirectorUnified" && n.widgets?.find((w) => w.name === "job")?.value === "project plan"));
     const source = connector();
     return directors.find((d) => source && upstreamNode(d.graph, d.inputs?.find((i) => i.name === "context")) === source)
       || (directors.length === 1 ? directors[0] : null);
