@@ -16,28 +16,28 @@ const CSS = `
 :root,
 .c2c-ui,
 .c2c-ui-editor {
-  --cu-ground: var(--c2c-bg3, #08070a);
-  --cu-sunken: var(--c2c-bg2, #0d0b10);
-  --cu-panel: var(--c2c-panelBg, #141117);
-  --cu-raised: var(--c2c-surface0, #1a151d);
-  --cu-edge: var(--c2c-surface1, #2b2129);
+  --cu-ground: var(--c2c-bg3, #060508);
+  --cu-sunken: var(--c2c-bg2, #09070b);
+  --cu-panel: var(--c2c-panelBg, #110e14);
+  --cu-raised: var(--c2c-surface0, #18131b);
+  --cu-edge: var(--c2c-surface1, #2b2028);
   --cu-edge-strong: var(--c2c-surface2, #3d2c36);
   --cu-ink: var(--c2c-fg, #f5f0f2);
-  --cu-ink-soft: var(--c2c-sub, #bfb6c2);
-  --cu-ink-dim: var(--c2c-dim, #928996);
-  --cu-accent: var(--c2c-mauve, #e11d48);
+  --cu-ink-soft: var(--c2c-sub, #b8abb1);
+  --cu-ink-dim: var(--c2c-dim, #8e7f87);
+  --cu-accent: var(--c2c-mauve, #f43f5e);
   --cu-accent-hover: var(--c2c-accentLink, #ff4d6a);
   --cu-on-accent: #ffffff;
-  --cu-ok: var(--c2c-ok, #6ec99b);
-  --cu-warn: var(--c2c-yellow, #e2b86b);
+  --cu-ok: var(--c2c-ok, #52c48c);
+  --cu-warn: var(--c2c-yellow, #d4a65a);
   --cu-danger: var(--c2c-red, #ff2a4b);
-  --cu-series-1: var(--c2c-mauve, #e11d48);
-  --cu-series-2: #ff4d6a;
+  --cu-series-1: var(--c2c-mauve, #f43f5e);
+  --cu-series-2: #be123c;
   --cu-series-3: var(--c2c-red, #ff2a4b);
   --cu-series-4: #fb7185;
-  --cu-series-5: #fda4af;
-  --cu-series-6: var(--c2c-ok, #6ec99b);
-  /* Lone Wolf Obsidian (2026-12-14): system font stacks only - no web-font downloads */
+  --cu-series-5: #9f6b7a;
+  --cu-series-6: var(--c2c-ok, #52c48c);
+  /* Obsidian Crimson: system font stacks only - no web-font downloads */
   --cu-font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
   --cu-font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, ui-monospace, monospace;
 }

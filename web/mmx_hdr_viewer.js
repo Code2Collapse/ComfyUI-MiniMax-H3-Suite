@@ -413,7 +413,11 @@ export function openHdrTonemapViewer(node = null) {
     if (st.path) scheduleRender(true);
 }
 
+const HDR_GAIN_EPS_WIDGETS = ["eps"];
+const HDR_GAIN_GUIDE_WIDGETS = ["radius", "guide_eps"];
 const HDR_GAIN_MASK_WIDGETS = ["mask_threshold", "mask_grow_px", "mask_blur_sigma", "sdr_clip_mask"];
+const HDR_GAIN_DUAL_END_WIDGETS = ["black_floor_clean", "shadow_blend_knee", "highlight_color_purity", "shadow_depth"];
+const HDR_GAIN_HEADROOM_WIDGETS = ["highlight_headroom_stops"];
 
 function isPromotedInSubgraph(node, widgetName) {
     try {
@@ -465,14 +469,27 @@ function attachGainMapJoinVisibility(node) {
     const sync = () => {
         const hm = (node.widgets || []).find((w) => w?.name === "hybrid_mode");
         if (!hm) return;
-        const showMask = String(hm.value || "full_gain") !== "full_gain";
-        for (const name of HDR_GAIN_MASK_WIDGETS) {
-            const w = (node.widgets || []).find((x) => x?.name === name);
-            if (w) setWidgetVisible(node, w, showMask);
-        }
+        const mode = String(hm.value || "full_gain");
+        const isDualEnd = mode === "dual_end_32bit_creative";
+        const isModelLight = mode === "model_light";
+        const isMasked = mode === "masked_luminance_only" || mode === "masked_full_color";
+        const toggle = (names, show) => {
+            for (const name of names) {
+                const w = (node.widgets || []).find((x) => x?.name === name);
+                if (w) setWidgetVisible(node, w, show);
+            }
+        };
+        toggle(HDR_GAIN_EPS_WIDGETS, !isDualEnd && !isModelLight);
+        toggle(HDR_GAIN_GUIDE_WIDGETS, !isModelLight);
+        toggle(HDR_GAIN_MASK_WIDGETS, isMasked);
+        toggle(HDR_GAIN_DUAL_END_WIDGETS, isDualEnd);
+        toggle(HDR_GAIN_HEADROOM_WIDGETS, isDualEnd || isModelLight);
         try {
             const sz = node.computeSize?.();
-            if (sz && node.size) node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+            if (sz && node.size) {
+                const vue = !!globalThis.LiteGraph?.vueNodesMode;
+                node.setSize?.([Math.max(node.size[0], sz[0]), vue ? node.size[1] : sz[1]]);
+            }
             node.setDirtyCanvas?.(true, true);
         } catch (_e) { /* ignore */ }
     };
