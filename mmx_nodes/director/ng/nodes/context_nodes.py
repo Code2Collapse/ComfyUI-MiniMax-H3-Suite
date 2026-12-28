@@ -43,10 +43,10 @@ def _identity_inputs():
     return [io.String.Input("context_id", default="", optional=True, advanced=True,
                             tooltip="Persistent identity, assigned when a new card is created."),
             io.String.Input("color", default="", optional=True, advanced=True, tooltip="Optional context colour, #rrggbb."),
-            io.String.Input("content_roles", default="", optional=True, advanced=True),
-            io.String.Input("usage_roles", default="", optional=True, advanced=True),
-            io.String.Input("context_options", default="", optional=True, advanced=True),
-            NGAI.Input("ai_provider", display_name="AI provider", optional=True)]
+            io.String.Input("content_roles", default="", optional=True, advanced=True, tooltip="JSON list, written by the Studio card when several are ticked: what is in it. Empty = the content menu above is used."),
+            io.String.Input("usage_roles", default="", optional=True, advanced=True, tooltip="JSON list, written by the Studio card when several are ticked: what it is used for. Empty = the usage menu above is used."),
+            io.String.Input("context_options", default="", optional=True, advanced=True, tooltip="JSON written by the Studio card: start and end time, control kind, masks, lyrics. Empty = defaults."),
+            NGAI.Input("ai_provider", display_name="AI provider", optional=True, tooltip="Optional H3 AI Loader. It lets the Studio's AI buttons describe this item; the render does not need it.")]
 
 
 def _widget_extras(extras):
@@ -57,8 +57,7 @@ def _widget_extras(extras):
 
 
 def _subject_inputs():
-    return [io.String.Input("subject_ids", default="", optional=True, advanced=True,
-                            tooltip="JSON list of owning Subject context IDs; edited by the card's Subject assignment list.")]
+    return [io.String.Input("subject_ids", default="", optional=True, advanced=True, tooltip="JSON list of owning Subject context IDs; edited by the card's Subject assignment list.")]
 
 
 class NGContextImage(io.ComfyNode):
@@ -66,7 +65,7 @@ class NGContextImage(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGContextImage", display_name="H3 Context Image", category=CATEGORY,
                          description="A picture and what it means: a character, an outfit, a place, a first frame.",
-                         inputs=[io.Combo.Input("image", options=_files(["image"]), upload=io.UploadType.image)] + _common_inputs("image") + _identity_inputs() + _subject_inputs(),
+                         inputs=[io.Combo.Input("image", options=_files(["image"]), upload=io.UploadType.image, tooltip="The picture, from ComfyUI's input folder. Drop or upload a file here.")] + _common_inputs("image") + _identity_inputs() + _subject_inputs(),
                          outputs=[NGContext.Output(display_name="context")])
 
     @classmethod
@@ -84,7 +83,7 @@ class NGContextVideo(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGContextVideo", display_name="H3 Context Video", category=CATEGORY,
                          description="A video reference, a Canny/Pose/Depth control video, or an Inpaint source with a mask on the Control lane.",
-                         inputs=[io.Combo.Input("video", options=_files(["video"]), upload=io.UploadType.video)] + _common_inputs("video") + _identity_inputs() + _subject_inputs(),
+                         inputs=[io.Combo.Input("video", options=_files(["video"]), upload=io.UploadType.video, tooltip="The clip, from ComfyUI's input folder. Drop or upload a file here.")] + _common_inputs("video") + _identity_inputs() + _subject_inputs(),
                          outputs=[NGContext.Output(display_name="context")])
 
     @classmethod
@@ -105,7 +104,7 @@ class NGContextAudio(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGContextAudio", display_name="H3 Context Audio", category=CATEGORY,
                          description="A sound: a character's voice, a song to keep exactly (lock) or copy, a music style.",
-                         inputs=[io.Combo.Input("audio", options=_files(["audio", "video"]), upload=io.UploadType.audio)] + _common_inputs("audio") + [
+                         inputs=[io.Combo.Input("audio", options=_files(["audio", "video"]), upload=io.UploadType.audio, tooltip="The sound, from ComfyUI's input folder. A video file works too: its sound is used.")] + _common_inputs("audio") + [
                              io.String.Input("speaker", default="", tooltip="Voice only: the name of the character who speaks with this voice.")] + _identity_inputs(),
                          outputs=[NGContext.Output(display_name="context")])
 
@@ -125,7 +124,7 @@ class NGContextText(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGContextText", display_name="H3 Context Text (Style & Rules)", category=CATEGORY,
                          description="A note that applies to the whole video: style, camera rules, world.",
-                         inputs=[io.String.Input("text", multiline=True, default="")] + _common_inputs("text") + _identity_inputs() + _subject_inputs(),
+                         inputs=[io.String.Input("text", multiline=True, default="", tooltip="The note itself, for example a visual style, a camera rule or a fact about the world.")] + _common_inputs("text") + _identity_inputs() + _subject_inputs(),
                          outputs=[NGContext.Output(display_name="context")])
 
     @classmethod

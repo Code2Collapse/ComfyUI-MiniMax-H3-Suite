@@ -22,19 +22,17 @@ class NGControlVideo(io.ComfyNode):
                                  io.ModelPatch.Input("model_patch", tooltip="ModelPatchLoader with minimax_h3_fun_controlnet_union."),
                                  io.Vae.Input("vae", tooltip="The H3 video VAE (not the preview VAE)."),
                                  NGResult.Input("sequence", tooltip="H3 Director Output's sequence."),
-                                 io.Int.Input("chunk_index", default=0, min=0, max=9999, advanced=True),
+                                 io.Int.Input("chunk_index", default=0, min=0, max=9999, advanced=True, tooltip="Which render part to prepare, counted from 0. Ignored when loop_chunk is connected."),
                                  NGChunk.Input("loop_chunk", optional=True, tooltip="Start Loop list_item, as on H3 Director Output."),
-                                 io.Float.Input("strength", default=1.0, min=0.0, max=10.0, step=0.01),
-                                 io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0, step=0.001, advanced=True),
-                                 io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0, step=0.001, advanced=True),
+                                 io.Float.Input("strength", default=1.0, min=0.0, max=10.0, step=0.01, tooltip="How strongly the control video steers the part. 0 = off, 1 = normal."),
+                                 io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0, step=0.001, advanced=True, tooltip="When control starts, as a share of the denoising (0 = first step). Not seconds in the video."),
+                                 io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0, step=0.001, advanced=True, tooltip="When control ends, as a share of the denoising (1 = last step). Not seconds in the video."),
                                  io.Image.Input("control_video", optional=True, tooltip="Pose, depth, canny, HED or MLSD frames."),
                                  io.Mask.Input("mask", optional=True, tooltip="1 marks the regions to regenerate (e.g. SAM3 Track to Mask)."),
                                  io.Image.Input("source_video", optional=True, tooltip="The video behind the mask; only read with a mask."),
-                                 io.Combo.Input("mask_shape", options=list(control.MASK_SHAPES), default="box", optional=True,
-                                                tooltip="box: regenerate the mask's bounding box per frame (a new figure of another shape "
+                                 io.Combo.Input("mask_shape", options=list(control.MASK_SHAPES), default="box", optional=True, tooltip="box: regenerate the mask's bounding box per frame (a new figure of another shape "
                                                         "fits in, no grey rim). outline: only the masked shape itself."),
-                                 io.Int.Input("mask_grow", default=16, min=0, max=256, optional=True,
-                                              tooltip="Pixels added around the box or outline.")],
+                                 io.Int.Input("mask_grow", default=16, min=0, max=256, optional=True, tooltip="Pixels added around the box or outline.")],
                          outputs=[io.Model.Output(display_name="model")])
 
     @classmethod
@@ -49,12 +47,14 @@ class NGControlChunk(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGControlChunk", display_name="NG Control Chunk", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[io.Model.Input("model"), NGChunk.Input("chunk"),
-                                 io.ModelPatch.Input("model_patch", optional=True, lazy=True),
-                                 io.Vae.Input("vae", optional=True, lazy=True),
-                                 io.Float.Input("strength", default=1.0, min=0.0, max=10.0),
-                                 io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0),
-                                 io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0)],
+                         description="Applies the H3 ControlNet to one render part. Without a control clip, or at strength 0, the model passes through unchanged.",
+                         inputs=[io.Model.Input("model", tooltip="The H3 model of this render part."),
+                                 NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.ModelPatch.Input("model_patch", optional=True, lazy=True, tooltip="The H3 Fun ControlNet-Union, from ModelPatchLoader. Only needed when the part has a control clip."),
+                                 io.Vae.Input("vae", optional=True, lazy=True, tooltip="The H3 video VAE (not the preview VAE). Only needed when the part has a control clip."),
+                                 io.Float.Input("strength", default=1.0, min=0.0, max=10.0, tooltip="How strongly the control video steers the part. 0 = off, 1 = normal."),
+                                 io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0, tooltip="When control starts, as a share of the denoising (0 = first step). Not seconds in the video."),
+                                 io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0, tooltip="When control ends, as a share of the denoising (1 = last step). Not seconds in the video.")],
                          outputs=[io.Model.Output()])
 
     @classmethod

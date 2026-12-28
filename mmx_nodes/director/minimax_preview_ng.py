@@ -17,7 +17,7 @@ def preview_schema(node_id, display_name, category, optional_vae=False):
         description="TAEHV preview of the complete H3 shot while sampling. "
                     "Connect after the Director model output and attach an H3 TAEHV VAE.",
         inputs=[
-            io.Model.Input("model"),
+            io.Model.Input("model", tooltip="The H3 model on its way to the sampler. It samples the same picture; only the preview is added."),
             io.Vae.Input("vae", optional=optional_vae,
                          tooltip="Connect an H3 TAEHV VAE loaded from taeh3.safetensors. "
                                  "A full video VAE is not supported for live previews."),
@@ -27,7 +27,7 @@ def preview_schema(node_id, display_name, category, optional_vae=False):
             io.Float.Input("preview_fps", default=24.0, min=1.0, max=24.0, step=1.0,
                            tooltip="Display cadence, up to H3's native 24 FPS. "
                                    "The complete shot keeps its original duration."),
-            io.Int.Input("jpeg_quality", default=90, min=50, max=100, step=1),
+            io.Int.Input("jpeg_quality", default=90, min=50, max=100, step=1, tooltip="JPEG quality of the preview pictures. The final video is not affected."),
             io.Int.Input("every_n_steps", default=1, min=1, max=50, step=1,
                          tooltip="Minimum sampler step interval between preview requests."),
             io.Int.Input("max_preview_overhead", default=25, min=0, max=100, step=5,

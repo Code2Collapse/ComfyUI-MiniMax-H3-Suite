@@ -13,7 +13,7 @@ NGInputs = io.Custom("NG_DIRECTOR_INPUT")
 
 def context_group(media, maximum):
     template = io.Autogrow.TemplatePrefix(input=NGContext.Input(media), prefix=media + "_", min=0, max=maximum)
-    return io.Autogrow.Input("context_" + media, template=template, optional=True)
+    return io.Autogrow.Input("context_" + media, template=template, optional=True, tooltip="H3 Context %s nodes. A new socket appears for each one connected; another kind is refused." % media)
 
 
 class NGContextConnector(io.ComfyNode):
@@ -21,18 +21,16 @@ class NGContextConnector(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGContextConnector", display_name="H3 Context Connector", category=CATEGORY,
                          description="Collect H3 models, encoders, VAEs and reusable Context nodes for the Director. AI is optional.",
-                         inputs=[io.Model.Input("model_fl2va", display_name="model", raw_link=True, lazy=True, optional=True),
-                                 io.Model.Input("model_ref2va", display_name="model ref", raw_link=True, lazy=True, optional=True),
-                                 io.Clip.Input("clip", display_name="CLIP", raw_link=True, lazy=True),
-                                 io.Vae.Input("vae", display_name="VAE", raw_link=True, lazy=True),
-                                 io.Vae.Input("audio_vae", display_name="audio VAE", raw_link=True, lazy=True),
-                                 NGAI.Input("ai_provider", display_name="AI provider", optional=True),
+                         inputs=[io.Model.Input("model_fl2va", display_name="model", raw_link=True, lazy=True, optional=True, tooltip="H3 FL2VA model, for text and first/last frame parts. With only one H3 model connected, that one is used for every part."),
+                                 io.Model.Input("model_ref2va", display_name="model ref", raw_link=True, lazy=True, optional=True, tooltip="H3 Ref2VA model, for parts with references. With only one H3 model connected, that one is used for every part."),
+                                 io.Clip.Input("clip", display_name="CLIP", raw_link=True, lazy=True, tooltip="The H3 text encoder."),
+                                 io.Vae.Input("vae", display_name="VAE", raw_link=True, lazy=True, tooltip="The H3 video VAE (not the preview VAE)."),
+                                 io.Vae.Input("audio_vae", display_name="audio VAE", raw_link=True, lazy=True, tooltip="The H3 audio VAE (not the video VAE)."),
+                                 NGAI.Input("ai_provider", display_name="AI provider", optional=True, tooltip="Optional H3 AI Loader. It lets the Studio's AI buttons describe this item; the render does not need it."),
                                  context_group("text", 15), context_group("image", 15),
                                  context_group("video", 15), context_group("audio", 15),
-                                 io.Vae.Input("preview_vae", display_name="preview VAE", raw_link=True, lazy=True, optional=True,
-                                              tooltip="Optional H3 TAEHV VAE (taeh3): H3 Render Sequence shows a live preview of each part; also available at H3 Director Output."),
-                                 io.ModelPatch.Input("model_patch", raw_link=True, lazy=True, optional=True,
-                                                     tooltip="ModelPatchLoader with minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot. Used by control clips on the Studio timeline.")],
+                                 io.Vae.Input("preview_vae", display_name="preview VAE", raw_link=True, lazy=True, optional=True, tooltip="Optional H3 TAEHV VAE (taeh3): H3 Render Sequence shows a live preview of each part; also available at H3 Director Output."),
+                                 io.ModelPatch.Input("model_patch", raw_link=True, lazy=True, optional=True, tooltip="ModelPatchLoader with minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot. Used by control clips on the Studio timeline.")],
                          outputs=[NGInputs.Output(display_name="H3 context")])
 
     @classmethod

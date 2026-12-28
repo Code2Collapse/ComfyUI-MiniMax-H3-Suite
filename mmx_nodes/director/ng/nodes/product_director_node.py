@@ -36,34 +36,26 @@ class NGH3Director(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGH3Director", display_name="H3 Director", category=CATEGORY,
                          description="Plan your project: idea, reusable contexts, editable scenes and timing. Connect Result to H3 Director Output; sampling remains in the downstream graph.",
-                         inputs=[NGInputs.Input("context", display_name="context"),
+                         inputs=[NGInputs.Input("context", display_name="context", tooltip="The output of H3 Context Connector: models, VAEs and context items."),
                                  *NGDirector.define_schema().inputs[:-1],
-                                 io.Combo.Input("style", options=["None", "Cinematic", "Anime", "Documentary", "Photorealistic"], default="None"),
-                                 io.String.Input("prompt_override", multiline=True, default="", optional=True, advanced=True), *sampling_inputs(),
+                                 io.Combo.Input("style", options=["None", "Cinematic", "Anime", "Documentary", "Photorealistic"], default="None", tooltip="A visual style added to the prompt. None adds nothing."),
+                                 io.String.Input("prompt_override", multiline=True, default="", optional=True, advanced=True, tooltip="Your own prompt for every render part. It replaces the written prompts; timing and references stay as planned. Empty = off."),
+                                 *sampling_inputs(),
                                  *turbo_inputs(),
-                                 io.Combo.Input("resize_method", options=list(RESIZE_METHODS), default="crop", advanced=True,
-                                                tooltip="How a first or last frame picture is fitted to the video size."),
-                                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match", advanced=True,
-                                                tooltip="Reference pictures at the video's pixel area (fast) or a 2048 px short edge (more identity, slower)."),
+                                 io.Combo.Input("resize_method", options=list(RESIZE_METHODS), default="crop", advanced=True, tooltip="How a first or last frame picture is fitted to the video size."),
+                                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match", advanced=True, tooltip="Reference pictures at the video's pixel area (fast) or a 2048 px short edge (more identity, slower)."),
                                  # last and optional: API graphs saved before it stay valid (it defaults to on), and the Studio
                                  # repairs the widget order of older UI workflows (js/ng/h3s_node.js, repairInsertedWidgets)
-                                 io.Boolean.Input("resume", default=True, advanced=True, optional=True,
-                                                  tooltip="Keep every finished render part in output/h3-director-resume; after a crash the same "
+                                 io.Boolean.Input("resume", default=True, advanced=True, optional=True, tooltip="Keep every finished render part in output/h3-director-resume; after a crash the same "
                                                           "plan renders only the parts that are missing."),
-                                 io.Boolean.Input("resume_delete_done", default=True, advanced=True, optional=True,
-                                                  tooltip="Delete the kept render parts as soon as the whole video is put together, so they "
+                                 io.Boolean.Input("resume_delete_done", default=True, advanced=True, optional=True, tooltip="Delete the kept render parts as soon as the whole video is put together, so they "
                                                           "do not fill the disk unseen. Off: they stay for 14 days."),
-                                 io.Float.Input("control_strength", default=1.0, min=0.0, max=10.0, step=0.01, optional=True, advanced=True),
-                                 io.Float.Input("control_start", default=0.0, min=0.0, max=1.0, step=0.001, optional=True, advanced=True,
-                                                tooltip="Start within denoising, not seconds in the video."),
-                                 io.Float.Input("control_end", default=1.0, min=0.0, max=1.0, step=0.001, optional=True, advanced=True,
-                                                tooltip="End within denoising, not seconds in the video."),
-                                 io.String.Input("models", default="", optional=True, advanced=True,
-                                                 tooltip="Files the Studio's Models menu chose for place pictures (JSON); empty: the official names."),
-                                 io.Combo.Input("output", options=["video", "images"], default="video", optional=True,
-                                                tooltip="Video, or one picture per shot (text to image, or a First frame picture changed as the shot says)."),
-                                 io.Boolean.Input("spectrum", default=False, optional=True, advanced=True,
-                                                  tooltip="With Turbo off: the Spectrum pack forecasts some sampling steps (about a third "
+                                 io.Float.Input("control_strength", default=1.0, min=0.0, max=10.0, step=0.01, optional=True, advanced=True, tooltip="How strongly the control video steers the part. 0 = off, 1 = normal."),
+                                 io.Float.Input("control_start", default=0.0, min=0.0, max=1.0, step=0.001, optional=True, advanced=True, tooltip="Start within denoising, not seconds in the video."),
+                                 io.Float.Input("control_end", default=1.0, min=0.0, max=1.0, step=0.001, optional=True, advanced=True, tooltip="End within denoising, not seconds in the video."),
+                                 io.String.Input("models", default="", optional=True, advanced=True, tooltip="Files the Studio's Models menu chose for place pictures (JSON); empty: the official names."),
+                                 io.Combo.Input("output", options=["video", "images"], default="video", optional=True, tooltip="Video, or one picture per shot (text to image, or a First frame picture changed as the shot says)."),
+                                 io.Boolean.Input("spectrum", default=False, optional=True, advanced=True, tooltip="With Turbo off: the Spectrum pack forecasts some sampling steps (about a third "
                                                           "faster at 20 steps). Needs ComfyUI-Spectrum-MiniMax-H3 installed.")],
                          outputs=[NGResult.Output(display_name="result"), NGChunk.Output(display_name="chunks", is_output_list=True)])
 

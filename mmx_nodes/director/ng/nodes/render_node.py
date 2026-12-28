@@ -16,20 +16,21 @@ from .director_node import NGChunk
 
 
 def model_inputs():
-    return [io.Clip.Input("clip", raw_link=True, lazy=True), io.Vae.Input("vae", raw_link=True, lazy=True, display_name="video_vae"),
-            io.Vae.Input("audio_vae", raw_link=True, lazy=True),
-            io.Model.Input("model_fl2va", raw_link=True, lazy=True, optional=True),
-            io.Model.Input("model_ref2va", raw_link=True, lazy=True, optional=True)]
+    return [io.Clip.Input("clip", raw_link=True, lazy=True, tooltip="The H3 text encoder."),
+            io.Vae.Input("vae", raw_link=True, lazy=True, display_name="video_vae", tooltip="The H3 video VAE (not the preview VAE)."),
+            io.Vae.Input("audio_vae", raw_link=True, lazy=True, tooltip="The H3 audio VAE (not the video VAE)."),
+            io.Model.Input("model_fl2va", raw_link=True, lazy=True, optional=True, tooltip="H3 FL2VA model, for text and first/last frame parts. With only one H3 model connected, that one is used for every part."),
+            io.Model.Input("model_ref2va", raw_link=True, lazy=True, optional=True, tooltip="H3 Ref2VA model, for parts with references. With only one H3 model connected, that one is used for every part.")]
 
 
 def sampling_inputs():
     return [io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff,
-                         control_after_generate=io.ControlAfterGenerate.fixed),
-            io.Int.Input("steps", default=20, min=1, max=100, advanced=True),
-            io.Combo.Input("sampler_name", options=KSampler.SAMPLERS, default="res_multistep", advanced=True),
-            io.Combo.Input("scheduler", options=KSampler.SCHEDULERS, default="simple", advanced=True),
-            io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, advanced=True),
-            io.Float.Input("shift_audio", default=3.0, min=0.01, max=100.0, advanced=True)]
+                         control_after_generate=io.ControlAfterGenerate.fixed, tooltip="Base seed. Each render part adds its own number (part 1 = seed, part 2 = seed + 1)."),
+            io.Int.Input("steps", default=20, min=1, max=100, advanced=True, tooltip="Sampling steps per render part. A turbo LoRA brings its own number."),
+            io.Combo.Input("sampler_name", options=KSampler.SAMPLERS, default="res_multistep", advanced=True, tooltip="Sampler for every render part. A known turbo LoRA brings its own."),
+            io.Combo.Input("scheduler", options=KSampler.SCHEDULERS, default="simple", advanced=True, tooltip="How the noise levels are spread over the steps. A known turbo LoRA brings its own."),
+            io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, advanced=True, tooltip="H3 sigma shift for the picture. Higher spends more of the steps on layout and motion, lower on detail. 12 is the H3 default."),
+            io.Float.Input("shift_audio", default=3.0, min=0.01, max=100.0, advanced=True, tooltip="H3 sigma shift for the sound. 3 is the H3 default.")]
 
 
 def render_outputs():
@@ -51,7 +52,8 @@ class NGRenderSequence(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGRenderSequence", display_name="NG Chunk Sequence", category=CATEGORY + "/Custom loop",
                          description="Connect the Director's chunks and your models. Renders and joins the entire sequence using native sampling, progress and interrupt.",
-                         inputs=[NGChunk.Input("chunks", raw_link=True), *model_inputs(), *sampling_inputs()],
+                         inputs=[NGChunk.Input("chunks", raw_link=True, tooltip="The Director's chunks output: every render part of the project."),
+                                 *model_inputs(), *sampling_inputs()],
                          outputs=render_outputs(), enable_expand=True)
 
     @classmethod
@@ -77,7 +79,9 @@ class NGChunkNoise(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGChunkNoise", display_name="NG Chunk Noise", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[NGChunk.Input("chunk"), io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff)],
+                         description="Noise for one render part: the base seed plus the part's number.",
+                         inputs=[NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff, tooltip="Base seed; the part's number is added to it.")],
                          outputs=[io.Noise.Output()])
 
     @classmethod
@@ -92,7 +96,10 @@ class NGChunkSampling(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGChunkSampling", display_name="NG Chunk Sampling", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[NGChunk.Input("chunk"), io.Model.Input("model"), io.String.Input("settings")],
+                         description="Sampler and noise levels for one render part. A known turbo LoRA brings its own steps, sampler and scheduler.",
+                         inputs=[NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.Model.Input("model", tooltip="The H3 model of this part; the noise levels are read from it."),
+                                 io.String.Input("settings", tooltip="Written by the H3 Director while it renders: the sampling settings as JSON. Do not edit by hand.")],
                          outputs=[io.Sampler.Output(), io.Sigmas.Output()])
 
     @classmethod
@@ -110,8 +117,10 @@ class NGResumeChunk(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGResumeChunk", display_name="NG Resume Chunk", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[NGChunk.Input("chunk"), io.String.Input("settings"),
-                                 io.Latent.Input("sampled", lazy=True, optional=True)],
+                         description="Keeps each finished render part on disk, so the same plan queued again renders only the missing parts.",
+                         inputs=[NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.String.Input("settings", tooltip="Written by the H3 Director while it renders: the sampling settings as JSON. Do not edit by hand."),
+                                 io.Latent.Input("sampled", lazy=True, optional=True, tooltip="The part's sampled latent. Not computed when the finished part is already on disk.")],
                          outputs=[io.Latent.Output()])
 
     @classmethod
@@ -135,8 +144,11 @@ class NGPlaceStill(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGPlaceStill", display_name="NG Place Still", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[NGChunk.Input("chunk"), io.Latent.Input("sampled"), io.Vae.Input("vae"),
-                                 io.String.Input("models", default="", optional=True)],
+                         description="Saves the pictures that later shots take their place from (\"Place like Shot 1\"). The latent passes through unchanged.",
+                         inputs=[NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.Latent.Input("sampled", tooltip="The part's sampled latent. It passes through unchanged."),
+                                 io.Vae.Input("vae", tooltip="The H3 video VAE (not the preview VAE)."),
+                                 io.String.Input("models", default="", optional=True, tooltip="The Studio's model choices for place pictures, as JSON. Empty = the official file names.")],
                          outputs=[io.Latent.Output()])
 
     @classmethod
@@ -152,8 +164,10 @@ class NGTurboLora(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGTurboLora", display_name="NG Turbo LoRA", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[io.Model.Input("model"), io.String.Input("lora_name"),
-                                 io.Float.Input("strength", default=1.0, min=-10.0, max=10.0)],
+                         description="Applies the turbo LoRA and leaves out pieces that do not fit the model; the log names them.",
+                         inputs=[io.Model.Input("model", tooltip="The H3 model that gets the turbo LoRA."),
+                                 io.String.Input("lora_name", tooltip="File name inside ComfyUI's loras folder. A missing file stops the render with a message."),
+                                 io.Float.Input("strength", default=1.0, min=-10.0, max=10.0, tooltip="LoRA strength. 1 = as trained.")],
                          outputs=[io.Model.Output()])
 
     @classmethod

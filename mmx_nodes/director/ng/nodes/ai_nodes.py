@@ -14,8 +14,10 @@ class NGAIRequest(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGAIRequest", display_name="H3 AI Request", category=CATEGORY + "/Technical", is_dev_only=True,
                          is_output_node=True, enable_expand=True,
-                         inputs=[NGAI.Input("ai_provider"), io.Combo.Input("action", options=["analyze", "direct", "write", "build", "storyboard"]),
-                                 io.String.Input("request_json", default="{}")], outputs=[io.String.Output()])
+                         description="Runs one AI request of the Studio (describe, direct, write, build, storyboard). The Studio makes this node itself.",
+                         inputs=[NGAI.Input("ai_provider", tooltip="The H3 AI Loader that answers."),
+                                 io.Combo.Input("action", options=["analyze", "direct", "write", "build", "storyboard"], tooltip="What the Studio asks for: analyze a file, direct, write or build the prompt, or make a storyboard."),
+                                 io.String.Input("request_json", default="{}", tooltip="The request the Studio wrote, as JSON. Do not edit by hand.")], outputs=[io.String.Output()])
 
     @classmethod
     def fingerprint_inputs(cls, ai_provider, action, request_json):
@@ -32,7 +34,8 @@ class NGAICheckEncoder(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGAICheckEncoder", display_name="H3 AI Encoder Check", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[io.Clip.Input("clip")], outputs=[io.Clip.Output()])
+                         description="Stops an AI job at once when the connected text encoder cannot generate text.",
+                         inputs=[io.Clip.Input("clip", tooltip="The text encoder to check. One that cannot generate text stops the AI job with a clear message.")], outputs=[io.Clip.Output()])
 
     @classmethod
     def execute(cls, clip):
@@ -45,7 +48,9 @@ class NGAIReadMedia(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGAIReadMedia", display_name="H3 AI Media", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[io.Combo.Input("media", options=["image", "video", "audio"]), io.String.Input("source")],
+                         description="Loads the picture, video frames or sound that an AI request talks about.",
+                         inputs=[io.Combo.Input("media", options=["image", "video", "audio"], tooltip="What kind of file source is."),
+                                 io.String.Input("source", tooltip="The file to read. A picture is made at most 1024 px; a video gives a few sample frames.")],
                          outputs=[io.Image.Output(), io.Audio.Output()])
 
     @classmethod
@@ -62,7 +67,10 @@ class NGAIResult(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGAIResult", display_name="H3 AI Suggestion", category=CATEGORY + "/Technical", is_dev_only=True,
                          is_output_node=True,
-                         inputs=[io.String.Input("text", force_input=True), io.String.Input("action"), io.String.Input("request_json")],
+                         description="Reads the AI answer and sends it back to the Studio as a suggestion.",
+                         inputs=[io.String.Input("text", force_input=True, tooltip="The answer of the text model."),
+                                 io.String.Input("action", tooltip="The request this text answers (same names as H3 AI Request)."),
+                                 io.String.Input("request_json", tooltip="The request it answers, used to read the reply. Do not edit by hand.")],
                          outputs=[io.String.Output()])
 
     @classmethod

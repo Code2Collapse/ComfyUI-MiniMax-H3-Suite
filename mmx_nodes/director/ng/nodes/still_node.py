@@ -43,7 +43,10 @@ class NGStillLatent(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="NGStillLatent", display_name="NG Still Latent", category=CATEGORY + "/Technical", is_dev_only=True,
-                         inputs=[NGChunk.Input("chunk"), io.Latent.Input("latent"), io.Vae.Input("vae")],
+                         description="Pictures output: swaps the part's clip latent for one frame, with the source picture and edit mask when a shot changes a picture.",
+                         inputs=[NGChunk.Input("chunk", tooltip="One render part, made by the Director: the list_item of the loop."),
+                                 io.Latent.Input("latent", tooltip="The part's clip latent; it is replaced by a single picture frame."),
+                                 io.Vae.Input("vae", tooltip="The H3 video VAE (not the preview VAE). Encodes the source picture when a shot edits one.")],
                          outputs=[io.Latent.Output()])
 
     @classmethod
@@ -65,7 +68,10 @@ class NGStillCollect(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="NGStillCollect", display_name="NG Still Collect", category=CATEGORY + "/Technical", is_dev_only=True,
                          is_input_list=True,
-                         inputs=[io.Latent.Input("latents"), NGChunk.Input("chunks"), io.Vae.Input("vae")],
+                         description="Pictures output: decodes every picture, keeps the source outside the edit mask and saves to input/h3-director-stills.",
+                         inputs=[io.Latent.Input("latents", tooltip="One sampled latent per picture, from the end of the loop."),
+                                 NGChunk.Input("chunks", tooltip="The Director's render parts, in the same order as the latents."),
+                                 io.Vae.Input("vae", tooltip="The H3 video VAE (not the preview VAE).")],
                          outputs=[io.Image.Output(display_name="images"), io.Audio.Output(display_name="audio"),
                                   io.String.Output(display_name="warnings")])
 

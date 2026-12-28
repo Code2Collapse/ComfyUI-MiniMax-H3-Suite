@@ -37,6 +37,8 @@ GPL-3.0 node pack (see `LICENSE`) for MiniMax H3 production workflows (V3 `io.Co
 
 ## Nodes
 
+Full list with every setting explained: [`NODE_REFERENCE.md`](NODE_REFERENCE.md).
+
 Every node shows its stage, its run status and H3 errors in plain English. That status follows the node inside (nested) subgraphs too: the server names such a node `outer:inner`, and the root graph alone never finds it.
 
 | Node | Role |
@@ -1689,3 +1691,4 @@ Outputs are unchanged: measured bit-identical against the previous code.
 - **2026-12-28 H3 Identity Fusion says when a setting is not used (L9.672):** `identity_on_expression` and `plate_on_expression` only work with an `expression_mask` (mouth / eyes). Without one the node ignored them silently; the report now says so. Rendering is unchanged.
 - **2026-12-28 Half speed in H3 Frame Handles (L9.672):** new optional `repeat_frames` (default 1 = off). 2 shows every frame twice, so H3 places fast mouth movement on the right frame more often: on one 92-frame shot (one seed, no LoRA, no ControlNet) the mouth timing match rose from r 0.930 to 0.944 and the actor's closed-mouth frames kept closed from 44 to 46 of 47. H3 then works on twice as many frames (time and memory). Wire `handles` to `undo_handles` of a second Frame Handles to get normal speed back. Also new, experimental: `handle_side` = `split (1 head, rest tail)`, meant to keep the first plate frame clear of frozen handle frames.
 - (L9.672, 2026-12-28) H3 Identity Fusion, for replacing a mouth, face or head: new last inputs `performance_video` (which reference video gives the lip timing; until now always <Video 1>, the original plate) and `other_videos_on_expression` (turn the original plate down on the replaced area). Defaults change nothing. Fixed: with an open and a closed picture plus `lip_motion_json`, closed-lip frames no longer weaken the closed picture; `reference_guidance` no longer amplifies the plate's own mouth when an expression mask is used; the tara modes now warn when frame counts do not match instead of switching off silently; RoPE alignment never treats a picture as a video. UNIT TESTED on CPU, including a tiny real H3 model.
+- (L10.13, 2026-12-28) New [`NODE_REFERENCE.md`](NODE_REFERENCE.md): every one of the 257 nodes with its settings, defaults and outputs. The last 121 inputs without a description, all on the Director nodes, now have one, and 13 technical nodes say what they do. Inputs, defaults and results are unchanged.
