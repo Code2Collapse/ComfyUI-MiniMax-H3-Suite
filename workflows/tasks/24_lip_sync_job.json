@@ -1,8 +1,8 @@
 {
   "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
   "revision": 0,
-  "last_node_id": 54,
-  "last_link_id": 125,
+  "last_node_id": 56,
+  "last_link_id": 129,
   "nodes": [
     {
       "id": 5,
@@ -79,10 +79,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# 24 - Lip sync director as a job (Task Mode)\n\nMakes ONE person in a plate speak a NEW soundtrack: the face is regenerated to follow the sound, the person stays who they are, the movie carries the new sound.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *New soundtrack*: the sound to speak (core Load Audio). It starts at the first frame; longer is cut, shorter padded with silence (H3 Media Conform says which).\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the NEW soundtrack.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How closely the mouth follows the sound is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been."
+        "# 24 - Lip sync director as a job (Task Mode)\n\nMakes ONE person in a plate speak a NEW soundtrack: the face is regenerated to follow the sound, the person stays who they are, the movie carries the new sound.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *New soundtrack*: the sound to speak (core Load Audio). It starts at the first frame; longer is cut, shorter padded with silence (H3 Media Conform says which).\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the NEW soundtrack.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How closely the mouth follows the sound is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Settings (L9.680)**\n- Crop 1.2, edit mask 14 px / 2 frames larger, `beta` schedule. Normal speed: half speed would slow the new sound too, and that is untested."
       ],
       "widgets_values_named": {
-        "text": "# 24 - Lip sync director as a job (Task Mode)\n\nMakes ONE person in a plate speak a NEW soundtrack: the face is regenerated to follow the sound, the person stays who they are, the movie carries the new sound.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *New soundtrack*: the sound to speak (core Load Audio). It starts at the first frame; longer is cut, shorter padded with silence (H3 Media Conform says which).\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the NEW soundtrack.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How closely the mouth follows the sound is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been."
+        "text": "# 24 - Lip sync director as a job (Task Mode)\n\nMakes ONE person in a plate speak a NEW soundtrack: the face is regenerated to follow the sound, the person stays who they are, the movie carries the new sound.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *New soundtrack*: the sound to speak (core Load Audio). It starts at the first frame; longer is cut, shorter padded with silence (H3 Media Conform says which).\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the NEW soundtrack.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How closely the mouth follows the sound is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Settings (L9.680)**\n- Crop 1.2, edit mask 14 px / 2 frames larger, `beta` schedule. Normal speed: half speed would slow the new sound too, and that is untested."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -506,8 +506,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 16,
-          "lastNodeId": 54,
-          "lastLinkId": 125,
+          "lastNodeId": 56,
+          "lastLinkId": 129,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -879,7 +879,8 @@
                   8,
                   18,
                   39,
-                  73
+                  73,
+                  127
                 ]
               }
             ],
@@ -1160,9 +1161,9 @@
                 "name": "head_room_masks",
                 "type": "MASK",
                 "links": [
-                  21,
                   27,
-                  45
+                  45,
+                  126
                 ]
               }
             ],
@@ -1171,7 +1172,7 @@
             },
             "widgets_values": [
               "combined",
-              1.5,
+              1.2,
               0,
               32,
               1,
@@ -1181,7 +1182,7 @@
             ],
             "widgets_values_named": {
               "mode": "combined",
-              "mode.crop_scale": 1.5,
+              "mode.crop_scale": 1.2,
               "mode.aspect_ratio": 0,
               "divisible_by": 32,
               "upscale_megapixels": 1,
@@ -1482,7 +1483,7 @@
                 "name": "mask",
                 "shape": 7,
                 "type": "MASK",
-                "link": 21
+                "link": 128
               },
               {
                 "localized_name": "audio_mode",
@@ -1881,12 +1882,12 @@
               "Node name for S&R": "BasicScheduler"
             },
             "widgets_values": [
-              "simple",
+              "beta",
               20,
               1
             ],
             "widgets_values_named": {
-              "scheduler": "simple",
+              "scheduler": "beta",
               "steps": 20,
               "denoise": 1
             }
@@ -1958,11 +1959,11 @@
               "Node name for S&R": "MiniMaxH3_LegalScheduler"
             },
             "widgets_values": [
-              "simple",
+              "beta",
               1
             ],
             "widgets_values_named": {
-              "scheduler": "simple",
+              "scheduler": "beta",
               "denoise": 1
             },
             "color": "#12132f",
@@ -2249,7 +2250,7 @@
                 "name": "cropped_masks",
                 "shape": 7,
                 "type": "MASK",
-                "link": 45
+                "link": 129
               },
               {
                 "localized_name": "feather",
@@ -4828,6 +4829,228 @@
             },
             "color": "#12132f",
             "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 55,
+            "type": "MiniMaxH3_MaskToLatentSpace",
+            "pos": [
+              4094,
+              2412
+            ],
+            "size": [
+              320,
+              300
+            ],
+            "flags": {},
+            "order": 37,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "masks",
+                "name": "masks",
+                "type": "MASK",
+                "link": 126
+              },
+              {
+                "localized_name": "vae",
+                "name": "vae",
+                "shape": 7,
+                "type": "VAE",
+                "link": 127
+              },
+              {
+                "localized_name": "compression",
+                "name": "compression",
+                "type": "COMFY_DYNAMICCOMBO_V3",
+                "widget": {
+                  "name": "compression"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "spatial_method",
+                "name": "spatial_method",
+                "type": "COMBO",
+                "widget": {
+                  "name": "spatial_method"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "temporal_method",
+                "name": "temporal_method",
+                "type": "COMBO",
+                "widget": {
+                  "name": "temporal_method"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_spatial",
+                "name": "grow_spatial",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_spatial"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_temporal",
+                "name": "grow_temporal",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_temporal"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_tokens",
+                "name": "grow_tokens",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_tokens"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "coverage_threshold",
+                "name": "coverage_threshold",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "coverage_threshold"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "protect_threshold",
+                "name": "protect_threshold",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "protect_threshold"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "protect_strength",
+                "name": "protect_strength",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "protect_strength"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "links": [
+                  128
+                ]
+              },
+              {
+                "localized_name": "report",
+                "name": "report",
+                "type": "STRING",
+                "links": null
+              }
+            ],
+            "title": "Edit mask on H3's grid (14 px, 2 frames more)",
+            "properties": {
+              "Node name for S&R": "MiniMaxH3_MaskToLatentSpace"
+            },
+            "widgets_values": [
+              "auto",
+              "max",
+              "max",
+              14,
+              2,
+              0,
+              0.05,
+              0.15,
+              1
+            ],
+            "widgets_values_named": {
+              "compression": "auto",
+              "spatial_method": "max",
+              "temporal_method": "max",
+              "grow_spatial": 14,
+              "grow_temporal": 2,
+              "grow_tokens": 0,
+              "coverage_threshold": 0.05,
+              "protect_threshold": 0.15,
+              "protect_strength": 1
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 56,
+            "type": "GrowMask",
+            "pos": [
+              6041,
+              2832
+            ],
+            "size": [
+              320,
+              110
+            ],
+            "flags": {},
+            "order": 38,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "link": 45
+              },
+              {
+                "localized_name": "expand",
+                "name": "expand",
+                "type": "INT",
+                "widget": {
+                  "name": "expand"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "tapered_corners",
+                "name": "tapered_corners",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "tapered_corners"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "MASK",
+                "name": "MASK",
+                "type": "MASK",
+                "links": [
+                  129
+                ]
+              }
+            ],
+            "title": "Paste mask 14 px larger (same as the edit mask)",
+            "properties": {
+              "cnr_id": "comfy-core",
+              "ver": "0.39.0",
+              "Node name for S&R": "GrowMask"
+            },
+            "widgets_values": [
+              14,
+              false
+            ],
+            "widgets_values_named": {
+              "expand": 14,
+              "tapered_corners": false
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
           }
         ],
         "groups": [
@@ -5050,14 +5273,6 @@
             "type": "AUDIO"
           },
           {
-            "id": 21,
-            "origin_id": 10,
-            "origin_slot": 4,
-            "target_id": 16,
-            "target_slot": 4,
-            "type": "MASK"
-          },
-          {
             "id": 22,
             "origin_id": 13,
             "origin_slot": 0,
@@ -5237,8 +5452,8 @@
             "id": 45,
             "origin_id": 10,
             "origin_slot": 4,
-            "target_id": 27,
-            "target_slot": 3,
+            "target_id": 56,
+            "target_slot": 0,
             "type": "MASK"
           },
           {
@@ -5768,6 +5983,38 @@
             "target_id": 10,
             "target_slot": 11,
             "type": "C2C_VIDEO"
+          },
+          {
+            "id": 126,
+            "origin_id": 10,
+            "origin_slot": 4,
+            "target_id": 55,
+            "target_slot": 0,
+            "type": "MASK"
+          },
+          {
+            "id": 127,
+            "origin_id": 3,
+            "origin_slot": 0,
+            "target_id": 55,
+            "target_slot": 1,
+            "type": "VAE"
+          },
+          {
+            "id": 128,
+            "origin_id": 55,
+            "origin_slot": 0,
+            "target_id": 16,
+            "target_slot": 4,
+            "type": "MASK"
+          },
+          {
+            "id": 129,
+            "origin_id": 56,
+            "origin_slot": 0,
+            "target_id": 27,
+            "target_slot": 3,
+            "type": "MASK"
           }
         ],
         "extra": {}

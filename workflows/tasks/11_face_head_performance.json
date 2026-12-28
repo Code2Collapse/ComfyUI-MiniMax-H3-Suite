@@ -1,8 +1,8 @@
 {
  "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
  "revision": 0,
- "last_node_id": 31,
- "last_link_id": 52,
+ "last_node_id": 35,
+ "last_link_id": 66,
  "nodes": [
   {
    "id": 1,
@@ -175,7 +175,8 @@
      "links": [
       8,
       18,
-      39
+      39,
+      63
      ]
     }
    ],
@@ -229,8 +230,7 @@
      "type": "VAE",
      "links": [
       9,
-      19,
-      41
+      19
      ]
     }
    ],
@@ -347,7 +347,7 @@
      "name": "audio",
      "type": "AUDIO",
      "links": [
-      20
+      65
      ]
     },
     {
@@ -657,9 +657,7 @@
      "name": "cropped_images",
      "type": "IMAGE",
      "links": [
-      6,
-      14,
-      17
+      53
      ]
     },
     {
@@ -688,9 +686,8 @@
      "name": "head_room_masks",
      "type": "MASK",
      "links": [
-      21,
-      27,
-      45
+      45,
+      54
      ]
     }
    ],
@@ -699,7 +696,7 @@
    },
    "widgets_values": [
     "combined",
-    1.5,
+    1.2,
     0,
     32,
     1,
@@ -709,7 +706,7 @@
    ],
    "widgets_values_named": {
     "mode": "combined",
-    "mode.crop_scale": 1.5,
+    "mode.crop_scale": 1.2,
     "mode.aspect_ratio": 0,
     "divisible_by": 32,
     "upscale_megapixels": 1,
@@ -739,7 +736,7 @@
      "localized_name": "image",
      "name": "image",
      "type": "IMAGE",
-     "link": 6
+     "link": 55
     }
    ],
    "outputs": [
@@ -901,7 +898,7 @@
      "name": "ref_videos.ref_video_1",
      "shape": 7,
      "type": "IMAGE",
-     "link": 14
+     "link": 57
     },
     {
      "localized_name": "ref_video_2",
@@ -1170,7 +1167,7 @@
      "localized_name": "images",
      "name": "images",
      "type": "IMAGE",
-     "link": 17
+     "link": 56
     },
     {
      "localized_name": "video_vae",
@@ -1190,14 +1187,14 @@
      "name": "audio",
      "shape": 7,
      "type": "AUDIO",
-     "link": 20
+     "link": null
     },
     {
      "localized_name": "mask",
      "name": "mask",
      "shape": 7,
      "type": "MASK",
-     "link": 21
+     "link": 64
     },
     {
      "localized_name": "audio_mode",
@@ -1344,7 +1341,7 @@
      "localized_name": "replacement_mask",
      "name": "replacement_mask",
      "type": "MASK",
-     "link": 27
+     "link": 58
     },
     {
      "localized_name": "expression_mask",
@@ -1502,7 +1499,7 @@
     "Node name for S&R": "MiniMaxH3_IdentityFusion"
    },
    "widgets_values": [
-    true,
+    false,
     1,
     0,
     0.6,
@@ -1516,7 +1513,7 @@
     false
    ],
    "widgets_values_named": {
-    "enabled": true,
+    "enabled": false,
     "identity_inside": 1,
     "identity_outside": 0,
     "identity_on_expression": 0.6,
@@ -1595,12 +1592,12 @@
     "Node name for S&R": "BasicScheduler"
    },
    "widgets_values": [
-    "simple",
+    "beta",
     20,
     1
    ],
    "widgets_values_named": {
-    "scheduler": "simple",
+    "scheduler": "beta",
     "steps": 20,
     "denoise": 1
    }
@@ -1672,11 +1669,11 @@
     "Node name for S&R": "MiniMaxH3_LegalScheduler"
    },
    "widgets_values": [
-    "simple",
+    "beta",
     1
    ],
    "widgets_values_named": {
-    "scheduler": "simple",
+    "scheduler": "beta",
     "denoise": 1
    },
    "color": "#12132f",
@@ -1868,8 +1865,7 @@
      "name": "output",
      "type": "LATENT",
      "links": [
-      38,
-      40
+      38
      ]
     },
     {
@@ -1917,54 +1913,12 @@
      "name": "IMAGE",
      "type": "IMAGE",
      "links": [
-      42
+      59
      ]
     }
    ],
    "properties": {
     "Node name for S&R": "VAEDecode"
-   }
-  },
-  {
-   "id": 26,
-   "type": "VAEDecodeAudio",
-   "pos": [
-    2461.072186279297,
-    116
-   ],
-   "size": [
-    164.2388671875,
-    46
-   ],
-   "flags": {},
-   "order": 25,
-   "mode": 0,
-   "inputs": [
-    {
-     "localized_name": "samples",
-     "name": "samples",
-     "type": "LATENT",
-     "link": 40
-    },
-    {
-     "localized_name": "vae",
-     "name": "vae",
-     "type": "VAE",
-     "link": 41
-    }
-   ],
-   "outputs": [
-    {
-     "localized_name": "AUDIO",
-     "name": "AUDIO",
-     "type": "AUDIO",
-     "links": [
-      50
-     ]
-    }
-   ],
-   "properties": {
-    "Node name for S&R": "VAEDecodeAudio"
    }
   },
   {
@@ -1986,7 +1940,7 @@
      "localized_name": "cropped_images",
      "name": "cropped_images",
      "type": "IMAGE",
-     "link": 42
+     "link": 61
     },
     {
      "localized_name": "original_images",
@@ -2005,7 +1959,7 @@
      "name": "cropped_masks",
      "shape": 7,
      "type": "MASK",
-     "link": 45
+     "link": 66
     },
     {
      "localized_name": "feather",
@@ -2206,7 +2160,7 @@
      "name": "audio",
      "shape": 7,
      "type": "AUDIO",
-     "link": 50
+     "link": 65
     },
     {
      "localized_name": "fps",
@@ -2375,13 +2329,562 @@
    "outputs": [],
    "properties": {},
    "widgets_values": [
-    "# 11 - Face / head replacement and expression / performance transfer\n\n**Models** (official Comfy-Org files; the loaders carry their download links): ref2va, Qwen3-VL, video + audio VAE.\n\n**Checkpoint variants**: the bf16 checkpoints work in the same loaders (pick them in the list); the Turbo LoRA (4-step ref2v / 8-step fl2v) cuts the steps - set the scheduler steps to match.\n\n**Inputs**: the plate, a HEAD (or face) mask video, <Picture 1> the new face; optionally a driving performance video (<Video 2>) to take expression and mouth from.\n\n**Controls**: identity change, performance kept: H3 Identity Fusion Controller steers identity inside the replacement mask only (experimental; strengths per region); the plate's sound is kept so the mouth follows it. Performance transfer: enable the two driving nodes and name <Video 2> in the prompt. head_size_mode on Subject Crop for a different head size.\n\n**Output**: the plate with the new face / head, plate sound, MP4.\n\n**Limits**: the plate length must be 17k+5 frames (124, 141, ... - Source AV Latent refuses others and names the nearest); crop sizes are on the 32 px grid; the identity inside the mask is the model's choice (soft). Identity Fusion is experimental (owner benchmark pending).\n\n**Status**: built in ComfyUI's own front end and validated by the server (only missing model / media files reported). NOT run on H3 weights on the build machine - starting values follow core's H3 templates (res_multistep, simple, 20 steps, guider cfg 1). Guide: workflows/tasks/README.md."
+    "# 11 - Face / head replacement and expression / performance transfer\n\n**Models** (official Comfy-Org files; the loaders carry their download links): ref2va, Qwen3-VL, video + audio VAE.\n\n**Checkpoint variants**: the bf16 checkpoints work in the same loaders (pick them in the list); the Turbo LoRA (4-step ref2v / 8-step fl2v) cuts the steps - set the scheduler steps to match.\n\n**Inputs**: the plate, a HEAD (or face) mask video, <Picture 1> the new face; optionally a driving performance video (<Video 2>) to take expression and mouth from.\n\n**Controls**: identity change, performance kept: H3 Identity Fusion Controller steers identity inside the replacement mask only (experimental; strengths per region); the plate's sound is kept so the mouth follows it. Performance transfer: enable the two driving nodes and name <Video 2> in the prompt. head_size_mode on Subject Crop for a different head size.\n\n**Output**: the plate with the new face / head, plate sound, MP4.\n\n**Limits**: the plate length must be 17k+5 frames (124, 141, ... - Source AV Latent refuses others and names the nearest); crop sizes are on the 32 px grid; the identity inside the mask is the model's choice (soft). Identity Fusion is experimental (owner benchmark pending).\n\n**Status**: built in ComfyUI's own front end and validated by the server (only missing model / media files reported). NOT run on H3 weights on the build machine - starting values follow core's H3 templates (res_multistep, simple, 20 steps, guider cfg 1). Guide: workflows/tasks/README.md.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. \n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This workflow itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
    ],
    "widgets_values_named": {
-    "text": "# 11 - Face / head replacement and expression / performance transfer\n\n**Models** (official Comfy-Org files; the loaders carry their download links): ref2va, Qwen3-VL, video + audio VAE.\n\n**Checkpoint variants**: the bf16 checkpoints work in the same loaders (pick them in the list); the Turbo LoRA (4-step ref2v / 8-step fl2v) cuts the steps - set the scheduler steps to match.\n\n**Inputs**: the plate, a HEAD (or face) mask video, <Picture 1> the new face; optionally a driving performance video (<Video 2>) to take expression and mouth from.\n\n**Controls**: identity change, performance kept: H3 Identity Fusion Controller steers identity inside the replacement mask only (experimental; strengths per region); the plate's sound is kept so the mouth follows it. Performance transfer: enable the two driving nodes and name <Video 2> in the prompt. head_size_mode on Subject Crop for a different head size.\n\n**Output**: the plate with the new face / head, plate sound, MP4.\n\n**Limits**: the plate length must be 17k+5 frames (124, 141, ... - Source AV Latent refuses others and names the nearest); crop sizes are on the 32 px grid; the identity inside the mask is the model's choice (soft). Identity Fusion is experimental (owner benchmark pending).\n\n**Status**: built in ComfyUI's own front end and validated by the server (only missing model / media files reported). NOT run on H3 weights on the build machine - starting values follow core's H3 templates (res_multistep, simple, 20 steps, guider cfg 1). Guide: workflows/tasks/README.md."
+    "text": "# 11 - Face / head replacement and expression / performance transfer\n\n**Models** (official Comfy-Org files; the loaders carry their download links): ref2va, Qwen3-VL, video + audio VAE.\n\n**Checkpoint variants**: the bf16 checkpoints work in the same loaders (pick them in the list); the Turbo LoRA (4-step ref2v / 8-step fl2v) cuts the steps - set the scheduler steps to match.\n\n**Inputs**: the plate, a HEAD (or face) mask video, <Picture 1> the new face; optionally a driving performance video (<Video 2>) to take expression and mouth from.\n\n**Controls**: identity change, performance kept: H3 Identity Fusion Controller steers identity inside the replacement mask only (experimental; strengths per region); the plate's sound is kept so the mouth follows it. Performance transfer: enable the two driving nodes and name <Video 2> in the prompt. head_size_mode on Subject Crop for a different head size.\n\n**Output**: the plate with the new face / head, plate sound, MP4.\n\n**Limits**: the plate length must be 17k+5 frames (124, 141, ... - Source AV Latent refuses others and names the nearest); crop sizes are on the 32 px grid; the identity inside the mask is the model's choice (soft). Identity Fusion is experimental (owner benchmark pending).\n\n**Status**: built in ComfyUI's own front end and validated by the server (only missing model / media files reported). NOT run on H3 weights on the build machine - starting values follow core's H3 templates (res_multistep, simple, 20 steps, guider cfg 1). Guide: workflows/tasks/README.md.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. \n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This workflow itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
    },
    "color": "#432",
    "bgcolor": "#653"
+  },
+  {
+   "id": 32,
+   "type": "MiniMaxH3_FrameHandles",
+   "pos": [
+    322.798828125,
+    1776
+   ],
+   "size": [
+    320,
+    330
+   ],
+   "flags": {},
+   "order": 31,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 53
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": null
+    },
+    {
+     "localized_name": "undo_handles",
+     "name": "undo_handles",
+     "shape": 7,
+     "type": "STRING",
+     "link": null
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "shape": 7,
+     "type": "MASK",
+     "link": 54
+    },
+    {
+     "localized_name": "handle_frames",
+     "name": "handle_frames",
+     "type": "INT",
+     "widget": {
+      "name": "handle_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "padding_mode",
+     "name": "padding_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "padding_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "handle_side",
+     "name": "handle_side",
+     "type": "COMBO",
+     "widget": {
+      "name": "handle_side"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "widget": {
+      "name": "fps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "pad_style",
+     "name": "pad_style",
+     "type": "COMBO",
+     "widget": {
+      "name": "pad_style"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "repeat_frames",
+     "name": "repeat_frames",
+     "type": "INT",
+     "widget": {
+      "name": "repeat_frames"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      55,
+      56,
+      57
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": null
+    },
+    {
+     "localized_name": "frame_count",
+     "name": "frame_count",
+     "type": "INT",
+     "links": null
+    },
+    {
+     "localized_name": "report",
+     "name": "report",
+     "type": "STRING",
+     "links": null
+    },
+    {
+     "localized_name": "handles",
+     "name": "handles",
+     "type": "STRING",
+     "links": [
+      60
+     ]
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "type": "MASK",
+     "links": [
+      58,
+      62
+     ]
+    }
+   ],
+   "title": "Half speed for H3 (every frame twice)",
+   "properties": {
+    "Node name for S&R": "MiniMaxH3_FrameHandles"
+   },
+   "widgets_values": [
+    0,
+    "H3 (17n+5)",
+    "tail",
+    24,
+    "repeat (hold frame)",
+    2
+   ],
+   "widgets_values_named": {
+    "handle_frames": 0,
+    "padding_mode": "H3 (17n+5)",
+    "handle_side": "tail",
+    "fps": 24,
+    "pad_style": "repeat (hold frame)",
+    "repeat_frames": 2
+   },
+   "color": "#12132f",
+   "bgcolor": "#0c0d23"
+  },
+  {
+   "id": 33,
+   "type": "MiniMaxH3_FrameHandles",
+   "pos": [
+    2461.072186279297,
+    1776
+   ],
+   "size": [
+    320,
+    330
+   ],
+   "flags": {},
+   "order": 32,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 59
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": null
+    },
+    {
+     "localized_name": "undo_handles",
+     "name": "undo_handles",
+     "shape": 7,
+     "type": "STRING",
+     "link": 60
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "shape": 7,
+     "type": "MASK",
+     "link": null
+    },
+    {
+     "localized_name": "handle_frames",
+     "name": "handle_frames",
+     "type": "INT",
+     "widget": {
+      "name": "handle_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "padding_mode",
+     "name": "padding_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "padding_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "handle_side",
+     "name": "handle_side",
+     "type": "COMBO",
+     "widget": {
+      "name": "handle_side"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "widget": {
+      "name": "fps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "pad_style",
+     "name": "pad_style",
+     "type": "COMBO",
+     "widget": {
+      "name": "pad_style"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "repeat_frames",
+     "name": "repeat_frames",
+     "type": "INT",
+     "widget": {
+      "name": "repeat_frames"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      61
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": null
+    },
+    {
+     "localized_name": "frame_count",
+     "name": "frame_count",
+     "type": "INT",
+     "links": null
+    },
+    {
+     "localized_name": "report",
+     "name": "report",
+     "type": "STRING",
+     "links": null
+    },
+    {
+     "localized_name": "handles",
+     "name": "handles",
+     "type": "STRING",
+     "links": null
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "type": "MASK",
+     "links": null
+    }
+   ],
+   "title": "Back to normal speed",
+   "properties": {
+    "Node name for S&R": "MiniMaxH3_FrameHandles"
+   },
+   "widgets_values": [
+    0,
+    "H3 (17n+5)",
+    "tail",
+    24,
+    "repeat (hold frame)",
+    1
+   ],
+   "widgets_values_named": {
+    "handle_frames": 0,
+    "padding_mode": "H3 (17n+5)",
+    "handle_side": "tail",
+    "fps": 24,
+    "pad_style": "repeat (hold frame)",
+    "repeat_frames": 1
+   },
+   "color": "#12132f",
+   "bgcolor": "#0c0d23"
+  },
+  {
+   "id": 34,
+   "type": "MiniMaxH3_MaskToLatentSpace",
+   "pos": [
+    813,
+    1776
+   ],
+   "size": [
+    320,
+    300
+   ],
+   "flags": {},
+   "order": 33,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "masks",
+     "name": "masks",
+     "type": "MASK",
+     "link": 62
+    },
+    {
+     "localized_name": "vae",
+     "name": "vae",
+     "shape": 7,
+     "type": "VAE",
+     "link": 63
+    },
+    {
+     "localized_name": "compression",
+     "name": "compression",
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "compression"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spatial_method",
+     "name": "spatial_method",
+     "type": "COMBO",
+     "widget": {
+      "name": "spatial_method"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "temporal_method",
+     "name": "temporal_method",
+     "type": "COMBO",
+     "widget": {
+      "name": "temporal_method"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "grow_spatial",
+     "name": "grow_spatial",
+     "type": "INT",
+     "widget": {
+      "name": "grow_spatial"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "grow_temporal",
+     "name": "grow_temporal",
+     "type": "INT",
+     "widget": {
+      "name": "grow_temporal"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "grow_tokens",
+     "name": "grow_tokens",
+     "type": "INT",
+     "widget": {
+      "name": "grow_tokens"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "coverage_threshold",
+     "name": "coverage_threshold",
+     "type": "FLOAT",
+     "widget": {
+      "name": "coverage_threshold"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "protect_threshold",
+     "name": "protect_threshold",
+     "type": "FLOAT",
+     "widget": {
+      "name": "protect_threshold"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "protect_strength",
+     "name": "protect_strength",
+     "type": "FLOAT",
+     "widget": {
+      "name": "protect_strength"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "type": "MASK",
+     "links": [
+      64
+     ]
+    },
+    {
+     "localized_name": "report",
+     "name": "report",
+     "type": "STRING",
+     "links": null
+    }
+   ],
+   "title": "Edit mask on H3's grid (14 px, 2 frames more)",
+   "properties": {
+    "Node name for S&R": "MiniMaxH3_MaskToLatentSpace"
+   },
+   "widgets_values": [
+    "auto",
+    "max",
+    "max",
+    14,
+    2,
+    0,
+    0.05,
+    0.15,
+    1
+   ],
+   "widgets_values_named": {
+    "compression": "auto",
+    "spatial_method": "max",
+    "temporal_method": "max",
+    "grow_spatial": 14,
+    "grow_temporal": 2,
+    "grow_tokens": 0,
+    "coverage_threshold": 0.05,
+    "protect_threshold": 0.15,
+    "protect_strength": 1
+   },
+   "color": "#12132f",
+   "bgcolor": "#0c0d23"
+  },
+  {
+   "id": 35,
+   "type": "GrowMask",
+   "pos": [
+    2760,
+    2226
+   ],
+   "size": [
+    320,
+    110
+   ],
+   "flags": {},
+   "order": 33,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "type": "MASK",
+     "link": 45
+    },
+    {
+     "localized_name": "expand",
+     "name": "expand",
+     "type": "INT",
+     "widget": {
+      "name": "expand"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "tapered_corners",
+     "name": "tapered_corners",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "tapered_corners"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": [
+      66
+     ]
+    }
+   ],
+   "title": "Paste mask 14 px larger (same as the edit mask)",
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.39.0",
+    "Node name for S&R": "GrowMask"
+   },
+   "widgets_values": [
+    14,
+    false
+   ],
+   "widgets_values_named": {
+    "expand": 14,
+    "tapered_corners": false
+   },
+   "color": "#12132f",
+   "bgcolor": "#0c0d23"
   }
  ],
  "links": [
@@ -2426,14 +2929,6 @@
    "MASK"
   ],
   [
-   6,
-   10,
-   0,
-   11,
-   0,
-   "IMAGE"
-  ],
-  [
    15,
    14,
    0,
@@ -2474,14 +2969,6 @@
    "IMAGE"
   ],
   [
-   14,
-   10,
-   0,
-   13,
-   7,
-   "IMAGE"
-  ],
-  [
    16,
    15,
    0,
@@ -2514,14 +3001,6 @@
    "INT"
   ],
   [
-   17,
-   10,
-   0,
-   16,
-   0,
-   "IMAGE"
-  ],
-  [
    18,
    3,
    0,
@@ -2536,22 +3015,6 @@
    16,
    2,
    "VAE"
-  ],
-  [
-   20,
-   6,
-   1,
-   16,
-   3,
-   "AUDIO"
-  ],
-  [
-   21,
-   10,
-   4,
-   16,
-   4,
-   "MASK"
   ],
   [
    22,
@@ -2592,14 +3055,6 @@
    18,
    1,
    "CONDITIONING"
-  ],
-  [
-   27,
-   10,
-   4,
-   18,
-   2,
-   "MASK"
   ],
   [
    28,
@@ -2698,30 +3153,6 @@
    "VAE"
   ],
   [
-   40,
-   24,
-   0,
-   26,
-   0,
-   "LATENT"
-  ],
-  [
-   41,
-   4,
-   0,
-   26,
-   1,
-   "VAE"
-  ],
-  [
-   42,
-   25,
-   0,
-   27,
-   0,
-   "IMAGE"
-  ],
-  [
    43,
    6,
    0,
@@ -2741,8 +3172,8 @@
    45,
    10,
    4,
-   27,
-   3,
+   35,
+   0,
    "MASK"
   ],
   [
@@ -2778,14 +3209,6 @@
    "IMAGE"
   ],
   [
-   50,
-   26,
-   0,
-   29,
-   1,
-   "AUDIO"
-  ],
-  [
    51,
    6,
    2,
@@ -2800,6 +3223,118 @@
    30,
    0,
    "VIDEO"
+  ],
+  [
+   53,
+   10,
+   0,
+   32,
+   0,
+   "IMAGE"
+  ],
+  [
+   54,
+   10,
+   4,
+   32,
+   3,
+   "MASK"
+  ],
+  [
+   55,
+   32,
+   0,
+   11,
+   0,
+   "IMAGE"
+  ],
+  [
+   56,
+   32,
+   0,
+   16,
+   0,
+   "IMAGE"
+  ],
+  [
+   57,
+   32,
+   0,
+   13,
+   7,
+   "IMAGE"
+  ],
+  [
+   58,
+   32,
+   5,
+   18,
+   2,
+   "MASK"
+  ],
+  [
+   59,
+   25,
+   0,
+   33,
+   0,
+   "IMAGE"
+  ],
+  [
+   60,
+   32,
+   4,
+   33,
+   2,
+   "STRING"
+  ],
+  [
+   61,
+   33,
+   0,
+   27,
+   0,
+   "IMAGE"
+  ],
+  [
+   62,
+   32,
+   5,
+   34,
+   0,
+   "MASK"
+  ],
+  [
+   63,
+   3,
+   0,
+   34,
+   1,
+   "VAE"
+  ],
+  [
+   64,
+   34,
+   0,
+   16,
+   4,
+   "MASK"
+  ],
+  [
+   65,
+   6,
+   1,
+   29,
+   1,
+   "AUDIO"
+  ],
+  [
+   66,
+   35,
+   0,
+   27,
+   3,
+   "MASK"
   ]
  ],
  "groups": [

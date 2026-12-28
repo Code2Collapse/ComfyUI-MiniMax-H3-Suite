@@ -1,8 +1,8 @@
 {
   "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
   "revision": 0,
-  "last_node_id": 59,
-  "last_link_id": 143,
+  "last_node_id": 63,
+  "last_link_id": 159,
   "nodes": [
     {
       "id": 5,
@@ -142,10 +142,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# 23 - Head swap as a job (Task Mode)\n\nReplaces ONE head (face and hair) through a whole plate, keeping the performance.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the first frame with the new head (workflow 03).\n- *New head*: a picture of the new head and hair.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `head:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n- `decision` / `candidate`: approve the anchor.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- A much bigger or smaller head: Subject Crop's head_size_mode (workflow 11) inside.\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been."
+        "# 23 - Head swap as a job (Task Mode)\n\nReplaces ONE head (face and hair) through a whole plate, keeping the performance.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the first frame with the new head (workflow 03).\n- *New head*: a picture of the new head and hair.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `head:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n- `decision` / `candidate`: approve the anchor.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- A much bigger or smaller head: Subject Crop's head_size_mode (workflow 11) inside.\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
       ],
       "widgets_values_named": {
-        "text": "# 23 - Head swap as a job (Task Mode)\n\nReplaces ONE head (face and hair) through a whole plate, keeping the performance.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the first frame with the new head (workflow 03).\n- *New head*: a picture of the new head and hair.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `head:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n- `decision` / `candidate`: approve the anchor.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- A much bigger or smaller head: Subject Crop's head_size_mode (workflow 11) inside.\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been."
+        "text": "# 23 - Head swap as a job (Task Mode)\n\nReplaces ONE head (face and hair) through a whole plate, keeping the performance.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the first frame with the new head (workflow 03).\n- *New head*: a picture of the new head and hair.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `head:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n- `decision` / `candidate`: approve the anchor.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- A much bigger or smaller head: Subject Crop's head_size_mode (workflow 11) inside.\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -785,8 +785,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 17,
-          "lastNodeId": 59,
-          "lastLinkId": 143,
+          "lastNodeId": 63,
+          "lastLinkId": 159,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1238,7 +1238,8 @@
                   8,
                   18,
                   39,
-                  71
+                  71,
+                  154
                 ]
               }
             ],
@@ -1488,9 +1489,7 @@
                 "name": "cropped_images",
                 "type": "IMAGE",
                 "links": [
-                  6,
-                  17,
-                  130
+                  144
                 ]
               },
               {
@@ -1519,9 +1518,8 @@
                 "name": "head_room_masks",
                 "type": "MASK",
                 "links": [
-                  21,
-                  27,
-                  45
+                  45,
+                  145
                 ]
               }
             ],
@@ -1530,7 +1528,7 @@
             },
             "widgets_values": [
               "combined",
-              1.5,
+              1.2,
               0,
               32,
               1,
@@ -1540,7 +1538,7 @@
             ],
             "widgets_values_named": {
               "mode": "combined",
-              "mode.crop_scale": 1.5,
+              "mode.crop_scale": 1.2,
               "mode.aspect_ratio": 0,
               "divisible_by": 32,
               "upscale_megapixels": 1,
@@ -1570,7 +1568,7 @@
                 "localized_name": "image",
                 "name": "image",
                 "type": "IMAGE",
-                "link": 6
+                "link": 146
               }
             ],
             "outputs": [
@@ -1662,7 +1660,7 @@
                 "name": "ref_videos.ref_video_1",
                 "shape": 7,
                 "type": "IMAGE",
-                "link": 130
+                "link": 148
               },
               {
                 "localized_name": "ref_video_audio_1",
@@ -1814,7 +1812,7 @@
                 "localized_name": "images",
                 "name": "images",
                 "type": "IMAGE",
-                "link": 17
+                "link": 147
               },
               {
                 "localized_name": "video_vae",
@@ -1834,14 +1832,14 @@
                 "name": "audio",
                 "shape": 7,
                 "type": "AUDIO",
-                "link": 67
+                "link": null
               },
               {
                 "localized_name": "mask",
                 "name": "mask",
                 "shape": 7,
                 "type": "MASK",
-                "link": 21
+                "link": 155
               },
               {
                 "localized_name": "audio_mode",
@@ -1989,7 +1987,7 @@
                 "localized_name": "replacement_mask",
                 "name": "replacement_mask",
                 "type": "MASK",
-                "link": 27
+                "link": 149
               },
               {
                 "localized_name": "expression_mask",
@@ -2147,7 +2145,7 @@
               "Node name for S&R": "MiniMaxH3_IdentityFusion"
             },
             "widgets_values": [
-              true,
+              false,
               1,
               0,
               0.6,
@@ -2161,7 +2159,7 @@
               false
             ],
             "widgets_values_named": {
-              "enabled": true,
+              "enabled": false,
               "identity_inside": 1,
               "identity_outside": 0,
               "identity_on_expression": 0.6,
@@ -2240,12 +2238,12 @@
               "Node name for S&R": "BasicScheduler"
             },
             "widgets_values": [
-              "simple",
+              "beta",
               20,
               1
             ],
             "widgets_values_named": {
-              "scheduler": "simple",
+              "scheduler": "beta",
               "steps": 20,
               "denoise": 1
             }
@@ -2317,11 +2315,11 @@
               "Node name for S&R": "MiniMaxH3_LegalScheduler"
             },
             "widgets_values": [
-              "simple",
+              "beta",
               1
             ],
             "widgets_values_named": {
-              "scheduler": "simple",
+              "scheduler": "beta",
               "denoise": 1
             },
             "color": "#12132f",
@@ -2562,7 +2560,7 @@
                 "name": "IMAGE",
                 "type": "IMAGE",
                 "links": [
-                  42
+                  150
                 ]
               }
             ],
@@ -2589,7 +2587,7 @@
                 "localized_name": "cropped_images",
                 "name": "cropped_images",
                 "type": "IMAGE",
-                "link": 42
+                "link": 152
               },
               {
                 "localized_name": "original_images",
@@ -2608,7 +2606,7 @@
                 "name": "cropped_masks",
                 "shape": 7,
                 "type": "MASK",
-                "link": 45
+                "link": 159
               },
               {
                 "localized_name": "feather",
@@ -3066,7 +3064,7 @@
               "edit (source-driven)",
               -1,
               0,
-              124,
+              90,
               5,
               0,
               0,
@@ -3087,7 +3085,7 @@
               "task": "edit (source-driven)",
               "first": -1,
               "count": 0,
-              "segment_frames": 124,
+              "segment_frames": 90,
               "context": 5,
               "blend": 0,
               "lookbehind": 0,
@@ -3351,7 +3349,8 @@
                 "name": "context_images",
                 "type": "IMAGE",
                 "links": [
-                  78
+                  78,
+                  158
                 ]
               },
               {
@@ -3374,7 +3373,9 @@
                 "type": "STRING",
                 "links": [
                   76,
-                  81
+                  81,
+                  156,
+                  157
                 ]
               },
               {
@@ -3395,9 +3396,7 @@
                 "localized_name": "context_latent",
                 "name": "context_latent",
                 "type": "LATENT",
-                "links": [
-                  74
-                ]
+                "links": null
               },
               {
                 "localized_name": "matte_window",
@@ -3497,6 +3496,20 @@
                   "name": "step"
                 },
                 "link": null
+              },
+              {
+                "localized_name": "segment",
+                "name": "segment",
+                "shape": 7,
+                "type": "STRING",
+                "link": 156
+              },
+              {
+                "localized_name": "context_images",
+                "name": "context_images",
+                "shape": 7,
+                "type": "IMAGE",
+                "link": 158
               }
             ],
             "outputs": [
@@ -3533,9 +3546,7 @@
                 "localized_name": "audio",
                 "name": "audio",
                 "type": "AUDIO",
-                "links": [
-                  67
-                ]
+                "links": null
               }
             ],
             "title": "Plate window",
@@ -3625,6 +3636,20 @@
                 "widget": {
                   "name": "step"
                 },
+                "link": null
+              },
+              {
+                "localized_name": "segment",
+                "name": "segment",
+                "shape": 7,
+                "type": "STRING",
+                "link": 157
+              },
+              {
+                "localized_name": "context_images",
+                "name": "context_images",
+                "shape": 7,
+                "type": "IMAGE",
                 "link": null
               }
             ],
@@ -3728,7 +3753,7 @@
                 "name": "context_latent",
                 "shape": 7,
                 "type": "LATENT",
-                "link": 74
+                "link": null
               },
               {
                 "localized_name": "audio_vae",
@@ -5369,6 +5394,555 @@
             },
             "color": "#12132f",
             "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 60,
+            "type": "MiniMaxH3_FrameHandles",
+            "pos": [
+              3807.3692993164063,
+              2412
+            ],
+            "size": [
+              320,
+              330
+            ],
+            "flags": {},
+            "order": 39,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "images",
+                "name": "images",
+                "type": "IMAGE",
+                "link": 144
+              },
+              {
+                "localized_name": "audio",
+                "name": "audio",
+                "shape": 7,
+                "type": "AUDIO",
+                "link": null
+              },
+              {
+                "localized_name": "undo_handles",
+                "name": "undo_handles",
+                "shape": 7,
+                "type": "STRING",
+                "link": null
+              },
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "shape": 7,
+                "type": "MASK",
+                "link": 145
+              },
+              {
+                "localized_name": "handle_frames",
+                "name": "handle_frames",
+                "type": "INT",
+                "widget": {
+                  "name": "handle_frames"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "padding_mode",
+                "name": "padding_mode",
+                "type": "COMBO",
+                "widget": {
+                  "name": "padding_mode"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "handle_side",
+                "name": "handle_side",
+                "type": "COMBO",
+                "widget": {
+                  "name": "handle_side"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "fps",
+                "name": "fps",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "fps"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "pad_style",
+                "name": "pad_style",
+                "type": "COMBO",
+                "widget": {
+                  "name": "pad_style"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "repeat_frames",
+                "name": "repeat_frames",
+                "type": "INT",
+                "widget": {
+                  "name": "repeat_frames"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "images",
+                "name": "images",
+                "type": "IMAGE",
+                "links": [
+                  146,
+                  147,
+                  148
+                ]
+              },
+              {
+                "localized_name": "audio",
+                "name": "audio",
+                "type": "AUDIO",
+                "links": null
+              },
+              {
+                "localized_name": "frame_count",
+                "name": "frame_count",
+                "type": "INT",
+                "links": null
+              },
+              {
+                "localized_name": "report",
+                "name": "report",
+                "type": "STRING",
+                "links": null
+              },
+              {
+                "localized_name": "handles",
+                "name": "handles",
+                "type": "STRING",
+                "links": [
+                  151
+                ]
+              },
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "links": [
+                  149,
+                  153
+                ]
+              }
+            ],
+            "title": "Half speed for H3 (every frame twice)",
+            "properties": {
+              "Node name for S&R": "MiniMaxH3_FrameHandles"
+            },
+            "widgets_values": [
+              0,
+              "H3 (17n+5)",
+              "tail",
+              24,
+              "repeat (hold frame)",
+              2
+            ],
+            "widgets_values_named": {
+              "handle_frames": 0,
+              "padding_mode": "H3 (17n+5)",
+              "handle_side": "tail",
+              "fps": 24,
+              "pad_style": "repeat (hold frame)",
+              "repeat_frames": 2
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 61,
+            "type": "MiniMaxH3_FrameHandles",
+            "pos": [
+              5945.642657470704,
+              2412
+            ],
+            "size": [
+              320,
+              330
+            ],
+            "flags": {},
+            "order": 40,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "images",
+                "name": "images",
+                "type": "IMAGE",
+                "link": 150
+              },
+              {
+                "localized_name": "audio",
+                "name": "audio",
+                "shape": 7,
+                "type": "AUDIO",
+                "link": null
+              },
+              {
+                "localized_name": "undo_handles",
+                "name": "undo_handles",
+                "shape": 7,
+                "type": "STRING",
+                "link": 151
+              },
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "shape": 7,
+                "type": "MASK",
+                "link": null
+              },
+              {
+                "localized_name": "handle_frames",
+                "name": "handle_frames",
+                "type": "INT",
+                "widget": {
+                  "name": "handle_frames"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "padding_mode",
+                "name": "padding_mode",
+                "type": "COMBO",
+                "widget": {
+                  "name": "padding_mode"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "handle_side",
+                "name": "handle_side",
+                "type": "COMBO",
+                "widget": {
+                  "name": "handle_side"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "fps",
+                "name": "fps",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "fps"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "pad_style",
+                "name": "pad_style",
+                "type": "COMBO",
+                "widget": {
+                  "name": "pad_style"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "repeat_frames",
+                "name": "repeat_frames",
+                "type": "INT",
+                "widget": {
+                  "name": "repeat_frames"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "images",
+                "name": "images",
+                "type": "IMAGE",
+                "links": [
+                  152
+                ]
+              },
+              {
+                "localized_name": "audio",
+                "name": "audio",
+                "type": "AUDIO",
+                "links": null
+              },
+              {
+                "localized_name": "frame_count",
+                "name": "frame_count",
+                "type": "INT",
+                "links": null
+              },
+              {
+                "localized_name": "report",
+                "name": "report",
+                "type": "STRING",
+                "links": null
+              },
+              {
+                "localized_name": "handles",
+                "name": "handles",
+                "type": "STRING",
+                "links": null
+              },
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "links": null
+              }
+            ],
+            "title": "Back to normal speed",
+            "properties": {
+              "Node name for S&R": "MiniMaxH3_FrameHandles"
+            },
+            "widgets_values": [
+              0,
+              "H3 (17n+5)",
+              "tail",
+              24,
+              "repeat (hold frame)",
+              1
+            ],
+            "widgets_values_named": {
+              "handle_frames": 0,
+              "padding_mode": "H3 (17n+5)",
+              "handle_side": "tail",
+              "fps": 24,
+              "pad_style": "repeat (hold frame)",
+              "repeat_frames": 1
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 62,
+            "type": "MiniMaxH3_MaskToLatentSpace",
+            "pos": [
+              4297,
+              2412
+            ],
+            "size": [
+              320,
+              300
+            ],
+            "flags": {},
+            "order": 41,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "masks",
+                "name": "masks",
+                "type": "MASK",
+                "link": 153
+              },
+              {
+                "localized_name": "vae",
+                "name": "vae",
+                "shape": 7,
+                "type": "VAE",
+                "link": 154
+              },
+              {
+                "localized_name": "compression",
+                "name": "compression",
+                "type": "COMFY_DYNAMICCOMBO_V3",
+                "widget": {
+                  "name": "compression"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "spatial_method",
+                "name": "spatial_method",
+                "type": "COMBO",
+                "widget": {
+                  "name": "spatial_method"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "temporal_method",
+                "name": "temporal_method",
+                "type": "COMBO",
+                "widget": {
+                  "name": "temporal_method"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_spatial",
+                "name": "grow_spatial",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_spatial"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_temporal",
+                "name": "grow_temporal",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_temporal"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "grow_tokens",
+                "name": "grow_tokens",
+                "type": "INT",
+                "widget": {
+                  "name": "grow_tokens"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "coverage_threshold",
+                "name": "coverage_threshold",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "coverage_threshold"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "protect_threshold",
+                "name": "protect_threshold",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "protect_threshold"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "protect_strength",
+                "name": "protect_strength",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "protect_strength"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "links": [
+                  155
+                ]
+              },
+              {
+                "localized_name": "report",
+                "name": "report",
+                "type": "STRING",
+                "links": null
+              }
+            ],
+            "title": "Edit mask on H3's grid (14 px, 2 frames more)",
+            "properties": {
+              "Node name for S&R": "MiniMaxH3_MaskToLatentSpace"
+            },
+            "widgets_values": [
+              "auto",
+              "max",
+              "max",
+              14,
+              2,
+              0,
+              0.05,
+              0.15,
+              1
+            ],
+            "widgets_values_named": {
+              "compression": "auto",
+              "spatial_method": "max",
+              "temporal_method": "max",
+              "grow_spatial": 14,
+              "grow_temporal": 2,
+              "grow_tokens": 0,
+              "coverage_threshold": 0.05,
+              "protect_threshold": 0.15,
+              "protect_strength": 1
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 63,
+            "type": "GrowMask",
+            "pos": [
+              6244.570471191406,
+              2862
+            ],
+            "size": [
+              320,
+              110
+            ],
+            "flags": {},
+            "order": 42,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "link": 45
+              },
+              {
+                "localized_name": "expand",
+                "name": "expand",
+                "type": "INT",
+                "widget": {
+                  "name": "expand"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "tapered_corners",
+                "name": "tapered_corners",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "tapered_corners"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "MASK",
+                "name": "MASK",
+                "type": "MASK",
+                "links": [
+                  159
+                ]
+              }
+            ],
+            "title": "Paste mask 14 px larger (same as the edit mask)",
+            "properties": {
+              "cnr_id": "comfy-core",
+              "ver": "0.39.0",
+              "Node name for S&R": "GrowMask"
+            },
+            "widgets_values": [
+              14,
+              false
+            ],
+            "widgets_values_named": {
+              "expand": 14,
+              "tapered_corners": false
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
           }
         ],
         "groups": [
@@ -5563,22 +6137,6 @@
             "type": "IMAGE"
           },
           {
-            "id": 6,
-            "origin_id": 10,
-            "origin_slot": 0,
-            "target_id": 11,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
-            "id": 17,
-            "origin_id": 10,
-            "origin_slot": 0,
-            "target_id": 16,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
             "id": 18,
             "origin_id": 3,
             "origin_slot": 0,
@@ -5593,22 +6151,6 @@
             "target_id": 16,
             "target_slot": 2,
             "type": "VAE"
-          },
-          {
-            "id": 67,
-            "origin_id": 37,
-            "origin_slot": 4,
-            "target_id": 16,
-            "target_slot": 3,
-            "type": "AUDIO"
-          },
-          {
-            "id": 21,
-            "origin_id": 10,
-            "origin_slot": 4,
-            "target_id": 16,
-            "target_slot": 4,
-            "type": "MASK"
           },
           {
             "id": 22,
@@ -5649,14 +6191,6 @@
             "target_id": 18,
             "target_slot": 1,
             "type": "CONDITIONING"
-          },
-          {
-            "id": 27,
-            "origin_id": 10,
-            "origin_slot": 4,
-            "target_id": 18,
-            "target_slot": 2,
-            "type": "MASK"
           },
           {
             "id": 28,
@@ -5763,14 +6297,6 @@
             "type": "VAE"
           },
           {
-            "id": 42,
-            "origin_id": 25,
-            "origin_slot": 0,
-            "target_id": 27,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
             "id": 65,
             "origin_id": 37,
             "origin_slot": 0,
@@ -5790,8 +6316,8 @@
             "id": 45,
             "origin_id": 10,
             "origin_slot": 4,
-            "target_id": 27,
-            "target_slot": 3,
+            "target_id": 63,
+            "target_slot": 0,
             "type": "MASK"
           },
           {
@@ -5928,14 +6454,6 @@
             "origin_slot": 0,
             "target_id": 39,
             "target_slot": 2,
-            "type": "LATENT"
-          },
-          {
-            "id": 74,
-            "origin_id": 36,
-            "origin_slot": 8,
-            "target_id": 39,
-            "target_slot": 4,
             "type": "LATENT"
           },
           {
@@ -6323,14 +6841,6 @@
             "type": "IMAGE"
           },
           {
-            "id": 130,
-            "origin_id": 10,
-            "origin_slot": 0,
-            "target_id": 13,
-            "target_slot": 6,
-            "type": "IMAGE"
-          },
-          {
             "id": 131,
             "origin_id": 36,
             "origin_slot": 7,
@@ -6433,6 +6943,134 @@
             "target_id": 10,
             "target_slot": 11,
             "type": "C2C_VIDEO"
+          },
+          {
+            "id": 144,
+            "origin_id": 10,
+            "origin_slot": 0,
+            "target_id": 60,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 145,
+            "origin_id": 10,
+            "origin_slot": 4,
+            "target_id": 60,
+            "target_slot": 3,
+            "type": "MASK"
+          },
+          {
+            "id": 146,
+            "origin_id": 60,
+            "origin_slot": 0,
+            "target_id": 11,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 147,
+            "origin_id": 60,
+            "origin_slot": 0,
+            "target_id": 16,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 148,
+            "origin_id": 60,
+            "origin_slot": 0,
+            "target_id": 13,
+            "target_slot": 6,
+            "type": "IMAGE"
+          },
+          {
+            "id": 149,
+            "origin_id": 60,
+            "origin_slot": 5,
+            "target_id": 18,
+            "target_slot": 2,
+            "type": "MASK"
+          },
+          {
+            "id": 150,
+            "origin_id": 25,
+            "origin_slot": 0,
+            "target_id": 61,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 151,
+            "origin_id": 60,
+            "origin_slot": 4,
+            "target_id": 61,
+            "target_slot": 2,
+            "type": "STRING"
+          },
+          {
+            "id": 152,
+            "origin_id": 61,
+            "origin_slot": 0,
+            "target_id": 27,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 153,
+            "origin_id": 60,
+            "origin_slot": 5,
+            "target_id": 62,
+            "target_slot": 0,
+            "type": "MASK"
+          },
+          {
+            "id": 154,
+            "origin_id": 3,
+            "origin_slot": 0,
+            "target_id": 62,
+            "target_slot": 1,
+            "type": "VAE"
+          },
+          {
+            "id": 155,
+            "origin_id": 62,
+            "origin_slot": 0,
+            "target_id": 16,
+            "target_slot": 4,
+            "type": "MASK"
+          },
+          {
+            "id": 156,
+            "origin_id": 36,
+            "origin_slot": 5,
+            "target_id": 37,
+            "target_slot": 6,
+            "type": "STRING"
+          },
+          {
+            "id": 157,
+            "origin_id": 36,
+            "origin_slot": 5,
+            "target_id": 38,
+            "target_slot": 6,
+            "type": "STRING"
+          },
+          {
+            "id": 158,
+            "origin_id": 36,
+            "origin_slot": 2,
+            "target_id": 37,
+            "target_slot": 7,
+            "type": "IMAGE"
+          },
+          {
+            "id": 159,
+            "origin_id": 63,
+            "origin_slot": 0,
+            "target_id": 27,
+            "target_slot": 3,
+            "type": "MASK"
           }
         ],
         "extra": {}

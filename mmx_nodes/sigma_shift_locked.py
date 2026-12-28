@@ -60,6 +60,12 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
                                extra_dict={"c2c_show_if": {"ratio_lock": [True]}},
                                tooltip="Video/audio shift ratio used when ratio_lock is on. Default 4 = the trained "
                                        "12/3 pair."),
+                # L9.680, appended last
+                io.Combo.Input("step_signal", options=["as loaded", "fp32 (exact)"], default="as loaded", optional=True,
+                               tooltip="How exactly H3 is told the noise level of each step. The full bf16 checkpoint "
+                                       "rounds it, by up to more than the change from one step to the next. fp32 (exact) "
+                                       "removes that rounding for about 1 GB more memory per block while it runs. The "
+                                       "pruned checkpoints are exact already. Experimental: not compared in a render yet."),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Clone of the model with the patched video/audio sigma shifts. "
@@ -77,6 +83,7 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
         shift_audio,
         ratio_lock=True,
         ratio=TRAINED_SHIFT_RATIO,
+        step_signal="as loaded",
     ) -> io.NodeOutput:
         sv, sa, note = apply_ratio_lock(
             shift_video,
@@ -105,4 +112,7 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
             report += f"\n{note}"
         if ratio_lock:
             report += f"\nratio_lock active (ratio={float(ratio):g})"
+        if str(step_signal).startswith("fp32"):
+            from mmx_utils.exact_modulation import apply_exact_modulation
+            report += "\n" + apply_exact_modulation(m)
         return io.NodeOutput(m, report)

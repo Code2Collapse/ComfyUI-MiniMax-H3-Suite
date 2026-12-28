@@ -217,6 +217,15 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
                                        "fps ...) the recorded sound runs away from the mouth. 'H3 24 fps' stretches "
                                        "it so every frame keeps its own sound; use it for the sound H3 hears, not for "
                                        "the final movie. 24 and 23.976 fps footage is left untouched."),
+                # L9.680, appended last
+                io.String.Input("segment", optional=True, force_input=True,
+                                tooltip="For jobs that run in segments: H3 Job Controller's segment. The frames this "
+                                        "segment only continues from are then no longer edited again: with "
+                                        "context_images they show the accepted picture, without it (the matte window) "
+                                        "they are black = keep. First segment: no change."),
+                io.Image.Input("context_images", optional=True,
+                               tooltip="H3 Job Controller's context_images (the accepted frames before this segment). "
+                                       "Needs segment."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="Lookbehind + window + lookahead, in order."),
@@ -230,7 +239,9 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
 
     @classmethod
     def execute(cls, media, start=0, count=81, lookbehind=0, lookahead=0, step=1,
-                sound_clock=SOUND_CLOCKS[0]) -> io.NodeOutput:
+                sound_clock=SOUND_CLOCKS[0], segment=None, context_images=None) -> io.NodeOutput:
+        if context_images is not None and not segment:
+            raise ValueError("H3 Frame Window Reader: context_images needs segment - connect H3 Job Controller's segment too.")
         if not is_handle(media):
             raise ValueError("H3 Frame Window Reader: 'media' is not a C2C video handle - connect H3 Media Probe.")
         n = len(media.selected_indices())
@@ -256,6 +267,7 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
         if arr.shape[-1] == 4:
             arr = arr[..., :3]
         images = torch.from_numpy(np.ascontiguousarray(arr))
+        images, continued = continue_from_accepted(images, segment, context_images)
         sel = list(media.selected_indices())
         src_frames = [int(sel[p]) for p in positions]
         pts, time_base = _times(media, src_frames)
@@ -272,6 +284,8 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
                         "count": (int(count) - core_n) if int(count) > core_n else 0},
             "crop": list(media.crop) if getattr(media, "crop", None) else None,
         }
+        if continued:
+            window["continues_from"] = continued
         total = len(positions)
         if total >= 22 and (total - 5) % 17:                 # L9.258: H3's frame grid is 17k+5
             lo = 5 + 17 * ((total - 5) // 17)
@@ -290,6 +304,39 @@ class MiniMaxH3_FrameWindow(io.ComfyNode):
             audio = LazyAudio(path=None, stream_index=0, start_sec=0.0, duration_sec=len(positions) / float(media.fps))
             window["audio"] = "silence: every Nth frame has no single sound span"
         return io.NodeOutput(images, json.dumps(window), core_first, core_n, audio)
+
+
+def continue_from_accepted(images: torch.Tensor, segment, context_images=None) -> tuple[torch.Tensor, str]:
+    """L9.680: the frames before a segment's accepted range are the previous segment's. With *context_images* they show
+    that accepted picture, without it they are black (a matte: keep). They then travel through crop, half speed and VAE
+    like every other frame, so the join sits on the right frame at any speed - a pinned latent only fits at normal
+    speed. Held frames at the head repeat the first of them."""
+    if not segment:
+        return images, ""
+    try:
+        plan = json.loads(segment).get("plan")
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError(f"H3 Frame Window Reader: segment is not H3 Job Controller's segment output ({exc}).") from exc
+    if not isinstance(plan, dict) or plan.get("context_from") is None or not int(plan.get("context_frames") or 0):
+        return images, ""
+    first = int(plan["accepted"][0]) - int(plan["global"][0]) + int(plan.get("pad_head") or 0)
+    held, count = int(plan.get("pad_head") or 0), int(plan["context_frames"])
+    if not 0 < count <= first - held or first >= images.shape[0]:
+        raise ValueError(f"H3 Frame Window Reader: this window has {images.shape[0]} frames, but the segment starts at row "
+                         f"{first} after {count} continued frames. Connect the window of the same H3 Job Controller, with "
+                         "start 0, count 0, no handles and step 1.")
+    out = images.clone()
+    if context_images is None:
+        out[:held] = 0
+        out[first - count:first] = 0
+        return out, f"{count} frames (and {held} held) are kept, not edited: they belong to the previous segment"
+    ctx = context_images[..., :images.shape[-1]].to(images)
+    if tuple(ctx.shape) != (count, *images.shape[1:]):
+        raise ValueError(f"H3 Frame Window Reader: context_images is {tuple(context_images.shape)}, this segment continues "
+                         f"from {count} frames of {images.shape[2]}x{images.shape[1]}.")
+    out[:held] = ctx[0]
+    out[first - count:first] = ctx
+    return out, f"the first {held + count} rows show the previous segment's accepted picture ({count} frames, {held} held)"
 
 
 def _times(media, src_frames):
