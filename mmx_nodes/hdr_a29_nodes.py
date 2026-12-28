@@ -484,6 +484,12 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                 io.Float.Input("shadow_depth", default=1.0, min=0.5, max=2.0, step=0.05, optional=True,
                                tooltip="dual_end_32bit_creative: 32-bit deep shadow roll-off gamma (>1 deepens rich "
                                        "blacks, <1 lifts deep shadow detail cleanly)."),
+                io.Image.Input("source", optional=True,
+                               tooltip="model_light only: the original camera clip the edited picture was made from, same "
+                                       "frames and framing. Where both show the same thing the result takes the source's "
+                                       "colour, light and pixels, so compression blocks and colour shifts of the edited "
+                                       "clip are gone; only the new part (hair, face) comes from the picture. Same size "
+                                       "as the picture = pixels too; another size = colour and light only."),
             ],
             outputs=[io.Image.Output("image", tooltip="Linear HDR at the 'regen' resolution (sRGB-decoded regen x "
                                                       "upsampled gain), one frame per input frame; not clamped. Save "
@@ -497,8 +503,11 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
     def execute(cls, draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3, hybrid_mode="full_gain",
                 mask_threshold=2.0, mask_grow_px=6, mask_blur_sigma=10.0, sdr_clip_mask=False,
                 dither=False, black_floor_clean=0.55, shadow_blend_knee=0.04,
-                highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0) -> io.NodeOutput:
+                highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0, source=None) -> io.NodeOutput:
         mode = hybrid_mode or "full_gain"
+        if source is not None and mode != "model_light":
+            raise ValueError(f"'source' works only with hybrid_mode 'model_light' (now {mode!r}). Choose model_light, or "
+                             "disconnect 'source'.")
         if mode == "dual_end_32bit_creative":
             d = _img(draft_hdr, "draft_hdr")
             r = _img(regen, "regen")
@@ -533,8 +542,16 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             if d.shape[0] != r.shape[0]:
                 raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, picture {r.shape[0]}")
             out, first = None, ""
+            if source is not None:
+                from mmx_utils.hdr_source_match import source_join
+                s = _img(source, "source")
+                if s.shape[0] != r.shape[0]:
+                    raise ValueError(f"frame counts differ: source {s.shape[0]}, picture {r.shape[0]}")
+                with torch.no_grad():
+                    out, first = source_join(d, r, s, lambda a, b: model_light_join(
+                        a, b, headroom_stops=float(highlight_headroom_stops)), _c2c_interrupt_check)
             with torch.no_grad():
-                for i in range(d.shape[0]):
+                for i in range(d.shape[0] if source is None else 0):
                     _c2c_interrupt_check()
                     o, rep = model_light_join(d[i:i + 1], r[i:i + 1],
                                               headroom_stops=float(highlight_headroom_stops))
