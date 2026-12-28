@@ -86,8 +86,8 @@ def measure_exterior_drift(
     if edited.ndim == 3:
         edited = edited.unsqueeze(0)
     t = min(original.shape[0], edited.shape[0])
-    original = original[:t]
-    edited = edited[:t]
+    original = original[:t, ..., :3]                             # RGBA clips: drift is measured on the colour
+    edited = edited[:t, ..., :3]
 
     em = edit_mask.unsqueeze(0) if edit_mask.ndim == 2 else edit_mask
     if em.ndim == 4:

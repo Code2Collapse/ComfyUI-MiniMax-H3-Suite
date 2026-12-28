@@ -161,7 +161,7 @@ def feather_mask_pixel_space(mask: torch.Tensor, feather_px: int) -> torch.Tenso
 
 def mask_preview(images: torch.Tensor, mask: torch.Tensor, *, tint: tuple[float, float, float] = (0.2, 0.6, 1.0)) -> torch.Tensor:
     """Overlay tinted mask on images [B,H,W,C]."""
-    img = images.float()
+    img = images[..., :3].float()                 # an RGBA plate: the check picture is RGB
     if img.ndim == 3:
         img = img.unsqueeze(0)
     m = mask.float()
