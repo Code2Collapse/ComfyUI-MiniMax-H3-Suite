@@ -118,6 +118,11 @@ def director_nodes() -> list:
     if MiniMaxH3_DirectorAllInOne is not None:
         nodes.append(MiniMaxH3_DirectorAllInOne)
     nodes.extend(ng_nodes())
+    try:
+        from .unified import unified_nodes      # L7.153: one node over all of them; own guard
+        nodes.extend(unified_nodes(nodes))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[MiniMaxSuite] H3 Director (all jobs) unavailable: %s", exc)
     return nodes
 
 
