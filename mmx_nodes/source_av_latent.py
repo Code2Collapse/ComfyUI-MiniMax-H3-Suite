@@ -63,6 +63,19 @@ def fit_audio_ticks(samples: torch.Tensor, ticks: int) -> tuple[torch.Tensor, st
     return torch.cat([samples, pad], dim=-1), f"audio padded {have} -> {ticks} ticks with silence"
 
 
+def footage_rate_note(audio: dict, frames: int) -> str:
+    """L9.672: a warning when the sound is exactly as long as these frames at a common rate other than 24 fps - then
+    it runs away from the mouth, because H3 counts 24 frames per second. A guess from the length, so only a note."""
+    seconds = int(audio["waveform"].shape[-1]) / float(audio["sample_rate"])
+    for name, rate in (("25", 25.0), ("29.97 / 30", 30.0), ("50", 50.0), ("59.94 / 60", 60.0)):
+        if abs(seconds * rate / frames - 1.0) < 0.004:
+            off = abs(frames - seconds * float(geo.FPS))
+            return (f"WARNING: the sound is as long as {frames} frames at {name} fps, but H3 counts {float(geo.FPS):g} "
+                    f"frames per second. At the last frame the sound is about {off:.0f} frames away from the mouth. Use "
+                    f"{float(geo.FPS):g} fps footage, or read it with H3 Frame Window Reader, sound_clock 'H3 24 fps'.")
+    return ""
+
+
 def audio_mask_from_frames(frame_mask_max: torch.Tensor, ticks: int, frames: int) -> torch.Tensor:
     """1 for every 1/40 s tick whose frames have any masked pixel, else 0. frame_mask_max [frames]."""
     out = torch.zeros(ticks)
@@ -167,8 +180,7 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
             raise ValueError("H3 Source AV Latent: audio is connected but audio_vae is not.")
         a = _encode_audio(audio_vae, audio)
         a, note = fit_audio_ticks(a, ticks)
-        if note:
-            notes.append(note)
+        notes += [x for x in (note, footage_rate_note(audio, n)) if x]
     else:
         if audio_vae is not None:
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
