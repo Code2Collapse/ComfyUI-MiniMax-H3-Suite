@@ -63,6 +63,8 @@ def build_rope_aligned_layout(layout: Any, rope_t_offset: float = 0.0) -> Any:
     for a, b, kind in layout.segments:
         if kind != "ref_img":
             continue
+        if latent_t > 1 and int(torch.unique(layout.position_ids[int(a):int(b), 0]).numel()) == 1:
+            continue                                     # a <Picture N>: one moment, never spread over the clip
         n_seg = int(b) - int(a)
         if n_seg == n_vid:
             matches.append((int(a), int(b), True))

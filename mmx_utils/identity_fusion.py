@@ -36,6 +36,7 @@ class RefGroups:
     identity: list[tuple[int, int]] = field(default_factory=list)       # <Picture N> image references
     performance: list[tuple[int, int]] = field(default_factory=list)    # <Video N> video references
     target: tuple[int, int] | None = None                               # the target video rows
+    other: list[tuple[int, int]] = field(default_factory=list)          # the <Video N> that are not the performance
     refs: list[tuple[int, int]] = field(default_factory=list)          # every visual reference span (for asymmetry)
     problem: str = ""
 
@@ -59,6 +60,7 @@ def ref_groups(ref_kinds: Sequence[str], segments: Sequence[tuple[int, int, str]
     g.identity = [s for s, k in zip(spans, visual) if k == "image"]
     if videos and 0 <= performance_index < len(videos):
         g.performance = [videos[performance_index]]
+        g.other = [s for i, s in enumerate(videos) if i != performance_index]
     if not g.identity:
         g.problem = "no identity picture (<Picture N>) in the conditioning"
     return g
@@ -159,6 +161,7 @@ def biased_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, logw:
                      logp: torch.Tensor | None = None, perf_cols: torch.Tensor | None = None,
                      asym_rows: torch.Tensor | None = None, tgt_cols: torch.Tensor | None = None,
                      pose_logw: torch.Tensor | None = None, pose_cols: torch.Tensor | None = None,
+                     other_logw: torch.Tensor | None = None, other_cols: torch.Tensor | None = None,
                      attention=None, **attn_kwargs) -> torch.Tensor:
     """q,k,v [B, heads, S, d] -> [B, heads, S, d], with the per-row bias carried on padded channels.
     `attention(q, k, v, scale=..., **attn_kwargs)` must return the HEAD layout [B, heads, S, d+PAD] (ComfyUI's
@@ -166,8 +169,11 @@ def biased_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, logw:
     channels are cut off here, so the caller reshapes a plain d-wide result."""
     B, H, S, d = q.shape
     s = math.sqrt(d)
-    pq = torch.zeros(B, H, S, PAD, dtype=q.dtype, device=q.device)
-    pk = torch.zeros(B, H, S, PAD, dtype=k.dtype, device=k.device)
+    other_at = 3 + (int(pose_logw.shape[-1]) if pose_logw is not None and pose_cols is not None else 0)
+    use_other = other_logw is not None and other_cols is not None
+    pad = PAD if not use_other or other_at < PAD else 2 * PAD
+    pq = torch.zeros(B, H, S, pad, dtype=q.dtype, device=q.device)
+    pk = torch.zeros(B, H, S, pad, dtype=k.dtype, device=k.device)
     pq[..., 0] = logw.to(q.device, q.dtype)
     pk[..., 0] = (id_cols * s).to(k.device, k.dtype)
     if logp is not None and perf_cols is not None:
@@ -180,9 +186,12 @@ def biased_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, logw:
         n = int(pose_logw.shape[-1])
         pq[..., 3:3 + n] = pose_logw.to(q.device, q.dtype)
         pk[..., 3:3 + n] = (pose_cols * s).to(k.device, k.dtype)
+    if use_other:                                                 # L9.672: the videos that are not the performance
+        pq[..., other_at] = other_logw.to(q.device, q.dtype)
+        pk[..., other_at] = (other_cols * s).to(k.device, k.dtype)
     q2 = torch.cat([q, pq], dim=-1)
     k2 = torch.cat([k, pk], dim=-1)
-    v2 = torch.cat([v, torch.zeros(B, H, S, PAD, dtype=v.dtype, device=v.device)], dim=-1)
+    v2 = torch.cat([v, torch.zeros(B, H, S, pad, dtype=v.dtype, device=v.device)], dim=-1)
     if attention is None:
         out = F.scaled_dot_product_attention(q2, k2, v2, scale=1.0 / s)
     else:
@@ -195,13 +204,16 @@ def describe(groups: RefGroups, region_rows: int, expr_rows: int, occ_rows: int,
         return f"H3 Identity Fusion: inactive - {groups.problem}."
     lines = [
         f"H3 Identity Fusion (experimental): identity = {len(groups.identity)} picture(s), "
-        f"performance reference = {'<Video 1>' if groups.performance else 'none'}.",
+        "performance reference = "
+        + (f"<Video {int(cfg.get('performance_index', 0)) + 1}>" if groups.performance else "none") + ".",
         f"replacement region {region_rows} token rows: identity x{cfg['w_inside']:.2f} inside, "
         f"x{cfg['w_outside']:.2f} outside.",
     ]
     if expr_rows:
         lines.append(f"expression rows {expr_rows}: identity x{cfg['w_expression']:.2f}, "
                      f"performance x{cfg['p_expression']:.2f}.")
+        if float(cfg.get("p_other", 1.0)) != 1.0:
+            lines.append(f"other reference videos on those rows: x{cfg['p_other']:.2f}.")
     if occ_rows:
         lines.append(f"occluder rows {occ_rows}: identity x{cfg['w_occluder']:.2f}.")
     if cfg.get("asymmetric"):

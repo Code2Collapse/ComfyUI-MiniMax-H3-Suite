@@ -69,14 +69,18 @@ class _FusionAttention:
         self._warned = False
         self.stats = {"biased": 0, "passed": 0}
 
-    def _bias(self, layout, device, dtype, with_expression: bool):
-        key = (getattr(layout, "signature", None), layout.seq_len, str(device), dtype, with_expression)
+    def _bias(self, layout, device, dtype, with_expression: bool, no_pictures: bool = False):
+        key = (getattr(layout, "signature", None), layout.seq_len, str(device), dtype, with_expression, no_pictures)
         hit = self._cache.get(key)
         if hit is not None:
             return hit
         p = self.plan
-        groups = ref_groups(p.ref_kinds, layout.segments, int(p.cfg.get("performance_index", 0)))
-        if groups.problem or groups.target is None:
+        # reference guidance's second pass has no pictures: the plate weights must be the same in both passes, or the
+        # guidance also amplifies the plate's own mouth
+        kinds = [k for k in p.ref_kinds if k != "image"] if no_pictures else p.ref_kinds
+        groups = ref_groups(kinds, layout.segments, int(p.cfg.get("performance_index", 0)))
+        problem = groups.problem and not (no_pictures and not groups.identity and groups.refs)
+        if problem or groups.target is None:
             self._cache[key] = False
             return False
         _text_len, lt, lh, lw, _audio = layout.signature
@@ -90,7 +94,10 @@ class _FusionAttention:
         if p.lip_motion_json:
             from mmx_utils.lip_steering import parse_lip_signals
             ap_t, _, closed_t = parse_lip_signals(p.lip_motion_json, int(lt))
-        closed_for_expr = closed_t if with_expression else None
+        # with an open and a closed picture the closed one is already chosen on those frames: easing it there and
+        # raising the plate would bring the plate's own mouth back
+        routed = p.pose is None and len(groups.identity) >= 2
+        closed_for_expr = closed_t if with_expression and not routed else None
         tpf = (int(lh) // 2) * (int(lw) // 2)
         # Long-clip (<Video 1>) softmax dilution guard: scale ONLY w_inside (non-lip structure/skin) gently when a
         # driving video has > 28x more tokens than <Picture 1>. NEVER amplify w_expression on mouth/lip tokens,
@@ -115,7 +122,13 @@ class _FusionAttention:
             "asym_rows": column_flags(S, groups.refs).to(device, dtype) if c.get("asymmetric") else None,
             "tgt_cols": column_flags(S, [groups.target]).to(device, dtype) if c.get("asymmetric") else None,
         }
-        bias["pose_logw"], bias["pose_cols"] = self._pose_bias(groups, layout, S, device, dtype, ap_t=ap_t, closed_t=closed_t)
+        bias["pose_logw"], bias["pose_cols"] = (None, None) if no_pictures else self._pose_bias(
+            groups, layout, S, device, dtype, ap_t=ap_t, closed_t=closed_t)
+        p_other = float(c.get("p_other", 1.0))
+        if groups.other and expr is not None and p_other != 1.0:
+            bias["other_logw"] = row_logweights(S, groups.target, region, expr, None, w_expression=1.0,
+                                                p_expression=p_other)[1].to(device, dtype)
+            bias["other_cols"] = column_flags(S, groups.other).to(device, dtype)
         if len(self._cache) >= 8:
             self._cache.pop(next(iter(self._cache)))
         self._cache[key] = bias
@@ -167,7 +180,7 @@ class _FusionAttention:
         if sigma is not None and not in_sigma_window(sigma, self.plan.sigma_start, self.plan.sigma_end):
             return None
         with_expr = self.plan.expression is not None and (sigma is None or sigma <= self.plan.sigma_expr + 1e-6)
-        bias = self._bias(layout, v.device, v.dtype, with_expr)
+        bias = self._bias(layout, v.device, v.dtype, with_expr, bool(opts.get("mmx_ref_guidance_noref", False)))
         return bias or None
 
     def __call__(self, func, *args, **kwargs):
@@ -228,6 +241,7 @@ class _FusionAttention:
         out = biased_attention(q, k, v, logw=bias["logw"], id_cols=bias["id_cols"], logp=bias["logp"],
                                perf_cols=bias["perf_cols"], asym_rows=bias["asym_rows"], tgt_cols=bias["tgt_cols"],
                                pose_logw=bias.get("pose_logw"), pose_cols=bias.get("pose_cols"),
+                               other_logw=bias.get("other_logw"), other_cols=bias.get("other_cols"),
                                attention=attention)
         self.stats["biased"] += 1
         if want_heads_layout:
@@ -453,6 +467,19 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                          "written to the log). Off: identity_inside is used exactly as set. No effect "
                                          "at identity_inside 1 or below.",
                                  extra_dict={"c2c_show_if": {"enabled": [True]}}),
+                # L9.672 - appended; the defaults are the behaviour before
+                io.Int.Input("performance_video", default=1, min=1, max=3, optional=True,
+                             tooltip="Which <Video N> carries the lip and face performance: plate_on_expression and the "
+                                     "tara timing modes work on this one. To REPLACE a mouth or head, wire a depth or pose "
+                                     "clip of the same shot as <Video 2> and set 2, so the timing does not come with the "
+                                     "original skin and lips.",
+                             extra_dict={"c2c_show_if": {"enabled": [True]}}),
+                io.Float.Input("other_videos_on_expression", default=1.0, min=0.0, max=4.0, step=0.05, optional=True,
+                               tooltip="Attention from the expression_mask rows to the reference videos that are NOT "
+                                       "performance_video. 1 = unchanged. Below 1 stops the original mouth of the full "
+                                       "plate from being copied into the replaced area. Needs an expression_mask and a "
+                                       "second reference video.",
+                               extra_dict={"c2c_show_if": {"enabled": [True]}}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -474,13 +501,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 driving_video_latent=None, lip_flow_steer=0.0, closed_lip_lock=0.0,
                 live_lip_qc=False, flow_sync_mode="off", source_positive=None, flow_delta_scale=1.0,
                 qk_motion_lock=0.60, qk_block_start=0, qk_block_end=24, qk_sigma_end=0.25,
-                anchor_image=None, vae=None, lock_anchor_frame=False, long_clip_boost=True) -> io.NodeOutput:
+                anchor_image=None, vae=None, lock_anchor_frame=False, long_clip_boost=True,
+                performance_video=1, other_videos_on_expression=1.0) -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
                                     block_end, asymmetric_flow, reference_angles, head_pose, head_pose_json,
                                     pose_sharpness_deg, lip_motion_json=lip_motion_json,
-                                    long_clip_boost=long_clip_boost)
+                                    long_clip_boost=long_clip_boost, performance_video=performance_video,
+                                    other_videos_on_expression=other_videos_on_expression)
         cloned = bool(enabled)
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
@@ -590,6 +619,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             kinds = _visual_ref_kinds(positive)
             if not any(k in ("video", "video_audio") for k in kinds):
                 raise ValueError(f"H3 Identity Fusion ({fs_mode}) needs a driving video (<Video 1>) in positive.")
+            if int(performance_video) > sum(1 for k in kinds if k in ("video", "video_audio")):
+                raise ValueError(f"H3 Identity Fusion: performance_video is {int(performance_video)}, but the positive has "
+                                 "fewer reference videos. Connect that ref_video, or set performance_video to 1.")
             if not cloned:
                 model = model.clone()
                 cloned = True
@@ -652,6 +684,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             # Avoid double-wrapping our own _FusionAttention (tara_redistribute composes spatial id_logw in one pass!)
             inner_attn = prev_attn.inner if isinstance(prev_attn, _FusionAttention) else prev_attn
             plan_cache: dict = {}
+            perf_index = max(0, int(performance_video) - 1)
+            p_other = float(other_videos_on_expression)
 
             def _run_tara_with_inner(q_in, k_in, v_in, a_tail, kw_in, tplan, m_log, id_lw_tgt, pose_lw_map, asym_spans):
                 if inner_attn is not None:
@@ -698,7 +732,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 entry = plan_cache.get(ckey)
                 if entry is None:
                     eff_kinds = [k for k in kinds if k != "image"] if is_noref else kinds
-                    groups = ref_groups(eff_kinds, layout.segments, 0)
+                    groups = ref_groups(eff_kinds, layout.segments, perf_index)
                     missing_id_only = (
                         (not use_spatial_id or is_noref)
                         and not groups.identity
@@ -722,6 +756,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                             max_penalty=t_cap,
                         )
                         if tplan is None:
+                            _LOG.warning("H3 Identity Fusion (%s): timing alignment is OFF for this clip - <Video %d> "
+                                         "must have the same number of frames as the output.", fs_mode, perf_index + 1)
                             if len(plan_cache) >= 8:
                                 plan_cache.pop(next(iter(plan_cache)))
                             plan_cache[ckey] = False
@@ -742,7 +778,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                 reg_m = token_mask(replacement_mask, lt, lh, lw)
                                 exp_m = token_mask(expression_mask, lt, lh, lw) if with_expr else None
                                 occ_m = token_mask(occluder_mask, lt, lh, lw)
-                                closed_t = closed_t_lip if with_expr else None
+                                routed = len(groups.identity) >= 2 and not (
+                                    isinstance(prev_attn, _FusionAttention) and prev_attn.plan.pose is not None)
+                                closed_t = closed_t_lip if with_expr and not routed else None
                                 tpf = (int(lh) // 2) * (int(lw) // 2)
                                 eff_id_in = id_in
                                 if id_in > 1.0:
@@ -777,6 +815,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                 if mult is not None:
                                     plog = pose_row_logweights(layout.seq_len, groups.target, mult, tpf)[ta:tb]
                                     pose_lw_map = {span: plog[:, idx] for idx, span in enumerate(groups.identity)}
+                            if use_spatial_id and groups.other and exp_m is not None and p_other != 1.0:
+                                olog = row_logweights(layout.seq_len, groups.target, reg_m, exp_m, None,
+                                                      w_expression=1.0, p_expression=p_other)[1][ta:tb]
+                                pose_lw_map = {**(pose_lw_map or {}), **{span: olog for span in groups.other}}
                             asym_spans = list(groups.refs) if (asymmetric_flow and groups.refs) else None
                             entry = (tplan, id_lw_tgt, pose_lw_map, m_log, asym_spans)
                             if len(plan_cache) >= 8:
@@ -943,21 +985,26 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 identity_outside, identity_on_expression, plate_on_expression, identity_on_occluder, expression_from,
                 start_percent, end_percent, block_start, block_end, asymmetric_flow, reference_angles="",
                 head_pose=None, head_pose_json="", pose_sharpness_deg=30.0, lip_motion_json="",
-                long_clip_boost=True):
+                long_clip_boost=True, performance_video=1, other_videos_on_expression=1.0):
         if not enabled:
             return model, "H3 Identity Fusion: disabled - the model passes through unchanged."
         kinds = _visual_ref_kinds(positive)
         if not any(k == "image" for k in kinds):
             raise ValueError("H3 Identity Fusion needs the positive from Reference to Video with at least one "
                              "reference image (<Picture 1>, the character).")
+        n_videos = sum(1 for k in kinds if k in ("video", "video_audio"))
+        if int(performance_video) > max(1, n_videos):
+            raise ValueError(f"performance_video is {int(performance_video)}, but the positive has {n_videos} reference "
+                             "video(s). Connect that ref_video on Reference to Video, or set performance_video to 1.")
+        p_other = float(other_videos_on_expression)
         ms = model.get_model_object("model_sampling")
         sigmas = (float(ms.percent_to_sigma(start_percent)), float(ms.percent_to_sigma(end_percent)),
                   float(ms.percent_to_sigma(expression_from)))
         cfg = {"w_inside": identity_inside, "w_outside": identity_outside, "w_expression": identity_on_expression,
                "p_expression": plate_on_expression, "w_occluder": identity_on_occluder, "block_start": block_start,
                "block_end": block_end, "start_percent": start_percent, "end_percent": end_percent,
-               "asymmetric": bool(asymmetric_flow), "performance_index": 0,
-               "long_clip_boost": bool(long_clip_boost)}
+               "asymmetric": bool(asymmetric_flow), "performance_index": int(performance_video) - 1,
+               "p_other": p_other, "long_clip_boost": bool(long_clip_boost)}
         pose, pose_line = cls._pose(kinds, reference_angles, head_pose, head_pose_json, pose_sharpness_deg)
         plan = _Plan(kinds, replacement_mask, expression_mask, occluder_mask, cfg, sigmas, pose=pose,
                      lip_motion_json=str(lip_motion_json or ""))
@@ -978,6 +1025,9 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         g = RefGroups(identity=[(0, 1)] * kinds.count("image"),
                       performance=[(0, 1)] if any(k != "image" for k in kinds) else [])
         report = describe(g, rows(replacement_mask), rows(expression_mask), rows(occluder_mask), cfg)
+        if p_other != 1.0 and (n_videos < 2 or expression_mask is None):
+            report += ("\nother_videos_on_expression has no effect: it needs an expression_mask and a second reference "
+                       "video.")
         if existing is not None:
             report += "\nAnother attention override (e.g. NegPiP) was installed first; it still runs inside this one."
         report += "\n(row counts are latent pixels of the masks; token rows are counted at run time)"
