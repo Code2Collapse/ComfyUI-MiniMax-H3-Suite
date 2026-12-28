@@ -2,7 +2,7 @@
   "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
   "revision": 0,
   "last_node_id": 59,
-  "last_link_id": 142,
+  "last_link_id": 143,
   "nodes": [
     {
       "id": 5,
@@ -786,7 +786,7 @@
         "state": {
           "lastGroupId": 17,
           "lastNodeId": 59,
-          "lastLinkId": 142,
+          "lastLinkId": 143,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1473,6 +1473,13 @@
                   "name": "head_scale"
                 },
                 "link": null
+              },
+              {
+                "localized_name": "clip_matte",
+                "name": "clip_matte",
+                "shape": 7,
+                "type": "C2C_VIDEO",
+                "link": 143
               }
             ],
             "outputs": [
@@ -4969,7 +4976,8 @@
                 "name": "matte",
                 "type": "C2C_VIDEO",
                 "links": [
-                  102
+                  102,
+                  143
                 ]
               }
             ],
@@ -6415,6 +6423,14 @@
             "target_id": 57,
             "target_slot": 6,
             "type": "INT"
+          },
+          {
+            "id": 143,
+            "origin_id": 49,
+            "origin_slot": 8,
+            "target_id": 10,
+            "target_slot": 11,
+            "type": "C2C_VIDEO"
           }
         ],
         "extra": {}

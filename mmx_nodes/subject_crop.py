@@ -184,6 +184,44 @@ def given_boxes(bboxes, first_frame: int, n: int, img_w: int, img_h: int):
     return out, size
 
 
+def clip_extent(clip_matte, threshold: float, chunk: int = 8) -> torch.Tensor:
+    """(1, H, W) mask: where the subject is anywhere in the whole matte clip. Reads a few frames at a time, so a long
+    clip costs time, not memory. The red channel, like the jobs' ImageToMask."""
+    from mmx_nodes.media_window import is_handle
+    from mmx_vendor.c2c_core.video import reader
+    if not is_handle(clip_matte):
+        raise ValueError("H3 Subject Crop: 'clip_matte' is not a C2C video handle - wire the same matte that goes into "
+                         "H3 Job Controller's matte.")
+    seen, n = None, len(clip_matte.selected_indices())
+    for a in range(0, n, chunk):
+        _c2c_check_interrupt()
+        part = (reader.read(clip_matte, range(a, min(n, a + chunk)), fmt="float32")[..., 0] > threshold).any(axis=0)
+        seen = part if seen is None else seen | part
+    if seen is None or not seen.any():
+        raise ValueError("H3 Subject Crop: the whole clip_matte is empty, nothing to crop")
+    return torch.from_numpy(seen[None].astype(np.float32))
+
+
+def _clip_box(clip_matte, masks, p, divisible_by, threshold):
+    """One "combined" box around the subject in the WHOLE clip, for every window of a job (L9.672)."""
+    whole = clip_extent(clip_matte, threshold)
+    if tuple(whole.shape[1:]) != tuple(masks.shape[1:]):
+        raise ValueError(f"H3 Subject Crop: clip_matte is {whole.shape[2]}x{whole.shape[1]} but the masks are "
+                         f"{masks.shape[2]}x{masks.shape[1]} - they must be the same size.")
+    now = masks.detach().cpu().numpy() > threshold
+    box = plan(whole.numpy() > 0, "combined", p, divisible_by)[0][0]
+    outside = now.any(axis=0)
+    outside[box["y"]:box["y"] + box["height"], box["x"]:box["x"] + box["width"]] = False
+    if outside.any():
+        raise ValueError("H3 Subject Crop: the masks reach outside the crop made from clip_matte - wire the matte the "
+                         "masks were cut from (H3 Job Controller's matte), or raise crop_scale.")
+    line = f"one crop for the whole clip (clip_matte): {box['width']}x{box['height']} at {box['x']},{box['y']}"
+    if now.any():
+        own = plan(now, "combined", p, divisible_by)[0][0]
+        line += f"; this window alone would be {own['width']}x{own['height']} at {own['x']},{own['y']}"
+    return box, line
+
+
 def _masks_for_given_boxes(masks, n: int, first_frame: int):
     """With bboxes wired the crop is fixed; the masks are only cut with the images. A clip-long mask batch (e.g.
     the video's masks next to a 1-frame reference) is windowed at bboxes_first_frame like the boxes; a 1-frame mask
@@ -498,6 +536,13 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                 io.Float.Input("mask_threshold", default=0.1, min=0.0, max=1.0, step=0.01, optional=True,
                                tooltip="Mask values above this count as subject when measuring extents. Near 0 even "
                                        "faint feathered edges steer the crop; near 1 only solid mask cores do."),
+                # L9.672, appended last
+                io.Custom("C2C_VIDEO").Input(
+                    "clip_matte", optional=True,
+                    tooltip="For jobs that run in segments: wire the whole matte (the one going into H3 Job "
+                            "Controller). Every segment then uses one crop that holds the subject in the whole clip, "
+                            "so the frames a segment continues from line up. Without it each segment plans its own "
+                            "crop. Works with mode combined. If the subject travels far, the crop gets larger."),
             ],
             outputs=_OUTPUTS,
         )
@@ -505,7 +550,8 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
     @classmethod
     def execute(cls, original_images, masks, mode, divisible_by, upscale_megapixels=0.0,
                 head_size_mode=HEAD_SIZE_MODES[0], head_scale=0.0, original_pose=None,
-                reference_pose=None, bboxes=None, bboxes_first_frame=0, mask_threshold=0.1) -> io.NodeOutput:
+                reference_pose=None, bboxes=None, bboxes_first_frame=0, mask_threshold=0.1,
+                clip_matte=None) -> io.NodeOutput:
         sel = mode["mode"]
         threshold = 0.1 if mask_threshold is None else float(mask_threshold)
         if sel.endswith(ADVANCED_SUFFIX):
@@ -528,6 +574,17 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
         if bboxes is not None:
             fixed = given_boxes(bboxes, int(bboxes_first_frame or 0), int(original_images.shape[0]),
                                 int(original_images.shape[2]), int(original_images.shape[1]))
+        elif clip_matte is not None and p["crop_scale"] >= 1.0:          # full frame (0) never moves
+            if sel != "combined":
+                raise ValueError(f"H3 Subject Crop: clip_matte gives one still crop for the whole clip, mode '{sel}' "
+                                 "moves it - set mode to combined, or run Subject Crop once on the whole clip and wire "
+                                 "its bboxes.")
+            if plan_masks is not None:
+                raise ValueError("H3 Subject Crop: clip_matte does not know the extra head room of head_scale / the "
+                                 "poses - set head_size_mode to keep original composition and head_scale to 0 and "
+                                 "disconnect the poses, or wire bboxes instead.")
+            box, note = _clip_box(clip_matte, masks, p, divisible_by, threshold)
+            fixed, line = ([dict(box)] * int(original_images.shape[0]), None), f"{line}\n{note}" if line else note
         return _plan_and_crop(original_images, masks, sel, p,
                               divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed)
 
