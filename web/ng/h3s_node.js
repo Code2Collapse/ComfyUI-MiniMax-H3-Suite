@@ -85,11 +85,11 @@ function attach(node) {
   dom.computeSize = undefined;
   // the node's minimum is its content without the grown part, so it can be dragged smaller again
   const grown = () => node.properties.ng_grow || 0;   // the height a drag gave the growing part (ng_layout.followDraggedHeight)
-  dom.computeLayoutSize = () => ({ minHeight: measured - grown(), maxHeight: measured, minWidth: MIN_WIDTH - 20 });
+  dom.computeLayoutSize = () => dom.hidden ? { minHeight: 0, maxHeight: 0, minWidth: 0 } : ({ minHeight: measured - grown(), maxHeight: measured, minWidth: MIN_WIDTH - 20 });
   const studio = openStudio(node, app, api, host);
   function fit() {
     requestAnimationFrame(() => {
-      if (removed || !host.isConnected || studio.root.parentNode !== host) return;
+      if (removed || dom.hidden || !host.isConnected || studio.root.parentNode !== host) return;
       const height = studio.root.scrollHeight;
       if (height < 200) return;
       measured = Math.ceil(height) + 8;
@@ -106,6 +106,7 @@ function attach(node) {
   // The Studio writes the widgets itself and hears outside changes on its own; the node keeps @Name mentions in step.
   const follow = () => followRenames(node);
   const refresh = () => { followRenames(node); studio.refresh(); fit(); };
+  dom.__mmxStudioRefresh = refresh;
   for (const widget of node.widgets || []) {
     if (widget === dom) continue;
     const original = widget.callback;
@@ -181,6 +182,7 @@ app.registerExtension({
             if (dom.options) dom.options.hidden = false;
             if (dom.element) dom.element.style.display = "";
             hideNative(node, (node.widgets || []).map((w) => w.name).filter((n) => n !== "job" && n !== "h3_director"));
+            dom.__mmxStudioRefresh?.();
           }
         } else if (dom) {
           dom.hidden = true;
@@ -195,7 +197,7 @@ app.registerExtension({
       if (jw && !jw.__mmxStudioHooked) {
         jw.__mmxStudioHooked = true;
         const orig = jw.callback;
-        jw.callback = function (...a) { const r = orig?.apply(this, a); sync(); return r; };
+        jw.callback = function (...a) { const r = orig?.apply(this, a); sync(); queueMicrotask(sync); return r; };
       }
       const origCfg = node.onConfigure;
       node.onConfigure = function (...a) { const r = origCfg?.apply(this, a); queueMicrotask(sync); return r; };
