@@ -23,9 +23,11 @@ from mmx_utils.frame_handles import (
     parse_handles_record,
     pad_and_repeat,
     plan_repeated_handles,
+    repeat_shift,
     stretch_audio,
     HANDLE_SIDES,
     undo_frame_handles,
+    unrepeat,
     sync_audio_to_frame_change,
 )
 from mmx_utils.h3_constants import FPS
@@ -139,7 +141,7 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
                 if m_in is not None and int(m_in.shape[0]) != n_in:
                     raise ValueError(f"H3 Frame Handles: the mask has {int(m_in.shape[0])} frames and the images {n_in}. "
                                      "Wire the mask that came out of the first Frame Handles, or leave it unwired.")
-                m_in = m_in[::rep] if m_in is not None else None
+                m_in = unrepeat(m_in, rep, int(rec.get("repeat_shift") or 0)) if m_in is not None else None
                 n_in //= rep
             tail_removed = max(0, n_in - n_out - head_removed)
             if m_in is not None:
@@ -159,9 +161,11 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
             padding_mode=padding_mode,
             handle_side=handle_side,
         )
-        out_images = pad_and_repeat(images, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle, repeat=rep)
+        shift = repeat_shift(head_pad, rep, padding_mode=padding_mode, handle_side=handle_side)
+        out_images = pad_and_repeat(images, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle, repeat=rep, shift=shift)
         if m_in is not None:
-            out_mask = pad_and_repeat(m_in, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle, repeat=rep)
+            out_mask = pad_and_repeat(m_in, head_pad=head_pad, tail_pad=tail_pad, pad_style=pstyle, repeat=rep,
+                                      shift=shift)
         else:
             out_mask = torch.zeros((int(out_images.shape[0]), 1, 1), dtype=torch.float32)
         out_audio = sync_audio_to_frame_change(
@@ -171,6 +175,8 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
             fps=float(fps),
         )
         out_audio = stretch_audio(out_audio, rep)
+        if shift:
+            out_audio = sync_audio_to_frame_change(out_audio, head_pad=-shift, tail_pad=shift, fps=float(fps))
         report = format_handle_report(
             original_frames=original,
             final_frames=int(out_images.shape[0]),
@@ -181,5 +187,6 @@ class MiniMaxH3_FrameHandles(io.ComfyNode):
             policy_note=f"{policy} ({pstyle})",
         )
         rec = handles_record(original_frames=original, final_frames=int(out_images.shape[0]), head_pad=head_pad,
-                             tail_pad=tail_pad, fps=float(fps), padding_mode=padding_mode, repeat_frames=rep)
+                             tail_pad=tail_pad, fps=float(fps), padding_mode=padding_mode, repeat_frames=rep,
+                             repeat_shift=shift)
         return io.NodeOutput(out_images, out_audio, int(out_images.shape[0]), report, json.dumps(rec), out_mask)

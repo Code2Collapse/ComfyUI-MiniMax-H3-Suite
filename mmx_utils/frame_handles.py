@@ -154,23 +154,32 @@ def plan_repeated_handles(current_frames: int, repeat: int, *, handle_frames: in
     if handle_side == SPLIT_SIDE and pad > 0:
         head = 1
         if label == "H3":
-            head = next((h for h in range(1, pad + 1) if h * r % 17 in _H3_GROUP_STARTS), 0)
-            if not head:
-                need = next(h for h in range(1, 18) if h * r % 17 in _H3_GROUP_STARTS)
-                head = 1
-                note += (f"; the first plate frame still shares an H3 latent frame with a handle - set handle_frames to "
-                         f"{need} or more to avoid that")
+            head = next((h for h in range(1, pad + 1) if h * r % 17 in _H3_GROUP_STARTS), 1)
+            if head * r % 17 not in _H3_GROUP_STARTS:
+                note += "; the head frame is shown once, not repeated, so no plate frame shares an H3 latent frame with it"
         return total, head, pad - head, f"{note}, {head} of the added frames at head"
     return total, pad, 0, note
 
 
+def repeat_shift(head_pad: int, repeat: int, *, padding_mode: str, handle_side: str) -> int:
+    """Copies of the first handle to leave out at the head (they go behind the last frame, the length stays). H3 encodes
+    frame 0 alone, so ONE head frame puts the first plate frame at a latent start; its repeats would push it off again.
+    0 when the repeated head already ends on such a start."""
+    if int(repeat) > 1 and handle_side == SPLIT_SIDE and padding_mode == "H3 (17n+5)" and int(head_pad) == 1:
+        return 0 if int(repeat) % 17 in _H3_GROUP_STARTS else int(repeat) - 1
+    return 0
+
+
 def pad_and_repeat(images: torch.Tensor, *, head_pad: int = 0, tail_pad: int = 0, pad_style: str = "repeat",
-                   repeat: int = 1) -> torch.Tensor:
-    """apply_frame_padding, then every frame *repeat* times in a row - with one copy of the clip, not two."""
+                   repeat: int = 1, shift: int = 0) -> torch.Tensor:
+    """apply_frame_padding, then every frame *repeat* times in a row - with one copy of the clip, not two.
+    *shift*: that many frames fewer at the head and more at the tail (repeat_shift)."""
     if int(repeat) <= 1 or images.shape[0] == 0:
         return apply_frame_padding(images, head_pad=head_pad, tail_pad=tail_pad, pad_style=pad_style)
     idx = apply_frame_padding(torch.arange(images.shape[0]).view(-1, 1), head_pad=head_pad, tail_pad=tail_pad,
                               pad_style=pad_style).view(-1).repeat_interleave(int(repeat))
+    if shift > 0:
+        idx = torch.cat([idx[shift:], idx[-1:].expand(shift)])
     return images.index_select(0, idx.to(images.device))
 
 
@@ -323,12 +332,14 @@ HANDLES_CONTRACT = "h3.frame_handles v1"
 
 
 def handles_record(*, original_frames: int, final_frames: int, head_pad: int, tail_pad: int, fps: float,
-                   padding_mode: str, repeat_frames: int = 1) -> dict:
+                   padding_mode: str, repeat_frames: int = 1, repeat_shift: int = 0) -> dict:
     """What a Frame Handles pass did, for the trim-back pass (its ``undo_handles`` input)."""
     rec = {"contract": HANDLES_CONTRACT, "original_frames": int(original_frames), "final_frames": int(final_frames),
            "head_pad": int(head_pad), "tail_pad": int(tail_pad), "fps": float(fps), "padding_mode": str(padding_mode)}
     if int(repeat_frames) > 1:
         rec["repeat_frames"] = int(repeat_frames)
+        if int(repeat_shift) > 0:
+            rec["repeat_shift"] = int(repeat_shift)
     return rec
 
 
@@ -345,6 +356,14 @@ def parse_handles_record(text: str) -> dict:
     return rec
 
 
+def unrepeat(images: torch.Tensor, repeat: int, shift: int = 0) -> torch.Tensor:
+    """The first copy of every frame that pad_and_repeat repeated."""
+    if shift <= 0:
+        return images[::repeat]
+    idx = (torch.arange(0, images.shape[0], repeat) - shift).clamp(min=0)
+    return images.index_select(0, idx.to(images.device))
+
+
 def undo_frame_handles(images: torch.Tensor, audio: Optional[dict], rec: dict) -> tuple[torch.Tensor, Optional[dict], str]:
     """Remove exactly the frames (and the sound) a Frame Handles pass ADDED, so the delivered clip starts on the
     plate's first frame. Frames it trimmed are gone and are not invented back (said in the report). A clip whose frames
@@ -356,9 +375,12 @@ def undo_frame_handles(images: torch.Tensor, audio: Optional[dict], rec: dict) -
             raise ValueError(f"H3 Frame Handles: {n} frames came back but the first Frame Handles made "
                              f"{rec['final_frames']} (every frame x{r}). The clip must come back at the same length, or "
                              "the repeats cannot be removed exactly.")
-        plain = {k: v for k, v in rec.items() if k != "repeat_frames"}
+        shift = max(0, int(rec.get("repeat_shift") or 0))
+        if shift:                                          # the sound moved with the frames: move it back first
+            audio = sync_audio_to_frame_change(audio, head_pad=shift, tail_pad=-shift, fps=float(rec.get("fps") or FPS))
+        plain = {k: v for k, v in rec.items() if k not in ("repeat_frames", "repeat_shift")}
         plain["final_frames"] = n // r
-        out_images, out_audio, note = undo_frame_handles(images[::r], stretch_audio(audio, r, back=True), plain)
+        out_images, out_audio, note = undo_frame_handles(unrepeat(images, r, shift), stretch_audio(audio, r, back=True), plain)
         return out_images, out_audio, f"undo: every frame was shown x{r}, 1 of {r} kept: {n} -> {n // r} frames\n{note}"
     head = max(0, int(rec["head_pad"]))
     tail = max(0, int(rec["tail_pad"]))
