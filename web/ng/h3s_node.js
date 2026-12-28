@@ -77,7 +77,7 @@ function attach(node) {
   for (const key of ["ng_view_mode", "ng_selected_shot_id"]) delete node.properties[key];
   node.color = "#172a48"; node.bgcolor = "#101a2c";
   const host = h("div", { class: "h3s-host" });
-  hideNative(node, (node.widgets || []).map((widget) => widget.name));
+  hideNative(node, (node.widgets || []).map((widget) => widget.name).filter((n) => n !== "job"));
   const dom = followNodeWidth(node.addDOMWidget("h3_director", "h3_director", host, { serialize: false, hideOnZoom: false }));
   // The node is as tall as its Studio, so the DOM never spills over the nodes below it. ComfyUI hides DOM widgets of
   // nodes outside the view; a hidden Studio measures 0, so only a visible one is measured, again whenever it resizes.
@@ -176,9 +176,18 @@ app.registerExtension({
         const dom = node.widgets?.find((w) => w.name === "h3_director");
         if (wantStudio) {
           if (!dom) attach(node);
-          else if (dom.element) dom.element.style.display = "";
-        } else if (dom?.element) {
-          dom.element.style.display = "none";
+          else {
+            dom.hidden = false;
+            if (dom.options) dom.options.hidden = false;
+            if (dom.element) dom.element.style.display = "";
+            hideNative(node, (node.widgets || []).map((w) => w.name).filter((n) => n !== "job" && n !== "h3_director"));
+          }
+        } else if (dom) {
+          dom.hidden = true;
+          if (dom.options) dom.options.hidden = true;
+          if (dom.element) dom.element.style.display = "none";
+          const sz = node.computeSize?.();
+          if (Array.isArray(sz) && node.size) node.setSize?.([node.size[0], sz[1]]);
         }
         syncUnifiedOutputs(node);
       };

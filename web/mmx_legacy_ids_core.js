@@ -63,8 +63,11 @@ export function migrateNode(node, row, links) {
   } else if (row.dynamic_combo_prepend) {
     const key = row.dynamic_combo_prepend;
     const jobVal = row.set_inputs?.[key];
-    if (Array.isArray(vals) && jobVal !== undefined && vals[0] !== jobVal) {
-      node.widgets_values = [jobVal, ...vals];
+    if (Array.isArray(vals) && jobVal !== undefined) {
+      const cut = row.drop_control_at;
+      const CTRL = ["fixed", "increment", "decrement", "randomize"];
+      const src = Number.isInteger(cut) && CTRL.includes(vals?.[cut]) ? vals.filter((_, i) => i !== cut) : vals;
+      node.widgets_values = src[0] === jobVal ? src : [jobVal, ...src];
     } else if (node.widgets_values && typeof node.widgets_values === "object" && !Array.isArray(node.widgets_values)) {
       const nextObj = {};
       for (const [k, v] of Object.entries(node.widgets_values)) nextObj[renameByMap(k, row.rename_inputs)] = v;

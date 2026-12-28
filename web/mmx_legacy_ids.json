@@ -215,7 +215,8 @@
     "name": "chunks",
     "type": "NG_CHUNK"
    }
-  ]
+  ],
+  "drop_control_at": 13
  },
  {
   "old_node_id": "MiniMaxH3_Director",
@@ -459,7 +460,8 @@
     "name": "chunks",
     "type": "NG_CHUNK"
    }
-  ]
+  ],
+  "drop_control_at": 12
  },
  {
   "old_node_id": "MiniMaxH3_DirectorAllInOne",
@@ -567,6 +569,7 @@
     "name": "chunks",
     "type": "NG_CHUNK"
    }
-  ]
+  ],
+  "drop_control_at": 10
  }
 ]
