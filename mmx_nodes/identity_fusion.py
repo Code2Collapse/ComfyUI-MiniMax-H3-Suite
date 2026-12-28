@@ -1025,6 +1025,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
         g = RefGroups(identity=[(0, 1)] * kinds.count("image"),
                       performance=[(0, 1)] if any(k != "image" for k in kinds) else [])
         report = describe(g, rows(replacement_mask), rows(expression_mask), rows(occluder_mask), cfg)
+        if (float(identity_on_expression) != 1.0 or float(plate_on_expression) != 1.0) and not rows(expression_mask):
+            report += (f"\nNOTE: identity_on_expression x{float(identity_on_expression):.2f} and plate_on_expression "
+                       f"x{float(plate_on_expression):.2f} are NOT used: "
+                       + ("no expression_mask is connected" if expression_mask is None else "the expression_mask is empty")
+                       + ". Connect a mask of the mouth / eyes (same latent space as replacement_mask) to hold the "
+                       "actor's expression there.")
+            if float(identity_inside) == 1.0 and pose is None and not str(lip_motion_json or "").strip():
+                report += (" With identity_inside at 1.00 this node does not raise or lower any attention inside the "
+                           "replacement region.")
         if p_other != 1.0 and (n_videos < 2 or expression_mask is None):
             report += ("\nother_videos_on_expression has no effect: it needs an expression_mask and a second reference "
                        "video.")
