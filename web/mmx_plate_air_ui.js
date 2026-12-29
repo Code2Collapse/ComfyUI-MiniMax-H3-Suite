@@ -1,0 +1,425 @@
+/**
+ * mmx_plate_air_ui.js — L9.686 Plate Air presets & report readouts on MiniMaxH3_SubjectUncrop.
+ *
+ * - Provides 1-click preset pills ("Smoke & fire", "Haze only", "Off") writing the 4 real schema
+ *   widgets (`haze_match`, `haze_mode`, `fire_in_front`, `match_softness`) and invoking their
+ *   callbacks so `mmx_node_layout.js` remains the single visibility owner (`c2c_section` +
+ *   `c2c_show_if`) across classic LiteGraph and Nodes 2.0.
+ * - Parses `ui.text[0]` for `plate air: ...` (and legacy `haze match ...`) lines emitted by
+ *   `MiniMaxH3_SubjectUncrop.execute` into compact tabular-num readout chips.
+ *
+ * Non-serialized DOM widget appended last, zero INPUT_TYPES mutation, zero hex literals,
+ * all fonts >= 11px, zero setInterval.
+ *
+ * License: Apache-2.0
+ */
+import {
+  app,
+  chainOnRemoved,
+  disposeState,
+  firstUiString,
+  widgetByName,
+  vueNodesActive,
+  vueSyncNodeWidgets,
+  vueFitNodeHeight,
+} from "./shared.js";
+import { ensureStyles as ensureCuStyles } from "./c2c_ui/theme.js";
+import { fillVueRow } from "./c2c_ui/node_panel.js";
+
+const NODE = "MiniMaxH3_SubjectUncrop";
+const ST_KEY = "_mmxPlateAirUI";
+const STYLE_ID = "mmx-plate-air-ui-v1";
+const WIDGET_NAME = "mmx_plate_air_ui";
+
+const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness"];
+
+const PRESETS = [
+  {
+    id: "smoke_fire",
+    label: "Smoke & fire",
+    title: "Follow drifting haze, keep plate fire in front, and match smoke softness (haze 1, follow, fire 1, softness 1).",
+    values: {
+      haze_match: 1.0,
+      haze_mode: "follow the plate",
+      fire_in_front: 1.0,
+      match_softness: 1.0,
+    },
+  },
+  {
+    id: "haze_only",
+    label: "Haze only",
+    title: "Follow drifting haze only without fire cutout or softness blur (haze 1, follow, fire 0, softness 0).",
+    values: {
+      haze_match: 1.0,
+      haze_mode: "follow the plate",
+      fire_in_front: 0.0,
+      match_softness: 0.0,
+    },
+  },
+  {
+    id: "off",
+    label: "Off",
+    title: "Turn off plate air matching (haze 0, fire 0, softness 0).",
+    values: {
+      haze_match: 0.0,
+      haze_mode: "one value per shot",
+      fire_in_front: 0.0,
+      match_softness: 0.0,
+    },
+  },
+];
+
+function ensureLocalStyles() {
+  ensureCuStyles();
+  if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+  const s = document.createElement("style");
+  s.id = STYLE_ID;
+  s.textContent = `
+.mmx-air{display:flex;flex-direction:column;gap:5px;width:100%;padding:5px 7px;box-sizing:border-box;
+  border-radius:6px;background:var(--cu-sunken);border:1px solid var(--cu-edge);
+  color:var(--cu-ink);font:500 11px/1.3 var(--cu-font-ui);overflow:hidden}
+.mmx-air__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.mmx-air__lbl{font:700 11px/1.1 var(--cu-font-mono);text-transform:uppercase;letter-spacing:.04em;
+  color:var(--cu-ink-dim);margin-right:2px;white-space:nowrap}
+.mmx-air__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 11px/1.2 var(--cu-font-ui);
+  border:1px solid var(--cu-edge-strong);background:var(--cu-panel);color:var(--cu-ink-soft);
+  white-space:nowrap;transition:border-color .12s,background .12s,color .12s}
+.mmx-air__btn:hover{border-color:var(--cu-accent);color:var(--cu-ink);
+  background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-panel))}
+.mmx-air__btn.is-active{border-color:var(--cu-accent);background:var(--cu-accent);color:var(--cu-on-accent)}
+.mmx-air__custom{padding:1px 6px;border-radius:4px;font:600 11px/1.2 var(--cu-font-mono);
+  border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink-dim);
+  white-space:nowrap;margin-left:auto}
+.mmx-air__chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.mmx-air__chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:4px;
+  border:1px solid var(--cu-edge);background:var(--cu-panel);font:500 11px/1.25 var(--cu-font-mono);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.mmx-air__k{color:var(--cu-ink-dim)}
+.mmx-air__v{color:var(--cu-ink);font-weight:600}
+.mmx-air__chip--warn{border-color:color-mix(in srgb,var(--cu-warn) 65%,var(--cu-edge));
+  background:color-mix(in srgb,var(--cu-warn) 12%,var(--cu-panel))}
+.mmx-air__chip--warn .mmx-air__v{color:var(--cu-warn)}
+.mmx-air__note{padding:2px 6px;border-radius:4px;font:500 11px/1.3 var(--cu-font-ui);
+  border-left:2px solid var(--cu-warn);background:color-mix(in srgb,var(--cu-warn) 12%,var(--cu-panel));
+  color:var(--cu-warn);word-break:break-word}
+`;
+  document.head.appendChild(s);
+}
+
+function fmtSpan(raw) {
+  return String(raw || "").trim().replace(/\s+to\s+/i, "–");
+}
+
+/**
+ * Parse the `plate air:` (or legacy `haze match`) line from Subject Uncrop's execution report.
+ * Returns `{ kind: "ok", chips: [{k, v, warn?}], raw }`, `{ kind: "warn", reason, raw }`, or `null`.
+ */
+export function parsePlateAirReport(reportText) {
+  if (!reportText) return null;
+  const lines = String(reportText).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  const airLine = lines.find((l) => /^plate air:/i.test(l));
+  if (airLine) {
+    const notApplied = airLine.match(/^plate air:\s*not applied\s*[-–—:]\s*(.+)$/i);
+    if (notApplied) {
+      return { kind: "warn", reason: notApplied[1].trim(), raw: airLine };
+    }
+    const chips = [];
+    const cM = airLine.match(/\bcontrast\s+(x[\d.]+(?:\s+to\s+[\d.]+)?)/i);
+    if (cM) chips.push({ k: "Contrast", v: fmtSpan(cM[1]) });
+
+    const hM = airLine.match(/\bhaze\s+([-+]?\d+(?:\.\d+)?(?:\s+to\s+[-+]?\d+(?:\.\d+)?)?)\s+of\s+255\b/i);
+    if (hM) chips.push({ k: "Haze", v: `${fmtSpan(hM[1])}/255` });
+
+    const sM = airLine.match(/\bsoftened by\s+([\d.]+(?:\s+to\s+[\d.]+)?)\s*px\b/i);
+    if (sM) chips.push({ k: "Softness", v: `${fmtSpan(sM[1])} px` });
+
+    const fM = airLine.match(/\bplate fire in front covers up to\s+(\d+)\s*%/i);
+    if (fM) {
+      const pct = Number(fM[1]);
+      const noneFound = /\bnone found\b/i.test(airLine);
+      chips.push({
+        k: "Fire",
+        v: noneFound ? "0% (none)" : `≤${pct}%`,
+        warn: noneFound,
+      });
+    }
+    if (chips.length) return { kind: "ok", chips, raw: airLine };
+  }
+
+  const hazeLine = lines.find((l) => /^haze match\b/i.test(l));
+  if (hazeLine) {
+    const notApplied = hazeLine.match(/^haze match:\s*not applied\s*[-–—:]\s*(.+)$/i);
+    if (notApplied) {
+      return { kind: "warn", reason: notApplied[1].trim(), raw: hazeLine };
+    }
+    const chips = [];
+    const cM = hazeLine.match(/\bcontrast\s+(x[\d.]+)/i);
+    if (cM) chips.push({ k: "Contrast", v: cM[1] });
+    const rgbM = hazeLine.match(/\bhaze\s+(R\s*[-+][\d.]+\s+G\s*[-+][\d.]+\s+B\s*[-+][\d.]+)\s+of\s+255\b/i);
+    if (rgbM) {
+      const compact = rgbM[1].replace(/\s*([-+])/g, "$1").replace(/\s+/g, " ");
+      chips.push({ k: "Haze", v: compact });
+    }
+    if (chips.length) return { kind: "ok", chips, raw: hazeLine };
+  }
+
+  return null;
+}
+
+function numVal(node, name, fallback = 0) {
+  const v = Number(widgetByName(node, name)?.value);
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function strVal(node, name, fallback = "") {
+  const v = widgetByName(node, name)?.value;
+  return v == null ? fallback : String(v);
+}
+
+function matchPresetId(node) {
+  const haze = numVal(node, "haze_match", 0);
+  const mode = strVal(node, "haze_mode", "one value per shot");
+  const fire = numVal(node, "fire_in_front", 0);
+  const soft = numVal(node, "match_softness", 0);
+
+  if (haze <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
+  if (
+    Math.abs(haze - 1.0) < 0.01 &&
+    mode === "follow the plate" &&
+    Math.abs(fire - 1.0) < 0.01 &&
+    Math.abs(soft - 1.0) < 0.01
+  ) {
+    return "smoke_fire";
+  }
+  if (
+    Math.abs(haze - 1.0) < 0.01 &&
+    mode === "follow the plate" &&
+    fire <= 1e-6 &&
+    soft <= 1e-6
+  ) {
+    return "haze_only";
+  }
+  return "custom";
+}
+
+function refitNode(node) {
+  if (vueNodesActive()) {
+    vueSyncNodeWidgets(node);
+    vueFitNodeHeight(node);
+    return;
+  }
+  try {
+    const min = node.computeSize?.();
+    if (min) {
+      const w = Math.max(node.size?.[0] || 0, min[0]);
+      const h = Math.max(node.size?.[1] || 0, min[1]);
+      node.setSize?.([w, h]);
+    }
+  } catch (_e) {
+    /* ignore layout errors on detached nodes */
+  }
+  node.setDirtyCanvas?.(true, true);
+}
+
+function buildDom(node) {
+  if (node[ST_KEY]) return node[ST_KEY];
+  ensureLocalStyles();
+
+  const root = document.createElement("div");
+  root.className = "c2c-ui mmx-air";
+  fillVueRow(root);
+  root.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  const presetRow = document.createElement("div");
+  presetRow.className = "mmx-air__row";
+
+  const lbl = document.createElement("span");
+  lbl.className = "mmx-air__lbl";
+  lbl.textContent = "Plate air";
+  presetRow.appendChild(lbl);
+
+  const btnMap = new Map();
+  for (const preset of PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "mmx-air__btn";
+    b.textContent = preset.label;
+    b.title = preset.title;
+    b.dataset.preset = preset.id;
+    b.addEventListener("pointerdown", (e) => e.stopPropagation());
+    presetRow.appendChild(b);
+    btnMap.set(preset.id, b);
+  }
+
+  const customBadge = document.createElement("span");
+  customBadge.className = "mmx-air__custom";
+  customBadge.textContent = "Custom";
+  customBadge.style.display = "none";
+  presetRow.appendChild(customBadge);
+
+  const readoutWrap = document.createElement("div");
+  readoutWrap.className = "mmx-air__chips";
+  readoutWrap.style.display = "none";
+
+  root.append(presetRow, readoutWrap);
+
+  const st = {
+    root,
+    presetRow,
+    readoutWrap,
+    btnMap,
+    customBadge,
+    writing: false,
+    hasReadout: false,
+    domWidget: null,
+  };
+  node[ST_KEY] = st;
+
+  const syncPresets = () => {
+    const active = matchPresetId(node);
+    for (const [id, b] of btnMap.entries()) {
+      b.classList.toggle("is-active", id === active);
+    }
+    customBadge.style.display = active === "custom" ? "inline-flex" : "none";
+  };
+
+  const applyPreset = (preset) => {
+    st.writing = true;
+    try {
+      for (const [name, val] of Object.entries(preset.values)) {
+        const w = widgetByName(node, name);
+        if (!w) continue;
+        if (w.value !== val) {
+          w.value = val;
+          w.callback?.(val);
+        }
+      }
+    } finally {
+      st.writing = false;
+    }
+    syncPresets();
+    node.setDirtyCanvas?.(true, true);
+  };
+
+  for (const preset of PRESETS) {
+    const b = btnMap.get(preset.id);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyPreset(preset);
+    });
+  }
+
+  const renderReport = (reportText) => {
+    const parsed = parsePlateAirReport(reportText);
+    readoutWrap.replaceChildren();
+    const prevVisible = st.hasReadout;
+    if (!parsed) {
+      readoutWrap.style.display = "none";
+      readoutWrap.title = "";
+      st.hasReadout = false;
+    } else if (parsed.kind === "warn") {
+      const note = document.createElement("div");
+      note.className = "mmx-air__note";
+      note.textContent = `Not applied: ${parsed.reason}`;
+      note.title = parsed.raw;
+      readoutWrap.appendChild(note);
+      readoutWrap.style.display = "flex";
+      readoutWrap.title = parsed.raw;
+      st.hasReadout = true;
+    } else {
+      for (const c of parsed.chips) {
+        const chip = document.createElement("span");
+        chip.className = "mmx-air__chip" + (c.warn ? " mmx-air__chip--warn" : "");
+        const kEl = document.createElement("span");
+        kEl.className = "mmx-air__k";
+        kEl.textContent = c.k;
+        const vEl = document.createElement("span");
+        vEl.className = "mmx-air__v";
+        vEl.textContent = c.v;
+        chip.append(kEl, vEl);
+        readoutWrap.appendChild(chip);
+      }
+      readoutWrap.style.display = "flex";
+      readoutWrap.title = parsed.raw;
+      st.hasReadout = true;
+    }
+    if (prevVisible !== st.hasReadout || st.hasReadout) {
+      refitNode(node);
+    }
+  };
+
+  const measureHeight = (width) => {
+    const w = Number.isFinite(width) && width > 0 ? width : (node.size?.[0] || 320);
+    if (!st.hasReadout) {
+      return w < 290 ? 58 : 38;
+    }
+    if (root.isConnected && root.scrollHeight > 0) {
+      return Math.min(132, Math.max(66, Math.ceil(root.scrollHeight + 8)));
+    }
+    return w < 320 ? 96 : 72;
+  };
+
+  const domWidget = node.addDOMWidget(WIDGET_NAME, "div", root, {
+    serialize: false,
+    hideOnZoom: false,
+    getMinHeight: () => measureHeight(node.size?.[0]),
+  });
+  if (domWidget) {
+    domWidget.serialize = false;
+    domWidget.computeSize = (width) => [
+      Number.isFinite(width) ? width : (node.size?.[0] || 320),
+      measureHeight(width),
+    ];
+  }
+  st.domWidget = domWidget;
+
+  for (const name of AIR_WIDGETS) {
+    const w = widgetByName(node, name);
+    if (w && !w.__mmxAirHooked) {
+      w.__mmxAirHooked = true;
+      const orig = w.callback;
+      w.callback = function (...args) {
+        const r = orig?.apply(this, args);
+        if (!st.writing) syncPresets();
+        return r;
+      };
+    }
+  }
+
+  st.syncPresets = syncPresets;
+  st.renderReport = renderReport;
+  syncPresets();
+  chainOnRemoved(node, () => disposeState(node, ST_KEY));
+  return st;
+}
+
+app.registerExtension({
+  name: "MiniMaxH3.PlateAirUI",
+  async beforeRegisterNodeDef(nodeType, nodeData) {
+    if (nodeData?.name !== NODE) return;
+
+    const origCreated = nodeType.prototype.onNodeCreated;
+    nodeType.prototype.onNodeCreated = function () {
+      const r = origCreated?.apply(this, arguments);
+      buildDom(this);
+      return r;
+    };
+
+    const origCfg = nodeType.prototype.onConfigure;
+    nodeType.prototype.onConfigure = function () {
+      const r = origCfg?.apply(this, arguments);
+      buildDom(this).syncPresets();
+      return r;
+    };
+
+    const origExec = nodeType.prototype.onExecuted;
+    nodeType.prototype.onExecuted = function (output) {
+      const r = origExec?.apply(this, arguments);
+      const st = buildDom(this);
+      const rep = firstUiString(output, "text");
+      if (rep != null) st.renderReport(rep);
+      return r;
+    };
+  },
+});
