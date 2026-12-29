@@ -1,0 +1,1194 @@
+{
+ "id": "6d0f7a52-9686-4b1e-8c11-2f1b5d0c9686",
+ "revision": 0,
+ "last_node_id": 13,
+ "last_link_id": 13,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "LoadVideo",
+   "pos": [
+    0,
+    0
+   ],
+   "size": [
+    290,
+    330
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "file",
+     "name": "file",
+     "type": "COMBO",
+     "widget": {
+      "name": "file"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "choose file to upload",
+     "name": "upload",
+     "type": "IMAGEUPLOAD",
+     "widget": {
+      "name": "upload"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "VIDEO",
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      1
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoadVideo"
+   },
+   "widgets_values": [
+    "plate.mp4",
+    "image"
+   ],
+   "widgets_values_named": {
+    "file": "plate.mp4",
+    "upload": "image"
+   },
+   "title": "1. original video (plate)"
+  },
+  {
+   "id": 4,
+   "type": "GetVideoComponents",
+   "pos": [
+    340,
+    0
+   ],
+   "size": [
+    200,
+    106
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "link": 1
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      6
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": [
+      10
+     ]
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "links": [
+      11
+     ]
+    },
+    {
+     "localized_name": "bit_depth",
+     "name": "bit_depth",
+     "type": "COMBO",
+     "links": null
+    },
+    {
+     "localized_name": "color_space",
+     "name": "color_space",
+     "type": "COMBO",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "GetVideoComponents"
+   }
+  },
+  {
+   "id": 2,
+   "type": "LoadVideo",
+   "pos": [
+    0,
+    520
+   ],
+   "size": [
+    290,
+    330
+   ],
+   "flags": {},
+   "order": 2,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "file",
+     "name": "file",
+     "type": "COMBO",
+     "widget": {
+      "name": "file"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "choose file to upload",
+     "name": "upload",
+     "type": "IMAGEUPLOAD",
+     "widget": {
+      "name": "upload"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "VIDEO",
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      2
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoadVideo"
+   },
+   "widgets_values": [
+    "generated_crop.mp4",
+    "image"
+   ],
+   "widgets_values_named": {
+    "file": "generated_crop.mp4",
+    "upload": "image"
+   },
+   "title": "2. generated clip (the crop H3 made)"
+  },
+  {
+   "id": 5,
+   "type": "GetVideoComponents",
+   "pos": [
+    340,
+    520
+   ],
+   "size": [
+    200,
+    106
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      5
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": null
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "links": null
+    },
+    {
+     "localized_name": "bit_depth",
+     "name": "bit_depth",
+     "type": "COMBO",
+     "links": null
+    },
+    {
+     "localized_name": "color_space",
+     "name": "color_space",
+     "type": "COMBO",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "GetVideoComponents"
+   }
+  },
+  {
+   "id": 3,
+   "type": "LoadVideo",
+   "pos": [
+    0,
+    1040
+   ],
+   "size": [
+    290,
+    330
+   ],
+   "flags": {},
+   "order": 4,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "file",
+     "name": "file",
+     "type": "COMBO",
+     "widget": {
+      "name": "file"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "choose file to upload",
+     "name": "upload",
+     "type": "IMAGEUPLOAD",
+     "widget": {
+      "name": "upload"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "VIDEO",
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      3
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoadVideo"
+   },
+   "widgets_values": [
+    "mask.mp4",
+    "image"
+   ],
+   "widgets_values_named": {
+    "file": "mask.mp4",
+    "upload": "image"
+   },
+   "title": "3. mask of the new part (white = new)"
+  },
+  {
+   "id": 6,
+   "type": "GetVideoComponents",
+   "pos": [
+    340,
+    1040
+   ],
+   "size": [
+    200,
+    106
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "link": 3
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      4
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": null
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "links": null
+    },
+    {
+     "localized_name": "bit_depth",
+     "name": "bit_depth",
+     "type": "COMBO",
+     "links": null
+    },
+    {
+     "localized_name": "color_space",
+     "name": "color_space",
+     "type": "COMBO",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "GetVideoComponents"
+   }
+  },
+  {
+   "id": 7,
+   "type": "ImageToMask",
+   "pos": [
+    340,
+    1190
+   ],
+   "size": [
+    270,
+    58
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "image",
+     "name": "image",
+     "type": "IMAGE",
+     "link": 4
+    },
+    {
+     "localized_name": "channel",
+     "name": "channel",
+     "type": "COMBO",
+     "widget": {
+      "name": "channel"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": [
+      8
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "ImageToMask"
+   },
+   "widgets_values": [
+    "red"
+   ],
+   "widgets_values_named": {
+    "channel": "red"
+   }
+  },
+  {
+   "type": "PrimitiveBoundingBox",
+   "flags": {},
+   "mode": 0,
+   "size": [
+    270,
+    130
+   ],
+   "inputs": [
+    {
+     "localized_name": "x",
+     "name": "x",
+     "type": "INT",
+     "widget": {
+      "name": "x"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "y",
+     "name": "y",
+     "type": "INT",
+     "widget": {
+      "name": "y"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "width",
+     "name": "width",
+     "type": "INT",
+     "widget": {
+      "name": "width"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "height",
+     "name": "height",
+     "type": "INT",
+     "widget": {
+      "name": "height"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "BOUNDING_BOX",
+     "name": "BOUNDING_BOX",
+     "type": "BOUNDING_BOX",
+     "links": [
+      7
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "PrimitiveBoundingBox"
+   },
+   "id": 8,
+   "pos": [
+    640,
+    0
+   ],
+   "order": 7,
+   "title": "4. where the crop sits in the original",
+   "widgets_values": [
+    0,
+    0,
+    768,
+    768
+   ],
+   "widgets_values_named": {
+    "x": 0,
+    "y": 0,
+    "width": 768,
+    "height": 768
+   }
+  },
+  {
+   "id": 9,
+   "type": "MiniMaxH3_SubjectUncrop",
+   "pos": [
+    960,
+    0
+   ],
+   "size": [
+    380,
+    620
+   ],
+   "flags": {},
+   "order": 8,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "cropped_images",
+     "name": "cropped_images",
+     "type": "IMAGE",
+     "link": 5
+    },
+    {
+     "localized_name": "original_images",
+     "name": "original_images",
+     "type": "IMAGE",
+     "link": 6
+    },
+    {
+     "localized_name": "bboxes",
+     "name": "bboxes",
+     "type": "BOUNDING_BOX",
+     "link": 7
+    },
+    {
+     "localized_name": "cropped_masks",
+     "name": "cropped_masks",
+     "shape": 7,
+     "type": "MASK",
+     "link": 8
+    },
+    {
+     "localized_name": "feather",
+     "name": "feather",
+     "type": "INT",
+     "widget": {
+      "name": "feather"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "protect",
+     "name": "protect",
+     "type": "COMBO",
+     "widget": {
+      "name": "protect"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "colour_lock",
+     "name": "colour_lock",
+     "type": "COMBO",
+     "widget": {
+      "name": "colour_lock"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "lock_strength",
+     "name": "lock_strength",
+     "type": "FLOAT",
+     "widget": {
+      "name": "lock_strength"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "hide_old_subject",
+     "name": "hide_old_subject",
+     "type": "FLOAT",
+     "widget": {
+      "name": "hide_old_subject"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "steady_mask",
+     "name": "steady_mask",
+     "type": "FLOAT",
+     "widget": {
+      "name": "steady_mask"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "check_view",
+     "name": "check_view",
+     "type": "COMBO",
+     "widget": {
+      "name": "check_view"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "time_smooth",
+     "name": "time_smooth",
+     "type": "FLOAT",
+     "widget": {
+      "name": "time_smooth"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "ring_gap",
+     "name": "ring_gap",
+     "type": "INT",
+     "widget": {
+      "name": "ring_gap"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "ring_width",
+     "name": "ring_width",
+     "type": "INT",
+     "widget": {
+      "name": "ring_width"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "edge_reach",
+     "name": "edge_reach",
+     "type": "INT",
+     "widget": {
+      "name": "edge_reach"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "rim_colour_cleanup",
+     "name": "rim_colour_cleanup",
+     "type": "FLOAT",
+     "widget": {
+      "name": "rim_colour_cleanup"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "skin",
+     "name": "skin",
+     "type": "COMBO",
+     "widget": {
+      "name": "skin"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "skin_strength",
+     "name": "skin_strength",
+     "type": "FLOAT",
+     "widget": {
+      "name": "skin_strength"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "skin_colour",
+     "name": "skin_colour",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "skin_colour"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "protect_mouth_eyes",
+     "name": "protect_mouth_eyes",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "protect_mouth_eyes"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "fresh_grain",
+     "name": "fresh_grain",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "fresh_grain"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "grain_seed",
+     "name": "grain_seed",
+     "type": "INT",
+     "widget": {
+      "name": "grain_seed"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "haze_match",
+     "name": "haze_match",
+     "type": "FLOAT",
+     "widget": {
+      "name": "haze_match"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "haze_mode",
+     "name": "haze_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "haze_mode"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "fire_in_front",
+     "name": "fire_in_front",
+     "type": "FLOAT",
+     "widget": {
+      "name": "fire_in_front"
+     },
+     "link": null,
+     "shape": 7
+    },
+    {
+     "localized_name": "match_softness",
+     "name": "match_softness",
+     "type": "FLOAT",
+     "widget": {
+      "name": "match_softness"
+     },
+     "link": null,
+     "shape": 7
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      9
+     ]
+    },
+    {
+     "localized_name": "report",
+     "name": "report",
+     "type": "STRING",
+     "links": [
+      13
+     ]
+    },
+    {
+     "localized_name": "ledger_json",
+     "name": "ledger_json",
+     "type": "STRING",
+     "links": null
+    },
+    {
+     "localized_name": "check_view",
+     "name": "check_view",
+     "type": "IMAGE",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "MiniMaxH3_SubjectUncrop"
+   },
+   "widgets_values": [
+    8,
+    "exact outside mask",
+    "off",
+    1.0,
+    1.0,
+    0.0,
+    "off",
+    0.65,
+    12,
+    32,
+    48,
+    0.0,
+    "Off",
+    0.8,
+    true,
+    true,
+    true,
+    0,
+    1.0,
+    "follow the plate",
+    1.0,
+    1.0
+   ],
+   "widgets_values_named": {
+    "feather": 8,
+    "protect": "exact outside mask",
+    "colour_lock": "off",
+    "lock_strength": 1.0,
+    "hide_old_subject": 1.0,
+    "steady_mask": 0.0,
+    "check_view": "off",
+    "time_smooth": 0.65,
+    "ring_gap": 12,
+    "ring_width": 32,
+    "edge_reach": 48,
+    "rim_colour_cleanup": 0.0,
+    "skin": "Off",
+    "skin_strength": 0.8,
+    "skin_colour": true,
+    "protect_mouth_eyes": true,
+    "fresh_grain": true,
+    "grain_seed": 0,
+    "haze_match": 1.0,
+    "haze_mode": "follow the plate",
+    "fire_in_front": 1.0,
+    "match_softness": 1.0
+   },
+   "color": "#12132f",
+   "bgcolor": "#0c0d23",
+   "title": "5. H3 Subject Uncrop: haze, smoke, fire, softness"
+  },
+  {
+   "id": 10,
+   "type": "CreateVideo",
+   "pos": [
+    1400,
+    0
+   ],
+   "size": [
+    270,
+    174
+   ],
+   "flags": {},
+   "order": 9,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 9
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": 10
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "widget": {
+      "name": "fps"
+     },
+     "link": 11
+    },
+    {
+     "localized_name": "bit_depth",
+     "name": "bit_depth",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "bit_depth"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "color_space",
+     "name": "color_space",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "color_space"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "codec",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "codec"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "VIDEO",
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      12
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "CreateVideo"
+   },
+   "widgets_values": [
+    24,
+    "auto",
+    "sRGB",
+    "none"
+   ],
+   "widgets_values_named": {
+    "fps": 24,
+    "bit_depth": "auto",
+    "color_space": "sRGB",
+    "codec": "none"
+   }
+  },
+  {
+   "id": 11,
+   "type": "SaveVideo",
+   "pos": [
+    1720,
+    0
+   ],
+   "size": [
+    320,
+    330
+   ],
+   "flags": {},
+   "order": 10,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "link": 12
+    },
+    {
+     "localized_name": "filename_prefix",
+     "name": "filename_prefix",
+     "type": "STRING",
+     "widget": {
+      "name": "filename_prefix"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "format.codec",
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "format.codec"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "format",
+     "name": "format",
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "format"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "codec",
+     "shape": 7,
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "codec"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "SaveVideo"
+   },
+   "widgets_values": [
+    "h3_match_plate/result",
+    "auto",
+    "auto",
+    "auto"
+   ],
+   "widgets_values_named": {
+    "filename_prefix": "h3_match_plate/result",
+    "format": "auto",
+    "format.codec": "auto",
+    "codec": "auto"
+   }
+  },
+  {
+   "id": 12,
+   "type": "PreviewAny",
+   "pos": [
+    1400,
+    420
+   ],
+   "size": [
+    640,
+    220
+   ],
+   "flags": {},
+   "order": 11,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "source",
+     "name": "source",
+     "type": "*",
+     "link": 13
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "STRING",
+     "name": "STRING",
+     "type": "STRING",
+     "links": null
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "PreviewAny"
+   },
+   "widgets_values": [],
+   "widgets_values_named": {},
+   "title": "report"
+  },
+  {
+   "id": 13,
+   "type": "MarkdownNote",
+   "pos": [
+    640,
+    220
+   ],
+   "size": [
+    290,
+    620
+   ],
+   "flags": {},
+   "order": 12,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "properties": {},
+   "widgets_values": [
+    "# Put the new part into the air of the original video\n\n**What it does**: pastes a generated part (hair, head, face, prop) into the original with the **haze, smoke, colour, fire and softness** the original has on each frame. No model is loaded; it runs on any PC.\n\n**Inputs**: 1 the original video, 2 the generated crop, 3 its mask, 4 the place of the crop in the original (x, y, width, height). Is the generated clip the full picture? Use 0, 0 and the video size. Coming from H3 Subject Crop? Connect its bboxes instead of node 4.\n\n**Controls** (node 5)\n- haze_match 1 + haze_mode \"follow the plate\": haze measured on every frame.\n- fire_in_front 1: flames of the original stay in front of the new part.\n- match_softness 1: as soft as the original when smoke or focus softens it.\n- colour_lock off: this step already matches the colour.\n\n**Output**: the finished video; the report shows contrast, haze, softening and fire cover.\n\n**Limits**: the new part should be about as dark as the old one (dark hair for dark hair) - otherwise lower haze_match. A flame that burns in one spot for the whole shot is not found. Pixels outside the mask are the original, so old hair outside the mask stays: draw the mask over old AND new hair, and let H3 paint the background there."
+   ],
+   "color": "#432",
+   "bgcolor": "#653",
+   "title": "read me"
+  }
+ ],
+ "links": [
+  [
+   1,
+   1,
+   0,
+   4,
+   0,
+   "VIDEO"
+  ],
+  [
+   2,
+   2,
+   0,
+   5,
+   0,
+   "VIDEO"
+  ],
+  [
+   3,
+   3,
+   0,
+   6,
+   0,
+   "VIDEO"
+  ],
+  [
+   4,
+   6,
+   0,
+   7,
+   0,
+   "IMAGE"
+  ],
+  [
+   5,
+   5,
+   0,
+   9,
+   0,
+   "IMAGE"
+  ],
+  [
+   6,
+   4,
+   0,
+   9,
+   1,
+   "IMAGE"
+  ],
+  [
+   7,
+   8,
+   0,
+   9,
+   2,
+   "BOUNDING_BOX"
+  ],
+  [
+   8,
+   7,
+   0,
+   9,
+   3,
+   "MASK"
+  ],
+  [
+   9,
+   9,
+   0,
+   10,
+   0,
+   "IMAGE"
+  ],
+  [
+   10,
+   4,
+   1,
+   10,
+   1,
+   "AUDIO"
+  ],
+  [
+   11,
+   4,
+   2,
+   10,
+   2,
+   "FLOAT"
+  ],
+  [
+   12,
+   10,
+   0,
+   11,
+   0,
+   "VIDEO"
+  ],
+  [
+   13,
+   9,
+   1,
+   12,
+   0,
+   "STRING"
+  ]
+ ],
+ "groups": [],
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 0.7,
+   "offset": [
+    60,
+    60
+   ]
+  }
+ },
+ "version": 0.4
+}

@@ -9,6 +9,14 @@ placeholders to confirm from Viggle's model card.**
 
 ---
 
+# Match haze, smoke and fire of the plate — `h3_match_plate_haze_fire.json`
+
+Pastes a finished generated crop back so it has the haze, colour, softness and fire of the original video (H3 Subject
+Uncrop: `haze_match`, `haze_mode`, `fire_in_front`, `match_softness`). No model needed. **Status: run end to end on a real
+34-frame shot on the CPU.** The note in the graph is the guide.
+
+---
+
 # H3 Open Regen (standard) — `h3_open_regen_std_*.json`
 
 Ported from rdh9616/ComfyUI-Open-H3-Regenerate (Apache-2.0) onto the Suite's `MiniMaxH3_OpenRegen*` nodes; guide in
