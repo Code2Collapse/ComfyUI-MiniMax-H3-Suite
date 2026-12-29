@@ -43,6 +43,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils import hdr_a29_io as HIO  # noqa: E402
+from mmx_utils import hdr_aces as HA  # noqa: E402
 from mmx_utils import hdr_math as HM  # noqa: E402
 from mmx_utils.hdr_model_light import model_light_join  # noqa: E402
 from mmx_utils import hdr_tonemap_preview as _TMP  # noqa: E402
@@ -764,6 +765,10 @@ class MiniMaxH3_HDRLoadEXRSequence(io.ComfyNode):
                 io.Int.Input("start", default=0, min=0, max=1000000, tooltip="First file (index in sorted order)."),
                 io.Int.Input("count", default=0, min=0, max=100000, tooltip="Frames to load; 0 = all."),
                 io.Int.Input("step", default=1, min=1, max=1000, tooltip="Every n-th file."),
+                io.Combo.Input("colour_space", options=list(HA.LOAD_SPACES), default=HA.LOAD_AS_IS, optional=True,
+                               tooltip="The HDR nodes work in linear Rec.709. Camera plates from Nuke are usually ACES: "
+                                       "choose 'to Rec.709, by file tag', or name the space if the file has no tag. "
+                                       "'as stored' changes nothing."),
             ],
             outputs=[io.Image.Output("images", tooltip="Float IMAGE [frames, H, W, 3] RGB as stored in the EXRs "
                                                        "(alpha dropped, grey -> 3 channels), not clamped."),
@@ -773,9 +778,11 @@ class MiniMaxH3_HDRLoadEXRSequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, folder="", start=0, count=0, step=1, **_):
+    def fingerprint_inputs(cls, folder="", start=0, count=0, step=1, colour_space=HA.LOAD_AS_IS, **_):
         try:
             h = hashlib.sha256()
+            if colour_space not in (None, HA.LOAD_AS_IS):
+                h.update(f"{colour_space}\n".encode("utf-8"))
             for p in exr_files(folder, start, count, step):
                 st = os.stat(p)
                 h.update(f"{p}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
@@ -784,25 +791,48 @@ class MiniMaxH3_HDRLoadEXRSequence(io.ComfyNode):
             return f"error:{folder}:{exc}"
 
     @classmethod
-    def execute(cls, folder, start=0, count=0, step=1) -> io.NodeOutput:
+    def execute(cls, folder, start=0, count=0, step=1, colour_space=HA.LOAD_AS_IS) -> io.NodeOutput:
         files = exr_files(folder, start, count, step)
         frames = []
+        mode = colour_space or HA.LOAD_AS_IS
+        if mode not in HA.LOAD_SPACES:
+            raise ValueError(f"colour_space {mode!r} is not known; choose one of: {', '.join(HA.LOAD_SPACES)}")
+        src = HA.LOAD_SPACES[mode]
+        chroma = HIO.exr_chroma(files[0])
+        tag = HA.space_of(chroma)
+        if mode == HA.LOAD_TAG:
+            src = tag
+            if src is None:
+                raise ValueError(f"{os.path.basename(files[0])} has " + ("no colour tag" if chroma is None else
+                                 "a colour tag this node does not know") + ". Choose 'ACEScg to Rec.709', 'ACES2065-1 to "
+                                 "Rec.709' or 'as stored' in colour_space.")
         for p in files:
             _c2c_interrupt_check()  # L9.525 Stop button
             a = HIO.read_exr(p)
             if frames and a.shape != frames[0].shape:
                 raise ValueError(f"{os.path.basename(p)} is {a.shape[1]}x{a.shape[0]}, the first frame "
                                  f"{frames[0].shape[1]}x{frames[0].shape[0]}: all frames must have one size")
-            frames.append(a)
+            frames.append(a if src is None else HA.convert(a, src, HA.R709))
         img = torch.from_numpy(np.stack(frames)).float()
         report = (f"loaded {len(files)} EXR frames from {os.path.dirname(files[0])} ({os.path.basename(files[0])} .. "
                   f"{os.path.basename(files[-1])}), {img.shape[2]}x{img.shape[1]}; {_stats(img)}")
+        if src is not None:
+            report += f"\ncolour: {src} -> linear Rec.709"
+        elif tag not in (None, HA.R709):
+            report += (f"\nNOTE: the files are tagged {tag}, but the HDR nodes expect linear Rec.709, so colours will be "
+                       f"off. Set colour_space to '{HA.LOAD_TAG}'.")
         return io.NodeOutput(img, len(files), report, ui={"text": [report]})
 
 
 # ----------------------------------------------------------------------------------------------- 9 save EXR sequence
-def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half", start_frame=1001, padding=4) -> str:
+def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half", start_frame=1001, padding=4,
+                      colour_space=HA.SAVE_AS_IS, undo_aces_view=False) -> str:
     lin = _img(images, "images")
+    space = colour_space or HA.SAVE_AS_IS
+    if space not in HA.SAVE_SPACES:
+        raise ValueError(f"colour_space {space!r} is not known; choose one of: {', '.join(HA.SAVE_SPACES)}")
+    dst = HA.SAVE_SPACES[space]
+    chroma = HA.CHROMA.get(dst)
     folder, name = _new_target(filename_prefix)
     big = HIO.HALF_MAX if precision == "half" else float(np.finfo(np.float32).max)
     nan_n = inf_n = sat_n = 0
@@ -813,12 +843,16 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
         nan, inf = np.isnan(a), np.isinf(a)
         nan_n, inf_n = nan_n + int(nan.sum()), inf_n + int(inf.sum())
         a = np.nan_to_num(a, nan=0.0, posinf=big, neginf=-big)
+        if undo_aces_view:
+            a = HA.undo_aces_view(a)
+        if dst is not None:
+            a = HA.convert(a, HA.R709, dst)
         if precision == "half":
             sat = np.abs(a) > HIO.HALF_MAX
             sat_n += int(sat.sum())
             a = np.clip(a, -HIO.HALF_MAX, HIO.HALF_MAX)       # the half format's own limit, not a clamp to white
         p = os.path.join(folder, f"{name}.{int(start_frame) + i:0{int(padding)}d}.exr")
-        backend = HIO.write_exr(p, a, precision)
+        backend = HIO.write_exr(p, a, precision, chroma=chroma)
         vmax = max(vmax, float(a.max()))
         paths.append(p)
         if i in (0, lin.shape[0] - 1):
@@ -830,6 +864,10 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
             raise RuntimeError(f"read-back check failed for {p}: the file does not hold the values written")
     hdr = HIO.exr_header(paths[0])
     notes = []
+    if dst is not None:
+        notes.append(f"colour: {dst}, tagged in the file")
+    if undo_aces_view:
+        notes.append("ACES Rec.709 view undone: scene light as in the ACES plate")
     if nan_n or inf_n:
         notes.append(f"{nan_n} NaN -> 0 and {inf_n} inf -> +/-{big:g}")
     if sat_n:
@@ -859,6 +897,14 @@ class MiniMaxH3_HDRSaveEXRSequence(io.ComfyNode):
                                tooltip="half = 16-bit float (to 65504, the usual VFX choice); float32 = full precision."),
                 io.Int.Input("start_frame", default=1001, min=0, max=10000000, tooltip="Number of the first frame."),
                 io.Int.Input("padding", default=4, min=1, max=8, tooltip="Digits of the frame number (4 -> 1001)."),
+                io.Combo.Input("colour_space", options=list(HA.SAVE_SPACES), default=HA.SAVE_AS_IS, optional=True,
+                               tooltip="Converts the linear Rec.709 frames and writes the colour tag. For Nuke with an "
+                                       "ACES config choose ACEScg (Read node on its default) or ACES2065-1. Without a "
+                                       "tag Nuke takes the file for ACEScg and colours look too strong."),
+                io.Boolean.Input("undo_aces_view", default=False, optional=True,
+                                 tooltip="Turn on when the SDR clip came from Nuke as ACES 'Output - Rec.709'. Brings "
+                                         "the frames back to the light of the ACES plate; without it shadows are about "
+                                         "1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips."),
             ],
             outputs=[io.String.Output("report", tooltip="Text: EXR frames written, precision, backend, output file "
                                                         "range, max value, NaN / inf and half-float saturation counts, "
@@ -868,8 +914,9 @@ class MiniMaxH3_HDRSaveEXRSequence(io.ComfyNode):
 
     @classmethod
     def execute(cls, images, filename_prefix="hdr/exr/h3_hdr", precision="half", start_frame=1001,
-                padding=4) -> io.NodeOutput:
-        report = save_exr_sequence(images, filename_prefix, precision, start_frame, padding)
+                padding=4, colour_space=HA.SAVE_AS_IS, undo_aces_view=False) -> io.NodeOutput:
+        report = save_exr_sequence(images, filename_prefix, precision, start_frame, padding, colour_space,
+                                   bool(undo_aces_view))
         return io.NodeOutput(report, ui={"text": [report]})
 
 

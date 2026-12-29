@@ -130,14 +130,20 @@ def _as_rgb(rgb) -> np.ndarray:
     return np.ascontiguousarray(a[..., :3], dtype=np.float32)
 
 
-def write_exr(path, rgb, precision: str = "half", backend: str = "auto") -> str:
-    """Write one RGB EXR (ZIP compression). Values are written as they are (no clamp); returns the backend used."""
+def write_exr(path, rgb, precision: str = "half", backend: str = "auto", chroma=None) -> str:
+    """Write one RGB EXR (ZIP compression). Values are written as they are (no clamp); returns the backend used.
+    chroma: 8 numbers (red, green, blue, white x y) for the header's chromaticities; needs OpenImageIO or OpenEXR."""
     if precision not in ("half", "float32"):
         raise ValueError("precision must be 'half' or 'float32'")
     px = _as_rgb(rgb)
     path = str(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     b = _pick(backend)
+    if chroma is not None and b == "cv2":                         # OpenCV cannot write a colour tag
+        b = next((x for x in exr_backends() if x != "cv2"), "")
+        if not b:
+            raise RuntimeError("Writing the colour tag into an EXR needs OpenImageIO or OpenEXR; neither is installed. "
+                               "Install OpenImageIO, or set colour_space to 'as is, no colour tag'.")
     if b == "cv2":
         cv2 = _cv2()
         params = [cv2.IMWRITE_EXR_TYPE, cv2.IMWRITE_EXR_TYPE_HALF if precision == "half" else cv2.IMWRITE_EXR_TYPE_FLOAT,
@@ -148,6 +154,8 @@ def write_exr(path, rgb, precision: str = "half", backend: str = "auto") -> str:
         oiio = _oiio()
         spec = oiio.ImageSpec(px.shape[1], px.shape[0], 3, oiio.HALF if precision == "half" else oiio.FLOAT)
         spec.attribute("compression", "zip")
+        if chroma is not None:
+            spec.attribute("chromaticities", "float[8]", tuple(float(v) for v in chroma))
         out = oiio.ImageOutput.create(path)
         if out is None:
             raise RuntimeError(f"OpenImageIO could not create {path}: {oiio.geterror()}")
@@ -163,6 +171,9 @@ def write_exr(path, rgb, precision: str = "half", backend: str = "auto") -> str:
         hdr = OpenEXR.Header(px.shape[1], px.shape[0])
         hdr["compression"] = Imath.Compression(Imath.Compression.ZIP_COMPRESSION)
         hdr["channels"] = {c: Imath.Channel(pt) for c in "RGB"}
+        if chroma is not None:
+            hdr["chromaticities"] = Imath.Chromaticities(*(Imath.chromaticity(float(chroma[i]), float(chroma[i + 1]))
+                                                           for i in (0, 2, 4, 6)))
         np_t = np.float16 if precision == "half" else np.float32
         f = OpenEXR.OutputFile(path, hdr)
         try:
@@ -221,6 +232,29 @@ def read_exr(path, backend: str = "auto") -> np.ndarray:
         finally:
             f.close()
     return np.ascontiguousarray(a, dtype=np.float32)
+
+
+def exr_chroma(path):
+    """The header's chromaticities (8 floats: red, green, blue, white x y), or None without a tag or a reader for it."""
+    oiio = _oiio()
+    if oiio is not None:
+        inp = oiio.ImageInput.open(str(path))
+        if inp is None:
+            return None
+        try:
+            v = inp.spec().getattribute("chromaticities")
+        finally:
+            inp.close()
+        return None if v is None else tuple(float(x) for x in v)
+    ex = _openexr()
+    if ex is None:
+        return None
+    f = ex.InputFile(str(path))
+    try:
+        c = f.header().get("chromaticities")
+    finally:
+        f.close()
+    return None if c is None else tuple(float(v) for q in (c.red, c.green, c.blue, c.white) for v in (q.x, q.y))
 
 
 def exr_header(path) -> dict | None:
@@ -470,6 +504,6 @@ def decode_pq_frame(path, index: int = 0) -> np.ndarray:
     raise IndexError(f"frame {index} not in {path}")
 
 
-__all__ = ["exr_backends", "write_exr", "read_exr", "exr_header", "to_uint16", "write_16bit", "read_16bit",
+__all__ = ["exr_backends", "write_exr", "read_exr", "exr_chroma", "exr_header", "to_uint16", "write_16bit", "read_16bit",
            "ffmpeg_exe", "ffprobe_exe", "hdr10_signal", "write_hdr10", "probe_video", "check_hdr10_tags",
            "decode_pq_frame", "EXPECTED_TAGS", "HALF_MAX"]

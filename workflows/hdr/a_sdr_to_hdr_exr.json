@@ -1180,7 +1180,9 @@
     "hdr/exr/h3_hdr",
     "half",
     1001,
-    4
+    4,
+    "as is, no colour tag",
+    false
    ]
   },
   {

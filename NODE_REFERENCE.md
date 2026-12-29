@@ -4251,6 +4251,12 @@ Loads a folder of EXR frames (natural sort) as float IMAGE frames - no clamp, va
 | `count` | `INT` | default `0`, range 0…100000 | Frames to load; 0 = all. |
 | `step` | `INT` | default `1`, range 1…1000 | Every n-th file. |
 
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `colour_space` | choice: `as stored`, `to Rec.709, by file tag`, `ACEScg to Rec.709`, `ACES2065-1 to Rec.709` | default `"as stored"` | The HDR nodes work in linear Rec.709; converts ACES plates on load. The report warns when the file tag says ACES and nothing is converted. |
+
 **Outputs**
 
 | # | Name | Type | What it is |
@@ -4401,6 +4407,13 @@ Saves linear HDR frames as an OpenEXR sequence (half or float32, ZIP) in a new f
 | `precision` | choice: `half`, `float32` | default `"half"` | half = 16-bit float (to 65504, the usual VFX choice); float32 = full precision. |
 | `start_frame` | `INT` | default `1001`, range 0…10000000 | Number of the first frame. |
 | `padding` | `INT` | default `4`, range 1…8 | Digits of the frame number (4 -> 1001). |
+
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `colour_space` | choice: `as is, no colour tag`, `linear Rec.709`, `ACEScg`, `ACES2065-1` | default `"as is, no colour tag"` | Converts the linear Rec.709 frames and writes the colour tag. For Nuke with an ACES config choose ACEScg or ACES2065-1. |
+| `undo_aces_view` | `BOOLEAN` | default `False` | Turn on when the SDR clip came from Nuke as ACES "Output - Rec.709": brings the frames back to the light of the ACES plate. |
 
 **Outputs**
 

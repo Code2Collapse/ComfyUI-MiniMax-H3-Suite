@@ -85,7 +85,8 @@
     "hdr_ground_truth/shot010",
     0,
     0,
-    1
+    1,
+    "as stored"
    ],
    "title": "ground truth"
   },
@@ -170,7 +171,8 @@
     "hdr/exr/h3_hdr_00001",
     0,
     0,
-    1
+    1,
+    "as stored"
    ],
    "title": "decoded (pipeline)"
   },

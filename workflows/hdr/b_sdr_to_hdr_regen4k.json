@@ -1187,7 +1187,9 @@
     "hdr/exr/h3_hdr_draft",
     "half",
     1001,
-    4
+    4,
+    "as is, no colour tag",
+    false
    ]
   },
   {
@@ -2439,7 +2441,9 @@
     "hdr/exr/h3_hdr_4k",
     "half",
     1001,
-    4
+    4,
+    "as is, no colour tag",
+    false
    ]
   },
   {

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### HDR and ACES plates (L9.683)
+- **H3 HDR Save EXR Sequence:** new last inputs `colour_space` (linear Rec.709, ACEScg, ACES2065-1; converts and tags the
+  file) and `undo_aces_view`. An SDR clip that Nuke wrote with ACES "Output - Rec.709" was read as sRGB, which left the HDR
+  result about 1 stop too dark in the shadows and 1/3 stop in the midtones; the switch removes that error.
+- **H3 HDR Load EXR Sequence:** new last input `colour_space` converts ACES plates to linear Rec.709, and the report warns
+  when a file is tagged ACES but loaded as it is. Defaults of both nodes are unchanged.
+
 ### Summary 2026-12-17 to 2026-12-22 (from the git log; details in the README "Recent changes" notes)
 - **H3 Prompt Writer (L9.468):** optional `prompt_structure` (`brief -> JSON -> prompt`), `clip` input for a
   `core CLIP (connected text encoder)` provider, `audit_conditioning`, new last output `BRIEF_JSON`. Tagged Reference
