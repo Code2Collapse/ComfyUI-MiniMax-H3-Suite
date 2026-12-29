@@ -471,7 +471,7 @@ function attachGainMapJoinVisibility(node) {
         if (!hm) return;
         const mode = String(hm.value || "full_gain");
         const isDualEnd = mode === "dual_end_32bit_creative";
-        const isModelLight = mode === "model_light";
+        const isModelLight = mode === "model_light" || mode === "model_light_plate_colour";
         const isMasked = mode === "masked_luminance_only" || mode === "masked_full_color";
         const toggle = (names, show) => {
             for (const name of names) {
