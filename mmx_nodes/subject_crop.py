@@ -42,9 +42,14 @@ def _resize_image(img_hwc, w, h, method="lanczos"):
     # the plate inside every crop (measured 129/255 on an HDR x1.5 plate; docs/PLAN_h3_zero_offset.md, Z2).
     if img_hwc.shape[0] == h and img_hwc.shape[1] == w:
         return img_hwc
-    return common_upscale_float(
+    out = common_upscale_float(
         img_hwc.movedim(-1, 0).unsqueeze(0), w, h, method, "disabled"
     ).squeeze(0).movedim(0, -1)
+    # Bound Lanczos/bicubic ringing overshoots to the patch's own range widened to [0, 1]: SDR crops stay strictly
+    # inside [0, 1] (no negative/over-1 VAE clamping halos or false HDR detection), while HDR >1 and sub-black survive.
+    lo = img_hwc.amin(dim=(0, 1), keepdim=True).to(device=out.device, dtype=out.dtype).clamp(max=0.0)
+    hi = img_hwc.amax(dim=(0, 1), keepdim=True).to(device=out.device, dtype=out.dtype).clamp(min=1.0)
+    return torch.minimum(torch.maximum(out, lo), hi)
 
 
 def _resize_mask(mask_hw, w, h, method="bilinear"):
@@ -280,14 +285,14 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
             size = fixed[1]
         elif len(sizes) > 1:
             size = (bw, bh)
-    elif full_frame:
+    elif sel == "zoomed" and not full_frame:
+        th = math.ceil(bh / divisible_by) * divisible_by
+        size = (math.ceil(th * info["aspect"] / divisible_by) * divisible_by, th)
+    else:
         gw = math.ceil(bw / divisible_by) * divisible_by
         gh = math.ceil(bh / divisible_by) * divisible_by
         if (gw, gh) != (bw, bh):
             size = (gw, gh)
-    elif sel == "zoomed":
-        th = math.ceil(bh / divisible_by) * divisible_by
-        size = (math.ceil(th * info["aspect"] / divisible_by) * divisible_by, th)
     if upscale_megapixels != 0 and not (fixed is not None and fixed[1] is not None):
         up = _upscale_size(*(size or (bw, bh)), upscale_megapixels, divisible_by)
         if up is not None:

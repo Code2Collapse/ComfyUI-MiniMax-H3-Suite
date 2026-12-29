@@ -34,19 +34,24 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 
-from .color_space import (is_scene_linear, linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb,
-                          srgb_to_linear)
-from .plate_restore import (PROTECT_MODES, _grow_mask, expected_crop_size, inward_feather, linear_alpha_blend,
-                            protect_alpha, recover_vae_crop)
+from .color_space import (is_scene_linear, limit_new_values, linear_srgb_to_oklab, linear_to_srgb,
+                          oklab_to_linear_srgb, srgb_to_linear)
+from .plate_restore import (PROTECT_MODES, _grow_mask, border_ramp_alpha, expected_crop_size, inward_feather,
+                            linear_alpha_blend, protect_alpha, recover_vae_crop)
 
 LOCK_MODES = ("off", "match", "match + edge")
 VIEWS = ("off", "before | after", "colour change x4", "ring used")
 
 FIT_SHORT = 256            # cells on the short side of the measuring grid
-RIDGE = 0.03 ** 2          # Oklab variance below which a colour direction keeps "no change"
+RIDGE = 0.03 ** 2          # legacy scalar alias (L axis)
+RIDGE_OKLAB = (0.03 ** 2, 0.012 ** 2, 0.012 ** 2)   # anisotropic Oklab (L, a, b): keeps blue-yellow gain intact
+RIDGE_HDR = (0.04 ** 2, 0.04 ** 2, 0.04 ** 2)       # signed log-linear HDR ridge
 MAX_OFFSET = 0.12          # Oklab: a larger drift is new content, not drift
-MAX_GAIN = 0.35            # largest singular value of the matrix
+MAX_OFFSET_HDR = 0.60      # log-linear HDR max offset (~1.8x exposure)
+MAX_GAIN = 0.45            # largest singular value of the Oklab matrix
+MAX_GAIN_HDR = 0.50        # largest singular value of the HDR log-linear matrix
 MAX_MEMBRANE = 0.08
+MAX_MEMBRANE_HDR = 0.35
 SCALE_FLOOR = 0.004        # robust scale never below the VAE's own noise
 RIM = 4.0                  # px: depth the opt-in rim clean-up works at full strength (gone at twice that)
 MATRIX_SIGMA = 8.0         # frames
@@ -81,9 +86,31 @@ def to_lab(rgb: torch.Tensor) -> torch.Tensor:
 
 
 def add_lab(rgb: torch.Tensor, lab: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
-    """rgb [.., C>=3] moved by ``delta`` (Oklab), as a difference: delta 0 returns the same bits."""
+    """rgb [.., C>=3] moved by ``delta`` (Oklab), as a difference: delta 0 returns the same bits.
+
+    Bounded with ``limit_new_values`` so Oklab's inverse-cube blue term never drives SDR shadow pixels negative
+    (sub-black clamping/banding) while any out-of-[0,1] value already present in ``rgb`` survives untouched.
+    """
+    src = rgb[..., :3].float()
     a, b = linear_to_srgb(oklab_to_linear_srgb(lab)), linear_to_srgb(oklab_to_linear_srgb(lab + delta))
-    out = rgb[..., :3].float() + (b - a)
+    out = limit_new_values(src + (b - a), src)
+    return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
+
+
+def to_log_linear(rgb: torch.Tensor) -> torch.Tensor:
+    """Sign-preserving log-linear transform for scene-linear HDR [..., 3] (no clamp on >1 or <0)."""
+    x = rgb[..., :3].float()
+    return torch.sign(x) * torch.log1p(torch.abs(x) / 0.18)
+
+
+def from_log_linear(y: torch.Tensor) -> torch.Tensor:
+    """Exact inverse of :func:`to_log_linear`."""
+    return torch.sign(y) * 0.18 * torch.expm1(torch.abs(y).clamp_max(16.0))
+
+
+def add_log_linear(rgb: torch.Tensor, work: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
+    """HDR rgb [..., C>=3] moved by ``delta`` in log-linear space as a difference (delta 0 is bit-exact, unclamped)."""
+    out = rgb[..., :3].float() + (from_log_linear(work + delta) - from_log_linear(work))
     return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
 
 
@@ -95,6 +122,20 @@ def blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
     k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=y.dtype) ** 2 / (2.0 * sigma * sigma))
     k = k / k.sum()
     y = F.conv2d(F.conv2d(y, k.view(1, 1, 1, -1), padding=(0, r)), k.view(1, 1, -1, 1), padding=(r, 0))
+    y = y[:, 0].movedim(0, -1)
+    return y[..., 0] if flat else y
+
+
+def _blur_replicate(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Replicate-padded separable Gaussian blur of [H, W] or [H, W, C] so box borders never darken."""
+    flat = x.ndim == 2
+    y = (x[..., None] if flat else x).movedim(-1, 0)[:, None].float()
+    h, w = y.shape[-2:]
+    r = min(max(1, int(math.ceil(3.0 * sigma))), max(1, min(h, w) - 1))
+    k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=y.dtype) ** 2 / (2.0 * max(sigma, 1e-4) ** 2))
+    k = k / k.sum()
+    y = F.conv2d(F.pad(y, (r, r, 0, 0), mode="replicate"), k.view(1, 1, 1, -1))
+    y = F.conv2d(F.pad(y, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1))
     y = y[:, 0].movedim(0, -1)
     return y[..., 0] if flat else y
 
@@ -236,15 +277,19 @@ class Frame:
     ok: bool
     inside: torch.Tensor                  # [h, w] depth inside the edit, in box px, on the measuring grid
     share: float = 0.0
-    gen: torch.Tensor | None = None       # [h, w, 3] Oklab
-    diff: torch.Tensor | None = None      # plate - generated
+    gen: torch.Tensor | None = None       # [h, w, 3] working space (Oklab SDR or signed log-linear HDR)
+    diff: torch.Tensor | None = None      # plate - generated in working space
     ring: torch.Tensor | None = None      # [h, w] 0 / 1 evidence
     weight: torch.Tensor | None = None    # ring x robust weight (after fit)
     mask: torch.Tensor | None = None
+    gen_ch: torch.Tensor | None = None    # [h, w, 3] per-channel tone space (sRGB for SDR, log-linear for HDR)
+    plate_ch: torch.Tensor | None = None
+    adaptive_ring: bool = False
 
 
-def _evidence(mask: torch.Tensor | None, h: int, w: int, s: LockSettings, device) -> tuple[torch.Tensor, torch.Tensor]:
-    """(ring, edit) at box size. No mask: the edit is the box without its border band, the ring is that band."""
+def _evidence(mask: torch.Tensor | None, h: int, w: int, s: LockSettings,
+              device) -> tuple[torch.Tensor, torch.Tensor, bool]:
+    """(ring, edit, adapted) at box size. No mask: the edit is the box without its border band, the ring is that band."""
     inset = torch.zeros(h, w, device=device)
     i = 2 if min(h, w) > 8 else 0
     inset[i:h - i, i:w - i] = 1.0
@@ -252,12 +297,30 @@ def _evidence(mask: torch.Tensor | None, h: int, w: int, s: LockSettings, device
         band = max(4, min(s.ring_width, min(h, w) // 4))
         edit = torch.zeros(h, w, device=device)
         edit[band:h - band, band:w - band] = 1.0
-        return (1.0 - edit) * inset, edit
-    near = _grow_mask((mask > 0.02).float(), s.ring_gap)
+        return (1.0 - edit) * inset, edit, False
+    outside_base = (mask <= 0.02).float()
+    mask_pos = (mask > 0.02).float()
+    near = _grow_mask(mask_pos, s.ring_gap)
     ring = (_grow_mask(near, s.ring_width) - near).clamp(0, 1) * inset
     if float(ring.mean()) < 0.01:
         ring = (1.0 - near) * inset
-    return ring, (mask > 0.5).float()
+    adapted = False
+    if float(ring.mean()) < 0.005 and s.ring_gap > 0:
+        # Tight crops (crop_scale 1.0-1.2) starve a 12 px ring_gap; progressively relax gap while staying strictly
+        # outside mask > 0.02 (Tukey IRLS rejects any spill right next to the mask).
+        best_ring, best_mean = ring, float(ring.mean())
+        for gap in (s.ring_gap // 2, 2, 0):
+            if gap >= s.ring_gap:
+                continue
+            cand = (1.0 - _grow_mask(mask_pos, gap)).clamp(0, 1) * outside_base * inset
+            cm = float(cand.mean())
+            if cm > best_mean:
+                best_ring, best_mean = cand, cm
+                adapted = True
+            if best_mean >= 0.005:
+                break
+        ring = best_ring
+    return ring, (mask > 0.5).float(), adapted
 
 
 def _down(x: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
@@ -266,18 +329,41 @@ def _down(x: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
     return y[..., 0] if x.ndim == 2 else y
 
 
-def measure(gen: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor | None, s: LockSettings) -> Frame:
+def measure(gen: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor | None, s: LockSettings,
+            scene_linear: bool = False) -> Frame:
     h, w = gen.shape[:2]
-    ring, edit = _evidence(mask, h, w, s, gen.device)
+    ring, edit, adapted = _evidence(mask, h, w, s, gen.device)
     k = max(1, round(min(h, w) / FIT_SHORT))
     size = (max(1, h // k), max(1, w // k))
-    ring = (_down(ring, size) > 0.99).float()
-    fr = Frame(False, _down(depth_inside(edit), size), float(ring.mean()))
-    g = linear_srgb_to_oklab(_down(srgb_to_linear(gen[..., :3]), size))
-    p = linear_srgb_to_oklab(_down(srgb_to_linear(plate[..., :3]), size))
-    ring = ring * (torch.isfinite(g).all(-1) & torch.isfinite(p).all(-1))
+    ring_d = _down(ring, size)
+    ring_g = (ring_d > 0.99).float()
+    if float(ring_g.sum()) < 64:
+        for thr in (0.75, 0.5):
+            cand = (ring_d > thr).float()
+            if float(cand.sum()) >= 64:
+                ring_g = cand
+                adapted = True
+                break
+            if float(cand.sum()) > float(ring_g.sum()):
+                ring_g = cand
+                adapted = True
+    fr = Frame(False, _down(depth_inside(edit), size), float(ring_g.mean()), adaptive_ring=adapted)
+    if scene_linear:
+        g_lin = _down(gen[..., :3].float(), size)
+        p_lin = _down(plate[..., :3].float(), size)
+        g = to_log_linear(g_lin)
+        p = to_log_linear(p_lin)
+        g_ch, p_ch = g, p
+    else:
+        g = linear_srgb_to_oklab(_down(srgb_to_linear(gen[..., :3]), size))
+        p = linear_srgb_to_oklab(_down(srgb_to_linear(plate[..., :3]), size))
+        g_ch = _down(gen[..., :3].float(), size)
+        p_ch = _down(plate[..., :3].float(), size)
+    ring_g = ring_g * (torch.isfinite(g).all(-1) & torch.isfinite(p).all(-1))
     g, p = torch.nan_to_num(g), torch.nan_to_num(p)
-    fr.ok, fr.gen, fr.diff, fr.ring = float(ring.sum()) >= 64, g, p - g, ring
+    g_ch, p_ch = torch.nan_to_num(g_ch), torch.nan_to_num(p_ch)
+    fr.ok, fr.gen, fr.diff, fr.ring = float(ring_g.sum()) >= 64, g, p - g, ring_g
+    fr.gen_ch, fr.plate_ch = g_ch, p_ch
     fr.mask = None if mask is None else _down(mask, size)
     return fr
 
@@ -295,8 +381,11 @@ def _wmean(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     return (x * w[:, None]).sum(0) / w.sum().clamp_min(1e-9)
 
 
-def _fit_shot(frames: list[Frame], live: list[int], n: int, a: int, b: int) -> dict:
+def _fit_shot(frames: list[Frame], live: list[int], n: int, a: int, b: int,
+              scene_linear: bool = False) -> dict:
     """One shot: robust weights, matrix per frame, offset per frame at the shot's colour centre, and its error."""
+    ridge_diag = torch.diag(torch.tensor(RIDGE_HDR if scene_linear else RIDGE_OKLAB, dtype=F64))
+    max_gain = MAX_GAIN_HDR if scene_linear else MAX_GAIN
     data = {}
     for i in live:
         at = torch.nonzero(frames[i].ring > 0.5)
@@ -325,9 +414,9 @@ def _fit_shot(frames: list[Frame], live: list[int], n: int, a: int, b: int) -> d
         for i in live:
             g = _near(n, i, a, b, MATRIX_SIGMA) * have
             g = g / g.sum()
-            m = torch.linalg.solve(torch.einsum("t,tij->ij", g, sxx) + RIDGE * torch.eye(3, dtype=F64),
+            m = torch.linalg.solve(torch.einsum("t,tij->ij", g, sxx) + ridge_diag,
                                    torch.einsum("t,tij->ij", g, sxd)).T
-            M[i] = m * min(1.0, MAX_GAIN / max(float(torch.linalg.matrix_norm(m, 2)), 1e-9))
+            M[i] = m * min(1.0, max_gain / max(float(torch.linalg.matrix_norm(m, 2)), 1e-9))
             x, d, _ = data[i]
             r = (d - means[i][1] - (x - means[i][0]) @ M[i].T).norm(dim=1)
             w[i] = tukey(r, robust_scale(r))
@@ -371,46 +460,59 @@ def _smooth_offsets(raw: torch.Tensor, se: torch.Tensor, idx: torch.Tensor, a: i
     return out
 
 
-def fit(frames: list[Frame], shots: list[int], s: LockSettings) -> dict:
+def fit(frames: list[Frame], shots: list[int], s: LockSettings, scene_linear: bool = False) -> dict:
     """Per frame: offset [n, 3] at colour ``centre``, matrix [n, 3, 3] and the ring's colour range."""
     n = len(frames)
+    max_off = MAX_OFFSET_HDR if scene_linear else MAX_OFFSET
     m = {"offset": torch.zeros(n, 3), "matrix": torch.zeros(n, 3, 3), "centre": torch.zeros(n, 3),
          "lo": torch.zeros(n, 3), "hi": torch.zeros(n, 3), "known": torch.zeros(n, dtype=torch.bool)}
     for a, b in zip(shots, shots[1:] + [n]):
         live = [i for i in range(a, b) if frames[i].ok]
         if not live:
             continue
-        r = _fit_shot(frames, live, n, a, b)
+        r = _fit_shot(frames, live, n, a, b, scene_linear=scene_linear)
         off = _smooth_offsets(torch.stack([r["raw"][i] for i in live]), torch.stack([r["se"][i] for i in live]),
                               torch.tensor(live), a, b, float(s.time_smooth))
         for i in range(a, b):
             k = min(live, key=lambda j: abs(j - i))
             o = off[i - a]
-            m["offset"][i] = (o * min(1.0, MAX_OFFSET / max(float(o.norm()), 1e-9))).float()
+            m["offset"][i] = (o * min(1.0, max_off / max(float(o.norm()), 1e-9))).float()
             m["matrix"][i], m["centre"][i] = r["matrix"][k].float(), r["centre"].float()
             m["lo"][i], m["hi"][i], m["known"][i] = r["range"][k][0].float(), r["range"][k][1].float(), True
     return m
 
 
-def correction(lab: torch.Tensor, m: dict, i: int) -> torch.Tensor:
-    """The Oklab change for every pixel: never extrapolated far past the colours the ring showed."""
+def _soft_clamp_range(x: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor, margin: torch.Tensor) -> torch.Tensor:
+    """Soft tanh roll-off past [lo - margin, hi + margin]: avoids hard tonal contours inside the mask."""
+    lo_b, hi_b = lo - margin, hi + margin
+    mg = margin.clamp_min(1e-6)
+    return torch.where(
+        x < lo_b, lo_b - mg * torch.tanh((lo_b - x) / mg),
+        torch.where(x > hi_b, hi_b + mg * torch.tanh((x - hi_b) / mg), x),
+    )
+
+
+def correction(lab: torch.Tensor, m: dict, i: int, scene_linear: bool = False) -> torch.Tensor:
+    """The working-space change for every pixel: softly bounded past the colours the ring showed."""
     o, M, c, lo, hi = (m[k][i].to(lab) for k in ("offset", "matrix", "centre", "lo", "hi"))
-    margin = torch.tensor([0.10, 0.04, 0.04], device=lab.device, dtype=lab.dtype)
-    x = torch.minimum(torch.maximum(lab, lo - margin), hi + margin)
+    mg_vals = [0.25, 0.25, 0.25] if scene_linear else [0.10, 0.04, 0.04]
+    margin = torch.tensor(mg_vals, device=lab.device, dtype=lab.dtype)
+    x = _soft_clamp_range(lab, lo, hi, margin)
     return o + (x - c) @ M.T
 
 
 def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
-              scales: list[float]) -> list[torch.Tensor | None]:
+              scales: list[float], scene_linear: bool = False) -> list[torch.Tensor | None]:
     """Low-frequency rest of the difference at the mask edge, spread inwards and faded out with depth."""
     n, shot = len(frames), shot_numbers(shots, len(frames))
+    max_mem = MAX_MEMBRANE_HDR if scene_linear else MAX_MEMBRANE
     parts: list[tuple[torch.Tensor, torch.Tensor] | None] = []
     for i, f in enumerate(frames):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         if f.weight is None or not bool((f.weight > 0).any()):
             parts.append(None)
             continue
-        e = f.diff - correction(f.gen, m, i)
+        e = f.diff - correction(f.gen, m, i, scene_linear=scene_linear)
         r = e.norm(dim=-1)
         w = f.weight * tukey(r, robust_scale(r[f.weight > 0]))
         base = max(1.5, 0.25 * s.ring_width / scales[i])
@@ -434,16 +536,191 @@ def membranes(frames: list[Frame], m: dict, shots: list[int], s: LockSettings,
             nn, dd = (num, den) if step == 0 else (blur(num, sg), blur(den, sg))
             conf = left * (dd / (dd + 0.02))
             field, left = field + conf[..., None] * nn / dd.clamp_min(1e-6)[..., None], left - conf
-        field = field * (MAX_MEMBRANE / field.norm(dim=-1, keepdim=True).clamp_min(1e-9)).clamp(max=1.0)
+        field = field * (max_mem / field.norm(dim=-1, keepdim=True).clamp_min(1e-9)).clamp(max=1.0)
         fade = 1.0 - smoothstep(f.inside, 0.0, float(max(1, s.edge_reach)))
         out.append(field * fade[..., None])
     return out
 
 
+# ── per-channel tonal residual (catches nonlinear blue-channel toe/mid/high drift) ───────────────────────────────
+
+def _fit_channel_curves(frames: list[Frame], model: dict, fields: list[torch.Tensor | None], shots: list[int],
+                        s: LockSettings, scene_linear: bool) -> dict:
+    """Per-channel (R, G, B) smooth quadratic residual curve fitted on Tukey-trusted ring pixels after the main lock."""
+    n = len(frames)
+    c0 = torch.zeros(n, 3, dtype=F64)
+    c1 = torch.zeros(n, 3, dtype=F64)
+    c2 = torch.zeros(n, 3, dtype=F64)
+    mu = torch.zeros(n, 3, dtype=F64)
+    var = torch.zeros(n, 3, dtype=F64)
+    lo = torch.zeros(n, 3, dtype=F64)
+    hi = torch.ones(n, 3, dtype=F64)
+    known = torch.zeros(n, dtype=torch.bool)
+    ridge = torch.diag(torch.tensor([1e-4, 0.015, 0.04], dtype=F64))
+    max_curve = 0.45 if scene_linear else 0.14
+    for i, f in enumerate(frames):
+        _c2c_check_interrupt()
+        if f.weight is None or f.gen_ch is None or f.plate_ch is None or not bool(model["known"][i]):
+            continue
+        sel = f.weight > 0.1
+        if int(sel.sum()) < 64:
+            continue
+        delta = correction(f.gen, model, i, scene_linear=scene_linear)
+        if fields[i] is not None:
+            delta = delta + fields[i]
+        if scene_linear:
+            g_post = f.gen + delta * float(s.strength)
+        else:
+            g_post = add_lab(f.gen_ch, f.gen, delta * float(s.strength))
+        at = torch.nonzero(sel)
+        at = at[:: max(1, len(at) // FIT_SAMPLES)]
+        yy, xx = at[:, 0], at[:, 1]
+        gp = g_post[yy, xx].to("cpu", F64)
+        pp = f.plate_ch[yy, xx].to("cpu", F64)
+        wt = f.weight[yy, xx].to("cpu", F64)
+        wt = wt / wt.sum().clamp_min(1e-9)
+        known[i] = True
+        for ch in range(3):
+            x = gp[:, ch]
+            r = pp[:, ch] - x
+            m_c = float((x * wt).sum())
+            z = x - m_c
+            v_c = float(((z * z) * wt).sum())
+            q = torch.quantile(x, torch.tensor([0.01, 0.99], dtype=F64))
+            lo_c, hi_c = float(q[0]), float(q[1])
+            mu[i, ch], var[i, ch], lo[i, ch], hi[i, ch] = m_c, v_c, lo_c, hi_c
+            if float(r.abs().max()) < 1e-7:
+                continue
+            phi = torch.stack([torch.ones_like(z), z, z * z - v_c], dim=1)
+            pw = phi * wt[:, None]
+            coef = torch.linalg.solve(pw.T @ phi + ridge, pw.T @ r)
+            a0, a1, a2 = float(coef[0]), float(coef[1]), float(coef[2])
+            # Enforce monotone slope >= 0.5 on [lo_c, hi_c] so the curve can never invert a gradient or band.
+            z_lo, z_hi = lo_c - m_c, hi_c - m_c
+            min_slope = min(1.0 + a1 + 2.0 * a2 * z_lo, 1.0 + a1 + 2.0 * a2 * z_hi)
+            if min_slope < 0.5:
+                sc = 0.5 / max(1.0 - min_slope, 1e-6)
+                a1 *= sc
+                a2 *= sc
+            # Bound magnitude across [lo_c, hi_c].
+            peak = max(abs(a0), abs(a0 + a1 * z_lo + a2 * (z_lo * z_lo - v_c)),
+                       abs(a0 + a1 * z_hi + a2 * (z_hi * z_hi - v_c)))
+            if peak > max_curve:
+                sc = max_curve / peak
+                a0, a1, a2 = a0 * sc, a1 * sc, a2 * sc
+            c0[i, ch], c1[i, ch], c2[i, ch] = a0, a1, a2
+    # Temporal smoothing within each shot so curves do not flicker.
+    sig = 0.5 + 3.0 * float(s.time_smooth)
+    sc0, sc1, sc2 = c0.clone(), c1.clone(), c2.clone()
+    for a, b in zip(shots, shots[1:] + [n]):
+        live = [i for i in range(a, b) if bool(known[i])]
+        if not live:
+            continue
+        for i in range(a, b):
+            if float(s.time_smooth) <= 0 and bool(known[i]):
+                continue
+            ws = torch.tensor([math.exp(-((j - i) ** 2) / (2.0 * sig * sig)) for j in live], dtype=F64)
+            ws = ws / ws.sum().clamp_min(1e-9)
+            idx = torch.tensor(live)
+            sc0[i] = (c0[idx] * ws[:, None]).sum(0)
+            sc1[i] = (c1[idx] * ws[:, None]).sum(0)
+            sc2[i] = (c2[idx] * ws[:, None]).sum(0)
+            if not bool(known[i]):
+                k = min(live, key=lambda j: abs(j - i))
+                mu[i], var[i], lo[i], hi[i], known[i] = mu[k], var[k], lo[k], hi[k], True
+    return {"c0": sc0.float(), "c1": sc1.float(), "c2": sc2.float(),
+            "mu": mu.float(), "var": var.float(), "lo": lo.float(), "hi": hi.float(), "known": known}
+
+
+def _apply_channel_curve(rgb: torch.Tensor, curves: dict, i: int, strength: float,
+                         scene_linear: bool) -> torch.Tensor:
+    """Apply smooth per-channel R/G/B residual curve to [H, W, C] (exact no-op on identity)."""
+    if strength <= 0 or not bool(curves["known"][i]):
+        return rgb
+    c0, c1, c2, mu, var, lo, hi = (curves[k][i].to(device=rgb.device, dtype=torch.float32)
+                                   for k in ("c0", "c1", "c2", "mu", "var", "lo", "hi"))
+    if float(c0.abs().max()) < 1e-7 and float(c1.abs().max()) < 1e-7 and float(c2.abs().max()) < 1e-7:
+        return rgb
+    margin = torch.full((3,), 0.25 if scene_linear else 0.08, device=rgb.device, dtype=torch.float32)
+    max_curve = 0.45 if scene_linear else 0.14
+    if scene_linear:
+        work = to_log_linear(rgb)
+        xc = _soft_clamp_range(work, lo, hi, margin)
+        z = xc - mu
+        delta = (c0 + c1 * z + c2 * (z * z - var)).clamp(-max_curve, max_curve) * float(strength)
+        return add_log_linear(rgb, work, delta)
+    src = rgb[..., :3].float()
+    xc = _soft_clamp_range(src, lo, hi, margin)
+    z = xc - mu
+    delta = (c0 + c1 * z + c2 * (z * z - var)).clamp(-max_curve, max_curve) * float(strength)
+    out = limit_new_values(src + delta, src)
+    return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
+
+
+def _deband_generated_crop(rgb: torch.Tensor, plate: torch.Tensor, strength: float,
+                           scene_linear: bool) -> torch.Tensor:
+    """Edge-preserving, blue-aware debanding on SDR generated crops (skipped on HDR or identity)."""
+    if scene_linear or strength <= 0:
+        return rgb
+    src = rgb[..., :3].float()
+    if float((src - plate[..., :3].float()).abs().max()) < 1e-5:
+        return rgb
+    # Higher step headroom on Blue (1.0/255 vs 0.55/255 on R/G) to smooth H3's coarser blue quantization plateaus
+    # strictly in flat gradient zones (real edges/pores/hair/teeth keep flat == 0).
+    half = torch.tensor([0.55 / 255.0, 0.55 / 255.0, 1.0 / 255.0],
+                        device=src.device, dtype=torch.float32) * float(strength)
+    x = src
+    for sig in (8.0, 3.0):
+        b = _blur_replicate(x, sig)
+        grad = _blur_replicate((src - b).abs().amax(dim=-1), max(1.0, sig * 0.5))
+        flat = smoothstep(3.0 / 255.0 - grad, 0.0, 2.0 / 255.0)
+        cand = x + (b - x) * flat[..., None]
+        x = src + torch.minimum(torch.maximum(cand - src, -half), half)
+    out = limit_new_values(x, src)
+    return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
+
+
+def _two_band_blend(plate: torch.Tensor, top: torch.Tensor, alpha_hi: torch.Tensor, alpha_lo: torch.Tensor,
+                    sigma_band: float, scene_linear: bool) -> torch.Tensor:
+    """2-band linear-light seamless composite: wide low-freq blend + crisp high-freq blend, bit-exact at alpha_hi<=0."""
+    a_hi = alpha_hi.float().clamp(0.0, 1.0)
+    a_lo = torch.where(a_hi <= 1e-6, torch.zeros_like(a_hi), alpha_lo.float().clamp(0.0, 1.0))
+    p = plate.float()
+    t = top.to(device=plate.device, dtype=torch.float32)
+    c = min(p.shape[-1], t.shape[-1])
+    rgb_c = min(3, c)
+    if rgb_c != 3:
+        return linear_alpha_blend(plate, top, a_hi, scene_linear)
+    p_rgb, t_rgb = p[..., :3], t[..., :3]
+    p_lin = p_rgb if scene_linear else srgb_to_linear(p_rgb)
+    t_lin = t_rgb if scene_linear else srgb_to_linear(t_rgb)
+    p_lo = _blur_replicate(p_lin, sigma_band)
+    t_lo = _blur_replicate(t_lin, sigma_band)
+    out_lo = p_lo * (1.0 - a_lo[..., None]) + t_lo * a_lo[..., None]
+    out_hi = (p_lin - p_lo) * (1.0 - a_hi[..., None]) + (t_lin - t_lo) * a_hi[..., None]
+    blended_lin = out_lo + out_hi
+    if scene_linear:
+        blended_rgb = blended_lin
+    else:
+        lo_b = torch.minimum(p_rgb, t_rgb).clamp(max=0.0)
+        hi_b = torch.maximum(p_rgb, t_rgb).clamp(min=1.0)
+        blended_rgb = torch.minimum(torch.maximum(linear_to_srgb(blended_lin), lo_b), hi_b)
+    out = p.clone()
+    both_one = (a_hi >= 1.0 - 1e-6) & (a_lo >= 1.0 - 1e-6)
+    out[..., :3] = torch.where(a_hi[..., None] <= 1e-6, p_rgb,
+                               torch.where(both_one[..., None], t_rgb, blended_rgb))
+    if c > 3:
+        p_ex, t_ex = p[..., 3:c], t[..., 3:c]
+        out[..., 3:c] = torch.where(a_hi[..., None] <= 1e-6, p_ex,
+                                    torch.where(a_hi[..., None] >= 1.0 - 1e-6, t_ex,
+                                                t_ex * a_hi[..., None] + p_ex * (1.0 - a_hi[..., None])))
+    return out.to(dtype=plate.dtype)
+
+
 # ── edge clean-up ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None], shots: list[int], s: LockSettings,
-                scales: list[float], feather: int) -> list[torch.Tensor | None]:
+                scales: list[float], feather: int, scene_linear: bool = False) -> list[torch.Tensor | None]:
     """Per frame [h, w] 0..1 on the measuring grid: where the paste should use a 2 px edge and not the long feather.
 
     The long feather mixes in the plate, which inside the mask still shows the OLD subject (measured on real H3 renders:
@@ -464,7 +741,7 @@ def short_edges(frames: list[Frame], m: dict, fields: list[torch.Tensor | None],
         px = 1.0 / scales[i]
         d = f.diff
         if s.strength > 0 and bool(m["known"][i]):
-            d = d - s.strength * (correction(f.gen, m, i) + (0.0 if fields[i] is None else fields[i]))
+            d = d - s.strength * (correction(f.gen, m, i, scene_linear=scene_linear) + (0.0 if fields[i] is None else fields[i]))
         outside, sg = (f.mask <= 0.02).float(), max(0.7, 0.75 * band * px)
         out_mean, sure, left = torch.zeros_like(d), torch.zeros_like(outside), torch.ones_like(outside)
         while True:                                                      # nearest outside pixels first, then further out,
@@ -615,14 +892,16 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     for i in range(n):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         plate, gen, m, _ = load(i)
-        frames.append(measure(gen, plate, m, s))
-    model = fit(frames, shots, s)
+        frames.append(measure(gen, plate, m, s, scene_linear=scene_linear))
+    model = fit(frames, shots, s, scene_linear=scene_linear)
     scales = [r[2] / max(1, f.inside.shape[1]) for r, f in zip(rects, frames)]
-    fields = membranes(frames, model, shots, s, scales) if s.mode == LOCK_MODES[2] else [None] * n
+    fields = membranes(frames, model, shots, s, scales, scene_linear=scene_linear) if s.mode == LOCK_MODES[2] else [None] * n
+    curves = _fit_channel_curves(frames, model, fields, shots, s, scene_linear=scene_linear)
     exact = protect == "exact outside mask"
-    short = short_edges(frames, model, fields, shots, s, scales, feather) if exact and box_masks else [None] * n
+    short = short_edges(frames, model, fields, shots, s, scales, feather, scene_linear=scene_linear) if exact and box_masks else [None] * n
 
     out, ledger, views, err, drift, past = originals.clone(), [], [], [], [], []
+    rgb_err_before, rgb_err_after = [], []
     for i in range(n):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         x, y, w, h = rects[i]
@@ -631,34 +910,41 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         region = out[i, y0:y1, x0:x1, :]
         alpha = plain = protect_alpha(protect, h, w, x, y, ih, iw, feather, m, dev, torch.float32)
         new = gen
-        if s.strength > 0 and scene_linear:
-            # HDR log-linear colour/exposure match on the unchanged outside ring: preserves chromaticity (no Oklab
-            # inverse-cube blue explosion on >1.0 fire/speculars) and keeps all HDR radiance unclamped.
-            p_rgb = plate[..., :3].float()
-            g_rgb = gen[..., :3].float()
-            p_log = torch.log1p(p_rgb.clamp_min(0.0) / 0.18)
-            g_log = torch.log1p(g_rgb.clamp_min(0.0) / 0.18)
-            ring_sel = (m < 0.05) if (m is not None and bool((m < 0.05).any())) else torch.ones(p_rgb.shape[:2], dtype=torch.bool, device=p_rgb.device)
-            d_log = (p_log[ring_sel] - g_log[ring_sel]).median(dim=0).values.clamp(-1.5, 1.5)
-            out_log = g_log + d_log * float(s.strength)
-            out_rgb = 0.18 * torch.expm1(out_log.clamp(-0.5, 12.0)).clamp_min(0.0) + g_rgb.clamp_max(0.0)
-            new = out_rgb if gen.shape[-1] == 3 else torch.cat([out_rgb, gen[..., 3:].float()], dim=-1)
-        elif s.strength > 0 and bool(model["known"][i]):
-            lab = to_lab(gen)
-            delta = correction(lab, model, i)
+        if s.strength > 0 and bool(model["known"][i]):
+            work = to_log_linear(gen) if scene_linear else to_lab(gen)
+            delta = correction(work, model, i, scene_linear=scene_linear)
             if fields[i] is not None:
                 delta = delta + F.interpolate(fields[i].movedim(-1, 0)[None], size=(h, w), mode="bilinear",
                                               align_corners=False)[0].movedim(0, -1)
-            new = add_lab(gen, lab, delta * s.strength)
+            new = add_log_linear(gen, work, delta * s.strength) if scene_linear else add_lab(gen, work, delta * s.strength)
+            new = _apply_channel_curve(new, curves, i, float(s.strength), scene_linear=scene_linear)
+            new = _deband_generated_crop(new, plate, float(s.strength), scene_linear=scene_linear)
         if m is not None:
-            past.append(painted_past(to_lab(new) - to_lab(plate), m))
-        if s.rim_colour_cleanup > 0 and m is not None:
+            past.append(painted_past((to_log_linear(new) - to_log_linear(plate)) if scene_linear
+                                     else (to_lab(new) - to_lab(plate)), m))
+        if s.rim_colour_cleanup > 0 and m is not None and not scene_linear:
             new = clean_rim(new, plate, m, s.rim_colour_cleanup)
+        use_short = None
         if short[i] is not None:
-            use = F.interpolate(short[i][None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)
-            alpha = alpha + (inward_feather(m, 2).to(alpha) - alpha).clamp_min(0) * (use * s.hide_old_subject).to(alpha)
+            use_short = F.interpolate(short[i][None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)
+            short_a = inward_feather(m, 2).to(alpha)
+            if feather > 0:
+                short_a = short_a * border_ramp_alpha(h, w, x, y, ih, iw, feather, device=dev, dtype=torch.float32)
+            alpha = alpha + (short_a - alpha).clamp_min(0) * (use_short * s.hide_old_subject).to(alpha)
 
         def paste(top, a):
+            if s.mode == LOCK_MODES[2] and m is not None and feather > 2 and protect in ("exact outside mask", "soft mask edge"):
+                wide_f = max(int(feather) * 2, min(int(feather) + 16, 48))
+                if protect == "exact outside mask":
+                    a_lo = inward_feather(m, wide_f).to(a) * border_ramp_alpha(h, w, x, y, ih, iw, wide_f,
+                                                                               device=dev, dtype=torch.float32)
+                else:
+                    a_lo = _blur_replicate(a, max(2.0, float(feather) * 0.35))
+                if use_short is not None:
+                    a_lo = a_lo + (a - a_lo) * (use_short * s.hide_old_subject).to(a)
+                a_lo = torch.minimum(a_lo, a)
+                sigma_band = max(2.0, min(float(feather) * 0.35, 10.0))
+                return _two_band_blend(plate, top, a, a_lo, sigma_band, scene_linear)
             return linear_alpha_blend(plate, top, a, scene_linear)
 
         done_full = paste(new, alpha)
@@ -669,15 +955,25 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         final = torch.where(zero[..., None], region, done.to(region))
         changed = (final - region).abs().amax(-1)
         if s.view != VIEWS[0]:
-            views.append(_view(s.view, paste(gen, plain), done_full, plate, frames[i]).cpu())
+            views.append(_view(s.view, linear_alpha_blend(plate, gen, plain, scene_linear), done_full, plate, frames[i]).cpu())
         f = frames[i]
         if f.weight is not None:
-            fixed = correction(f.gen, model, i) + (0.0 if fields[i] is None else fields[i])
+            fixed = correction(f.gen, model, i, scene_linear=scene_linear) + (0.0 if fields[i] is None else fields[i])
             rest, ws = f.diff - s.strength * fixed, f.weight.sum().clamp_min(1e-6)
             mean = [(t * f.weight[..., None]).sum((0, 1)).cpu() / float(ws) for t in (f.diff, rest)]
             drift.append((i, *mean))
             sg = max(1.5, 0.25 * s.ring_width / scales[i])
             err.append([float((local_mean(t, f.weight, sg)[0].norm(dim=-1) * f.weight).sum() / ws) for t in (f.diff, rest)])
+            if f.gen_ch is not None and f.plate_ch is not None:
+                if scene_linear:
+                    g_post_ch = f.gen + fixed * float(s.strength)
+                    if bool(curves["known"][i]):
+                        g_post_ch = to_log_linear(_apply_channel_curve(from_log_linear(g_post_ch), curves, i, float(s.strength), True))
+                else:
+                    g_post_ch = add_lab(f.gen_ch, f.gen, fixed * float(s.strength))
+                    g_post_ch = _apply_channel_curve(g_post_ch, curves, i, float(s.strength), False)
+                rgb_err_before.append(((f.plate_ch - f.gen_ch).abs() * f.weight[..., None]).sum((0, 1)).cpu() / float(ws))
+                rgb_err_after.append(((f.plate_ch - g_post_ch).abs() * f.weight[..., None]).sum((0, 1)).cpu() / float(ws))
         ledger.append({
             "frame": i, "box": [x, y, w, h], "crop_px": [int(crops[i].shape[1]), int(crops[i].shape[0])],
             "scale_to_box": [round(w / max(1, int(crops[i].shape[1])), 6), round(h / max(1, int(crops[i].shape[0])), 6)],
@@ -699,12 +995,17 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             "flicker_after": 100 * float(np.mean([v[1] for v in steps])) if steps else None,
             "ring_used": float(np.mean(used)) if used else 0.0,
             "mask_jitter_px": jitter, "mask_jitter_after_px": jitter_after, "note": note,
-            "painted_past_mask": float(np.mean(past)) if past else 0.0}
+            "painted_past_mask": float(np.mean(past)) if past else 0.0,
+            "scene_linear": bool(scene_linear),
+            "adaptive_ring_frames": sum(1 for f in frames if f.adaptive_ring),
+            "rgb_before": [round(float(v), 4) for v in torch.stack(rgb_err_before).mean(0)] if rgb_err_before else None,
+            "rgb_after": [round(float(v), 4) for v in torch.stack(rgb_err_after).mean(0)] if rgb_err_after else None}
     return out, ledger, info, (_stack_views(views) if views else None)
 
 
 def lock_report(info: dict, s: LockSettings, has_mask: bool) -> str:
-    lines = [f"Colour lock: {s.mode}, strength {s.strength:g}"]
+    space = "HDR log-linear" if info.get("scene_linear") else "Oklab + RGB curve"
+    lines = [f"Colour lock: {s.mode} ({space}), strength {s.strength:g}"]
     if not info["frames_measured"]:
         lines.append("  NOT applied: no unchanged plate pixels around the mask inside the crop. Raise crop_scale in H3 "
                      "Subject Crop, or lower ring_gap.")
@@ -712,11 +1013,18 @@ def lock_report(info: dict, s: LockSettings, has_mask: bool) -> str:
         if info["frames_measured"] < info["frames"]:
             lines.append(f"  {info['frames'] - info['frames_measured']} frame(s) had too little ring: they use the "
                          "nearest frame of the same shot, or stay as they were.")
-        lines.append(f"  colour error on the unchanged ring (Oklab x100): {info['seam_before']:.2f} -> {info['seam_after']:.2f}")
+        unit = "log-linear x100" if info.get("scene_linear") else "Oklab x100"
+        lines.append(f"  colour error on the unchanged ring ({unit}): {info['seam_before']:.2f} -> {info['seam_after']:.2f}")
+        if info.get("rgb_before") and info.get("rgb_after"):
+            rb, ra = info["rgb_before"], info["rgb_after"]
+            lines.append(f"  per-channel ring MAE R/G/B: "
+                         f"{rb[0]:.4f}/{rb[1]:.4f}/{rb[2]:.4f} -> {ra[0]:.4f}/{ra[1]:.4f}/{ra[2]:.4f} "
+                         f"(Blue: {rb[2]:.4f} -> {ra[2]:.4f})")
         if info["flicker_before"] is not None:
             lines.append(f"  colour flicker of the ring, frame to frame: {info['flicker_before']:.3f} -> {info['flicker_after']:.3f}")
+        extra = f"; adaptive tight-crop ring on {info['adaptive_ring_frames']} frame(s)" if info.get("adaptive_ring_frames") else ""
         lines.append(f"  ring pixels trusted: {100 * info['ring_used']:.0f}% (the rest really changed: light, shadow, "
-                     f"smoke); shots: {info['shots']}")
+                     f"smoke); shots: {info['shots']}{extra}")
     if not has_mask:
         lines.append("  No mask connected: measured on the border of the crop, and the background inside the box still "
                      "comes from the model. Connect cropped_masks to keep the plate there.")

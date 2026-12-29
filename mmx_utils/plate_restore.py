@@ -713,16 +713,19 @@ def restore_frames(
 PROTECT_MODES = ("feathered box", "exact outside mask", "soft mask edge", "whole crop")
 
 
+_MASK_ZERO_EPS = 0.002
+
+
 def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
-    """Smooth 32-bit float inward feather (0 outside m > 0.5, C2 quintic Euclidean ramp inside, preserves soft edges)."""
+    """Smooth 32-bit float inward feather (0 outside m > 0.002, C2 quintic Euclidean ramp inside, preserves soft edges)."""
     m = mask.float().clamp(0.0, 1.0)
-    binary = (m > 0.5).to(torch.float32)
+    support = m > _MASK_ZERO_EPS
     if feather <= 1:
-        return binary
+        return torch.where(support, m, torch.zeros_like(m))
     try:
         import numpy as np
         from scipy import ndimage
-        arr = (m > 0.5).detach().cpu().numpy()
+        arr = support.detach().cpu().numpy()
         if not arr.any():
             return torch.zeros_like(m)
         if arr.all():
@@ -730,12 +733,13 @@ def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
         dist = ndimage.distance_transform_edt(arr).astype(np.float32)
         t = torch.from_numpy(dist).to(device=m.device, dtype=torch.float32).div_(float(feather)).clamp(0.0, 1.0)
         s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-        return (s * m).clamp(0.0, 1.0)
+        return torch.where(support, (s * m).clamp(0.0, 1.0), torch.zeros_like(m))
     except Exception:  # noqa: BLE001 - fallback when scipy unavailable
+        binary = support.to(torch.float32)
         acc = torch.zeros_like(binary)
         for k in range(int(feather)):
             acc = acc + _erode_mask(binary, k)
-        return acc / float(feather)
+        return torch.where(support, ((acc / float(feather)) * m).clamp(0.0, 1.0), torch.zeros_like(m))
 
 
 def protect_alpha(mode: str, h: int, w: int, x: int, y: int, img_h: int, img_w: int, feather: int,
@@ -748,9 +752,15 @@ def protect_alpha(mode: str, h: int, w: int, x: int, y: int, img_h: int, img_w: 
     if mask is None:
         raise ValueError(f"protect = '{mode}' needs cropped_masks: it is the mask that says what may change.")
     if mode == "soft mask edge":
-        return mask.clamp(0.0, 1.0).to(device=device, dtype=dtype)
+        a = mask.clamp(0.0, 1.0).to(device=device, dtype=torch.float32)
+        if feather > 0:
+            a = a * border_ramp_alpha(h, w, x, y, img_h, img_w, feather, device=device, dtype=torch.float32)
+        return a.to(dtype)
     if mode == "exact outside mask":
-        return inward_feather(mask.to(device=device, dtype=torch.float32), feather).to(dtype)
+        a = inward_feather(mask.to(device=device, dtype=torch.float32), feather)
+        if feather > 0:
+            a = a * border_ramp_alpha(h, w, x, y, img_h, img_w, feather, device=device, dtype=torch.float32)
+        return a.to(dtype)
     raise ValueError(f"Unknown protect mode {mode!r}; use one of {PROTECT_MODES}.")
 
 
