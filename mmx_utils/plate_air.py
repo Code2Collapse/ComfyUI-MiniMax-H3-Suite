@@ -27,6 +27,7 @@ WARM_FIT = 0.22                    # more red-minus-blue than the new part by th
 FIRE = (0.12, 0.40)                # red-minus-blue gain where a flame starts to cover / covers fully
 SMOOTH_FRAMES = 1.5
 MAX_BLUR = 5.0
+SOFT_DROP = (0.4, 0.6)             # detail left against the shot's clear frames: full softening / none
 SAME_SHOT = 0.5                    # picture correlation between neighbouring frames
 SAME_PART = 0.25                   # same, inside the new part (0.37 was the lowest in a shot with flames)
 
@@ -203,8 +204,12 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
                 continue
             # smooth old skin under new pores is not smoke: only what is softer than this shot's clear frames counts
             clear = min(1.0, float(np.nanquantile(ratio[shot == shot[i]], 0.9)))
+            drop = float(ratio[i]) / clear
+            if drop > SOFT_DROP[1]:                             # new texture on old: no sign of smoke
+                blurs[i] = 0.0
+                continue
             g, p, m, t, veil = ready(i)
-            blurs[i] = _softness(g, alike(g, p, m, t, veil), t, fine[i, 0] / clear)
+            blurs[i] = _softness(g, alike(g, p, m, t, veil), t, fine[i, 0] / clear) * min(1.0, (SOFT_DROP[1] - drop) / (SOFT_DROP[1] - SOFT_DROP[0]))
         blurs = np.nan_to_num(_over_time(blurs, shot)) * float(softness)
     out, covered, fires = [], [], []
     for i in range(n):
