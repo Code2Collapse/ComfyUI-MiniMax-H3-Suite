@@ -30,6 +30,7 @@ MAX_BLUR = 5.0
 SOFT_DROP = (0.4, 0.6)             # detail left against the shot's clear frames: full softening / none
 SAME_SHOT = 0.5                    # picture correlation between neighbouring frames
 SAME_PART = 0.25                   # same, inside the new part (0.37 was the lowest in a shot with flames)
+SAME_FINE = 0.12                   # same for its fine structure: cuts gave up to 0.04, the worst flame frame 0.18
 
 
 def _to_view(x: torch.Tensor) -> torch.Tensor:
@@ -161,7 +162,12 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
             # a flare changes the whole picture; the new part itself stays recognisable through it
             both = (m > 0.9) & (prev[2] > 0.9)
             if int(both.sum()) >= MIN_PIXELS:
+                # the fine structure too: with a generous mask a flame behind the part changes the tones inside it
+                fine = [x - _blur(x, 3.0) for x in (prev[0], g)]
+                deep = both & (_blur(both.float(), 3.0) > 0.98)     # without the outline, which a cut can share
                 cut = _corr(prev[0][both], g[both]) < SAME_PART
+                if cut and int(deep.sum()) >= MIN_PIXELS:
+                    cut = _corr(fine[0][deep], fine[1][deep]) < SAME_FINE
             else:
                 cut = max(_corr(prev[0], g), _corr(prev[1], p)) < SAME_SHOT
             shot[i] = shot[i - 1] + cut
@@ -223,16 +229,22 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         hazed = t * x + veil
         y = x + float(haze) * (hazed - x)
         # background showing through the rim (between curls) already has the plate's own haze: take it there
-        away = (1 - (m / 0.1).clamp(0, 1))
-        near = _blur(away, 12)
-        bg_g, bg_p = (_blur(v * away[..., None], 12) / near[..., None].clamp_min(1e-3) for v in (g, p))
+        away = (1 - (m / 0.1).clamp(0, 1)) * (1 - _step((_warm(p) - _warm(g)).abs(), 0.08, 0.20))    # not where fire is
         core = (m > 0.98).float()
         new = (g * core[..., None]).sum((0, 1)) / core.sum().clamp_min(1)
-        axis = bg_g - new
-        size = (axis * axis).sum(-1)
-        share = ((x - new) * axis).sum(-1) / size.clamp_min(1e-6)
-        share = _step(share, 0.25, 1.0) * _step(near, 0.02, 0.25) * _step(size.sqrt(), 0.10, 0.25)
-        y = y + float(haze) * share[..., None] * (bg_p - (t * bg_g + veil))
+        shift = torch.zeros_like(y)
+        for reach in (48, 12):                                  # far first; right at the rim the near one decides
+            near = _blur(away, reach)
+            bg_g, bg_p = (_blur(v * away[..., None], reach) / near[..., None].clamp_min(1e-3) for v in (g, p))
+            axis = bg_g - new
+            size = (axis * axis).sum(-1)
+            share = ((x - new) * axis).sum(-1) / size.clamp_min(1e-6)
+            share = _step(share, 0.25, 1.0) * _step(size.sqrt(), 0.10, 0.25)
+            sure = _step(near, 0.02, 0.25)
+            if reach == 48:                                     # deep inside only what really looks like background
+                share = share * (1 - _step((x - bg_g).norm(dim=-1), 0.08, 0.20))
+            shift = shift + sure[..., None] * (share[..., None] * (bg_p - (t * bg_g + veil)) - shift)
+        y = y + float(haze) * shift
         fires.append(None)
         if fire > 0:
             soft_p, soft_y = _blur(p, 1.5), _blur(hazed, 4)
