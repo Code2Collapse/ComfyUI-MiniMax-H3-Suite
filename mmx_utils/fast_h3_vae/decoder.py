@@ -5,7 +5,7 @@
 # PORTED FROM: https://github.com/rdh9616/ComfyUI-Open-H3-Regenerate@46ff778 fast_vae_decoder.py (Apache-2.0)
 # Copyright NVIDIA Corporation (decoder), packaging Copyright 2026 rdh9616. Licensed under the Apache License, Version
 # 2.0 (THIRD_PARTY_LICENSES/ComfyUI-Open-H3-Regenerate-LICENSE.txt / -NOTICE.txt).
-# Modified by Code2Collapse, 2026-11: file moved to mmx_utils/fast_h3_vae/decoder.py; code unchanged.
+# Modified by Code2Collapse, 2026-11: file moved to mmx_utils/fast_h3_vae/decoder.py. 2026-12: autocast follows the tensor's device.
 # Distributed as part of a GPL-3.0 work.
 """General (non-causal) fast H3 VAE decoder: the released H3 VAE ViT decoder pruned to 24 layers, decoding whole
 native 5-latent blocks with window attention and no tiling / temporal-overlap recomputation.

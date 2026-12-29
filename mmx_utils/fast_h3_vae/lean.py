@@ -2,7 +2,7 @@
 # Copyright 2026 rdh9616. Licensed under the Apache License, Version 2.0 (THIRD_PARTY_LICENSES/
 # ComfyUI-Open-H3-Regenerate-LICENSE.txt / -NOTICE.txt).
 # Modified by Code2Collapse, 2026-11: file moved to mmx_utils/fast_h3_vae/lean.py; the import of the decoder changed
-# (.fast_vae_decoder -> .decoder). 2026-12 (L9.525): a Stop-button check at the top of _layer's per-frame q/k/v loop.
+# (.fast_vae_decoder -> .decoder). 2026-12 (L9.525): a Stop-button check at the top of _layer's per-frame q/k/v loop. Autocast follows the device.
 # Distributed as part of a GPL-3.0 work.
 """Memory-lean forward for NVIDIA's fast H3 VAE decoder (fast_vae_decoder.py, unchanged).
 
