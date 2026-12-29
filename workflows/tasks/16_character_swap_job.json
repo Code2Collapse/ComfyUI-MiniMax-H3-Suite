@@ -1,8 +1,8 @@
 {
   "id": "debb19e5-a640-461c-b375-ac906a36c195",
   "revision": 0,
-  "last_node_id": 61,
-  "last_link_id": 138,
+  "last_node_id": 62,
+  "last_link_id": 140,
   "nodes": [
     {
       "id": 5,
@@ -167,10 +167,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# 16 - Character swap as a job (body double)\n\nReplaces ONE person in a plate with a new character, keeping the plate's performance (pose, movement, expressions,\nmouth, timing) and changing only who it is. Everyone and everything else stays the plate's own.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link): finds, picks and\n  tracks the person. Its text is `person:20` (up to 20 people; plain `person` finds only one).\n- Inside **H3 Character Generation (GPU)**, as workflow 15: H3 ref2va model, Qwen3-VL text encoder, H3 video VAE,\n  H3 audio VAE.\n\n**Steps (each one a Queue click; the job remembers everything between clicks)**\n1. **Pick the person.** H3 Multi-Subject Selector shows the people SAM found on the first frame (gallery). If two\n   are equally likely it stops: set `selection` = index and `index` = the '#'.\n2. **Track.** H3 Temporal Subject Tracker follows them through the whole plate, 100 frames per run, and queues\n   its next run itself. A lost or ambiguous re-identification STOPS for review: its preview shows the candidates;\n   set `review` + `review_pick`.\n3. **Anchor.** Make two or more candidates of the first frame repainted with the new character (workflow 03 on the\n   first frame, with the character's picture as reference) and load them under *Anchor candidates*. H3 Anchor\n   Studio shows them side by side. Set H3 Anchor Approval's `decision` = approve, `candidate` = the '#'.\n4. **Generate.** With the track done and an anchor approved, the job runs segment after segment by itself: only\n   the tracked person is regenerated, the rest of the frame is the plate's own (checked by the QC Gate), the plate's\n   sound is kept.\n\nUntil a step is done the steps after it wait without an error; each status says what is missing.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the repainted first frames (add more with Image Batch).\n- *New character*: a picture of the character (colour match on the sheet).\n- The prompt: H3 Task Spec -> prompt.\n\n**Controls**\n- Tracker: `window`, `max_gap` (frames the person may be hidden), `min_confidence`, `review`.\n- H3 Prop Consistency Checker: `props` (names to look for), `locked_props` (wanted props), `policy`.\n- Task Spec, QC Gate and the GPU subgraph: as workflow 15.\n\n**Output**\n- `output/h3_jobs/character_swap/`: the track (masks, events), the approved anchor, accepted frames per segment,\n  latents, QC reports, history.\n- The assembled movie with the plate's own sound.\n\n**Limits**\n- The anchor candidates are made outside this graph (workflow 03).\n- Colour match on the sheet compares clothing and body colours; no face model.\n- Re-identification after a loss uses body and clothing colours; look-alikes go to review.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The subject, track and anchor nodes were run on the real SAM 3.1 (CPU).\n- NOT run on H3 weights: the GPU stage is experimental until it has been."
+        "# 16 - Character swap as a job (body double)\n\nReplaces ONE person in a plate with a new character, keeping the plate's performance (pose, movement, expressions,\nmouth, timing) and changing only who it is. Everyone and everything else stays the plate's own.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link): finds, picks and\n  tracks the person. Its text is `person:20` (up to 20 people; plain `person` finds only one).\n- Inside **H3 Character Generation (GPU)**, as workflow 15: H3 ref2va model, Qwen3-VL text encoder, H3 video VAE,\n  H3 audio VAE.\n\n**Steps (each one a Queue click; the job remembers everything between clicks)**\n1. **Pick the person.** H3 Multi-Subject Selector shows the people SAM found on the first frame (gallery). If two\n   are equally likely it stops: set `selection` = index and `index` = the '#'.\n2. **Track.** H3 Temporal Subject Tracker follows them through the whole plate, 100 frames per run, and queues\n   its next run itself. A lost or ambiguous re-identification STOPS for review: its preview shows the candidates;\n   set `review` + `review_pick`.\n3. **Anchor.** Make two or more candidates of the first frame repainted with the new character (workflow 03 on the\n   first frame, with the character's picture as reference) and load them under *Anchor candidates*. H3 Anchor\n   Studio shows them side by side. Set H3 Anchor Approval's `decision` = approve, `candidate` = the '#'.\n4. **Generate.** With the track done and an anchor approved, the job runs segment after segment by itself: only\n   the tracked person is regenerated, the rest of the frame is the plate's own (checked by the QC Gate), the plate's\n   sound is kept.\n\nUntil a step is done the steps after it wait without an error; each status says what is missing.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the repainted first frames (add more with Image Batch).\n- *New character*: a picture of the character (colour match on the sheet).\n- The prompt: H3 Task Spec -> prompt.\n\n**Controls**\n- Tracker: `window`, `max_gap` (frames the person may be hidden), `min_confidence`, `review`.\n- H3 Prop Consistency Checker: `props` (names to look for), `locked_props` (wanted props), `policy`.\n- Task Spec, QC Gate and the GPU subgraph: as workflow 15.\n\n**Output**\n- `output/h3_jobs/character_swap/`: the track (masks, events), the approved anchor, accepted frames per segment,\n  latents, QC reports, history.\n- The assembled movie with the plate's own sound.\n\n**Limits**\n- The anchor candidates are made outside this graph (workflow 03).\n- Colour match on the sheet compares clothing and body colours; no face model.\n- Re-identification after a loss uses body and clothing colours; look-alikes go to review.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The subject, track and anchor nodes were run on the real SAM 3.1 (CPU).\n- NOT run on H3 weights: the GPU stage is experimental until it has been.\n- Edited area: the tracked mask plus 14 px. If the new item is clearly larger than the old one, raise `expand` on 'Edit and paste mask' and `protect_px` on the QC Gate (2 more than `expand`)."
       ],
       "widgets_values_named": {
-        "text": "# 16 - Character swap as a job (body double)\n\nReplaces ONE person in a plate with a new character, keeping the plate's performance (pose, movement, expressions,\nmouth, timing) and changing only who it is. Everyone and everything else stays the plate's own.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link): finds, picks and\n  tracks the person. Its text is `person:20` (up to 20 people; plain `person` finds only one).\n- Inside **H3 Character Generation (GPU)**, as workflow 15: H3 ref2va model, Qwen3-VL text encoder, H3 video VAE,\n  H3 audio VAE.\n\n**Steps (each one a Queue click; the job remembers everything between clicks)**\n1. **Pick the person.** H3 Multi-Subject Selector shows the people SAM found on the first frame (gallery). If two\n   are equally likely it stops: set `selection` = index and `index` = the '#'.\n2. **Track.** H3 Temporal Subject Tracker follows them through the whole plate, 100 frames per run, and queues\n   its next run itself. A lost or ambiguous re-identification STOPS for review: its preview shows the candidates;\n   set `review` + `review_pick`.\n3. **Anchor.** Make two or more candidates of the first frame repainted with the new character (workflow 03 on the\n   first frame, with the character's picture as reference) and load them under *Anchor candidates*. H3 Anchor\n   Studio shows them side by side. Set H3 Anchor Approval's `decision` = approve, `candidate` = the '#'.\n4. **Generate.** With the track done and an anchor approved, the job runs segment after segment by itself: only\n   the tracked person is regenerated, the rest of the frame is the plate's own (checked by the QC Gate), the plate's\n   sound is kept.\n\nUntil a step is done the steps after it wait without an error; each status says what is missing.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the repainted first frames (add more with Image Batch).\n- *New character*: a picture of the character (colour match on the sheet).\n- The prompt: H3 Task Spec -> prompt.\n\n**Controls**\n- Tracker: `window`, `max_gap` (frames the person may be hidden), `min_confidence`, `review`.\n- H3 Prop Consistency Checker: `props` (names to look for), `locked_props` (wanted props), `policy`.\n- Task Spec, QC Gate and the GPU subgraph: as workflow 15.\n\n**Output**\n- `output/h3_jobs/character_swap/`: the track (masks, events), the approved anchor, accepted frames per segment,\n  latents, QC reports, history.\n- The assembled movie with the plate's own sound.\n\n**Limits**\n- The anchor candidates are made outside this graph (workflow 03).\n- Colour match on the sheet compares clothing and body colours; no face model.\n- Re-identification after a loss uses body and clothing colours; look-alikes go to review.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The subject, track and anchor nodes were run on the real SAM 3.1 (CPU).\n- NOT run on H3 weights: the GPU stage is experimental until it has been."
+        "text": "# 16 - Character swap as a job (body double)\n\nReplaces ONE person in a plate with a new character, keeping the plate's performance (pose, movement, expressions,\nmouth, timing) and changing only who it is. Everyone and everything else stays the plate's own.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link): finds, picks and\n  tracks the person. Its text is `person:20` (up to 20 people; plain `person` finds only one).\n- Inside **H3 Character Generation (GPU)**, as workflow 15: H3 ref2va model, Qwen3-VL text encoder, H3 video VAE,\n  H3 audio VAE.\n\n**Steps (each one a Queue click; the job remembers everything between clicks)**\n1. **Pick the person.** H3 Multi-Subject Selector shows the people SAM found on the first frame (gallery). If two\n   are equally likely it stops: set `selection` = index and `index` = the '#'.\n2. **Track.** H3 Temporal Subject Tracker follows them through the whole plate, 100 frames per run, and queues\n   its next run itself. A lost or ambiguous re-identification STOPS for review: its preview shows the candidates;\n   set `review` + `review_pick`.\n3. **Anchor.** Make two or more candidates of the first frame repainted with the new character (workflow 03 on the\n   first frame, with the character's picture as reference) and load them under *Anchor candidates*. H3 Anchor\n   Studio shows them side by side. Set H3 Anchor Approval's `decision` = approve, `candidate` = the '#'.\n4. **Generate.** With the track done and an anchor approved, the job runs segment after segment by itself: only\n   the tracked person is regenerated, the rest of the frame is the plate's own (checked by the QC Gate), the plate's\n   sound is kept.\n\nUntil a step is done the steps after it wait without an error; each status says what is missing.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Anchor candidates*: the repainted first frames (add more with Image Batch).\n- *New character*: a picture of the character (colour match on the sheet).\n- The prompt: H3 Task Spec -> prompt.\n\n**Controls**\n- Tracker: `window`, `max_gap` (frames the person may be hidden), `min_confidence`, `review`.\n- H3 Prop Consistency Checker: `props` (names to look for), `locked_props` (wanted props), `policy`.\n- Task Spec, QC Gate and the GPU subgraph: as workflow 15.\n\n**Output**\n- `output/h3_jobs/character_swap/`: the track (masks, events), the approved anchor, accepted frames per segment,\n  latents, QC reports, history.\n- The assembled movie with the plate's own sound.\n\n**Limits**\n- The anchor candidates are made outside this graph (workflow 03).\n- Colour match on the sheet compares clothing and body colours; no face model.\n- Re-identification after a loss uses body and clothing colours; look-alikes go to review.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The subject, track and anchor nodes were run on the real SAM 3.1 (CPU).\n- NOT run on H3 weights: the GPU stage is experimental until it has been.\n- Edited area: the tracked mask plus 14 px. If the new item is clearly larger than the old one, raise `expand` on 'Edit and paste mask' and `protect_px` on the QC Gate (2 more than `expand`)."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -1217,6 +1217,13 @@
             "name": "seam_ratio_max"
           },
           "link": null
+        },
+        {
+          "localized_name": "paste_ledger",
+          "name": "paste_ledger",
+          "shape": 7,
+          "type": "STRING",
+          "link": 140
         }
       ],
       "outputs": [
@@ -1257,7 +1264,7 @@
         0.08,
         0,
         12,
-        4,
+        16,
         0.008,
         0.35,
         false,
@@ -1269,7 +1276,7 @@
         "seam_max": 0.08,
         "diff_max": 0,
         "colour_drift_max": 12,
-        "protect_px": 4,
+        "protect_px": 16,
         "background_max": 0.008,
         "mask_jump_max": 0.35,
         "strict_masks": false,
@@ -1489,7 +1496,8 @@
           "name": "ledger_json",
           "type": "STRING",
           "links": [
-            91
+            91,
+            140
           ]
         }
       ],
@@ -3908,6 +3916,14 @@
       47,
       15,
       "STRING"
+    ],
+    [
+      140,
+      42,
+      2,
+      39,
+      17,
+      "STRING"
     ]
   ],
   "groups": [
@@ -4027,8 +4043,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 24,
-          "lastNodeId": 61,
-          "lastLinkId": 137,
+          "lastNodeId": 62,
+          "lastLinkId": 140,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -4567,7 +4583,9 @@
                 "localized_name": "cropped_masks",
                 "name": "cropped_masks",
                 "type": "MASK",
-                "links": null
+                "links": [
+                  139
+                ]
               },
               {
                 "localized_name": "bboxes",
@@ -4588,10 +4606,7 @@
                 "localized_name": "head_room_masks",
                 "name": "head_room_masks",
                 "type": "MASK",
-                "links": [
-                  18,
-                  39
-                ]
+                "links": null
               }
             ],
             "properties": {
@@ -5777,6 +5792,74 @@
             },
             "color": "#12132f",
             "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 62,
+            "type": "GrowMask",
+            "pos": [
+              322.798828125,
+              772
+            ],
+            "size": [
+              320,
+              110
+            ],
+            "flags": {},
+            "order": 19,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "link": 139
+              },
+              {
+                "localized_name": "expand",
+                "name": "expand",
+                "type": "INT",
+                "widget": {
+                  "name": "expand"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "tapered_corners",
+                "name": "tapered_corners",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "tapered_corners"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "MASK",
+                "name": "MASK",
+                "type": "MASK",
+                "links": [
+                  18,
+                  39
+                ]
+              }
+            ],
+            "title": "Edit and paste mask: 14 px larger",
+            "properties": {
+              "cnr_id": "comfy-core",
+              "ver": "0.39.0",
+              "Node name for S&R": "GrowMask"
+            },
+            "widgets_values": [
+              14,
+              false
+            ],
+            "widgets_values_named": {
+              "expand": 14,
+              "tapered_corners": false
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
           }
         ],
         "groups": [
@@ -5799,7 +5882,7 @@
               303,
               -76,
               420,
-              812
+              988
             ],
             "color": "#3f789e",
             "flags": {}
@@ -5888,8 +5971,8 @@
           },
           {
             "id": 18,
-            "origin_id": 10,
-            "origin_slot": 4,
+            "origin_id": 62,
+            "origin_slot": 0,
             "target_id": 13,
             "target_slot": 4,
             "type": "MASK"
@@ -6032,8 +6115,8 @@
           },
           {
             "id": 39,
-            "origin_id": 10,
-            "origin_slot": 4,
+            "origin_id": 62,
+            "origin_slot": 0,
             "target_id": 23,
             "target_slot": 3,
             "type": "MASK"
@@ -6237,6 +6320,14 @@
             "target_id": 13,
             "target_slot": 3,
             "type": "AUDIO"
+          },
+          {
+            "id": 139,
+            "origin_id": 10,
+            "origin_slot": 1,
+            "target_id": 62,
+            "target_slot": 0,
+            "type": "MASK"
           }
         ],
         "extra": {}

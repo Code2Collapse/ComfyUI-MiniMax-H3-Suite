@@ -1,8 +1,8 @@
 {
   "id": "debb19e5-a640-461c-b375-ac906a36c195",
   "revision": 0,
-  "last_node_id": 42,
-  "last_link_id": 98,
+  "last_node_id": 43,
+  "last_link_id": 100,
   "nodes": [
     {
       "id": 5,
@@ -224,10 +224,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# 15 - Attribute transfer as a job (blood, dirt, wounds, makeup, wetness ...)\n\nOne Queue click edits a whole plate, segment by segment: no manual continuation queueing, only the frames each segment\nneeds are decoded, a failed segment is redone alone, an interrupted run resumes on the next click.\n\n**Models** (inside **H3 Attribute Generation (GPU)**; the loaders carry their download links): as workflow 06 -\nH3 ref2va model, Qwen3-VL text encoder, H3 video VAE, H3 audio VAE.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound (core Load Video -> H3 Media Probe);\n- `mask video (white = edit)`: a matte clip of the same length and size (any segmenter; white where it changes);\n- `Appearance reference (look-dev)`: a picture of the blood / dirt / makeup / damage to transfer;\n- the edit prompt: `H3 Task Spec` -> prompt (the job hands it to every segment).\n\n**Controls**\n- `H3 Task Spec`: segment length (17k + 5), context (5 = PRB's motion context), `hold_head` (8 held frames before a\n  segment without context - PRB's AV handles), seed, retries, approval policy, delivery codec.\n- `H3 QC Gate`: `protect_px`, `background_max` (largest change allowed OUTSIDE the mask), `mask_jump_max`,\n  `strict_masks`.\n- Inside the GPU subgraph: crop size, prompt wording, sampler settings, as workflow 06.\n\n**Output**\n- The job folder (`output/h3_jobs/attribute_transfer/`): accepted frames per segment (16-bit PNG), their latents,\n  QC reports, the job history.\n- The assembled movie, with the plate's own sound and a picture / sound sync check.\n\n**Limits**\n- The matte must be frame-aligned with the plate.\n- H3 renders 24 fps.\n- The GPU stage (crop, conditioning, sampling, uncrop) is workflow 06's chain plus H3 Motion Context.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The job logic (windows, held frames, matte, QC, retry, resume, latents, sound) was run end to end on the CPU, with\n  a stand-in in place of the GPU subgraph.\n- NOT run on H3 weights: the GPU stage is experimental until it has been."
+        "# 15 - Attribute transfer as a job (blood, dirt, wounds, makeup, wetness ...)\n\nOne Queue click edits a whole plate, segment by segment: no manual continuation queueing, only the frames each segment\nneeds are decoded, a failed segment is redone alone, an interrupted run resumes on the next click.\n\n**Models** (inside **H3 Attribute Generation (GPU)**; the loaders carry their download links): as workflow 06 -\nH3 ref2va model, Qwen3-VL text encoder, H3 video VAE, H3 audio VAE.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound (core Load Video -> H3 Media Probe);\n- `mask video (white = edit)`: a matte clip of the same length and size (any segmenter; white where it changes);\n- `Appearance reference (look-dev)`: a picture of the blood / dirt / makeup / damage to transfer;\n- the edit prompt: `H3 Task Spec` -> prompt (the job hands it to every segment).\n\n**Controls**\n- `H3 Task Spec`: segment length (17k + 5), context (5 = PRB's motion context), `hold_head` (8 held frames before a\n  segment without context - PRB's AV handles), seed, retries, approval policy, delivery codec.\n- `H3 QC Gate`: `protect_px`, `background_max` (largest change allowed OUTSIDE the mask), `mask_jump_max`,\n  `strict_masks`.\n- Inside the GPU subgraph: crop size, prompt wording, sampler settings, as workflow 06.\n\n**Output**\n- The job folder (`output/h3_jobs/attribute_transfer/`): accepted frames per segment (16-bit PNG), their latents,\n  QC reports, the job history.\n- The assembled movie, with the plate's own sound and a picture / sound sync check.\n\n**Limits**\n- The matte must be frame-aligned with the plate.\n- H3 renders 24 fps.\n- The GPU stage (crop, conditioning, sampling, uncrop) is workflow 06's chain plus H3 Motion Context.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The job logic (windows, held frames, matte, QC, retry, resume, latents, sound) was run end to end on the CPU, with\n  a stand-in in place of the GPU subgraph.\n- NOT run on H3 weights: the GPU stage is experimental until it has been.\n- Edited area: the tracked mask plus 14 px. If the new item is clearly larger than the old one, raise `expand` on 'Edit and paste mask' and `protect_px` on the QC Gate (2 more than `expand`)."
       ],
       "widgets_values_named": {
-        "text": "# 15 - Attribute transfer as a job (blood, dirt, wounds, makeup, wetness ...)\n\nOne Queue click edits a whole plate, segment by segment: no manual continuation queueing, only the frames each segment\nneeds are decoded, a failed segment is redone alone, an interrupted run resumes on the next click.\n\n**Models** (inside **H3 Attribute Generation (GPU)**; the loaders carry their download links): as workflow 06 -\nH3 ref2va model, Qwen3-VL text encoder, H3 video VAE, H3 audio VAE.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound (core Load Video -> H3 Media Probe);\n- `mask video (white = edit)`: a matte clip of the same length and size (any segmenter; white where it changes);\n- `Appearance reference (look-dev)`: a picture of the blood / dirt / makeup / damage to transfer;\n- the edit prompt: `H3 Task Spec` -> prompt (the job hands it to every segment).\n\n**Controls**\n- `H3 Task Spec`: segment length (17k + 5), context (5 = PRB's motion context), `hold_head` (8 held frames before a\n  segment without context - PRB's AV handles), seed, retries, approval policy, delivery codec.\n- `H3 QC Gate`: `protect_px`, `background_max` (largest change allowed OUTSIDE the mask), `mask_jump_max`,\n  `strict_masks`.\n- Inside the GPU subgraph: crop size, prompt wording, sampler settings, as workflow 06.\n\n**Output**\n- The job folder (`output/h3_jobs/attribute_transfer/`): accepted frames per segment (16-bit PNG), their latents,\n  QC reports, the job history.\n- The assembled movie, with the plate's own sound and a picture / sound sync check.\n\n**Limits**\n- The matte must be frame-aligned with the plate.\n- H3 renders 24 fps.\n- The GPU stage (crop, conditioning, sampling, uncrop) is workflow 06's chain plus H3 Motion Context.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The job logic (windows, held frames, matte, QC, retry, resume, latents, sound) was run end to end on the CPU, with\n  a stand-in in place of the GPU subgraph.\n- NOT run on H3 weights: the GPU stage is experimental until it has been."
+        "text": "# 15 - Attribute transfer as a job (blood, dirt, wounds, makeup, wetness ...)\n\nOne Queue click edits a whole plate, segment by segment: no manual continuation queueing, only the frames each segment\nneeds are decoded, a failed segment is redone alone, an interrupted run resumes on the next click.\n\n**Models** (inside **H3 Attribute Generation (GPU)**; the loaders carry their download links): as workflow 06 -\nH3 ref2va model, Qwen3-VL text encoder, H3 video VAE, H3 audio VAE.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound (core Load Video -> H3 Media Probe);\n- `mask video (white = edit)`: a matte clip of the same length and size (any segmenter; white where it changes);\n- `Appearance reference (look-dev)`: a picture of the blood / dirt / makeup / damage to transfer;\n- the edit prompt: `H3 Task Spec` -> prompt (the job hands it to every segment).\n\n**Controls**\n- `H3 Task Spec`: segment length (17k + 5), context (5 = PRB's motion context), `hold_head` (8 held frames before a\n  segment without context - PRB's AV handles), seed, retries, approval policy, delivery codec.\n- `H3 QC Gate`: `protect_px`, `background_max` (largest change allowed OUTSIDE the mask), `mask_jump_max`,\n  `strict_masks`.\n- Inside the GPU subgraph: crop size, prompt wording, sampler settings, as workflow 06.\n\n**Output**\n- The job folder (`output/h3_jobs/attribute_transfer/`): accepted frames per segment (16-bit PNG), their latents,\n  QC reports, the job history.\n- The assembled movie, with the plate's own sound and a picture / sound sync check.\n\n**Limits**\n- The matte must be frame-aligned with the plate.\n- H3 renders 24 fps.\n- The GPU stage (crop, conditioning, sampling, uncrop) is workflow 06's chain plus H3 Motion Context.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The job logic (windows, held frames, matte, QC, retry, resume, latents, sound) was run end to end on the CPU, with\n  a stand-in in place of the GPU subgraph.\n- NOT run on H3 weights: the GPU stage is experimental until it has been.\n- Edited area: the tracked mask plus 14 px. If the new item is clearly larger than the old one, raise `expand` on 'Edit and paste mask' and `protect_px` on the QC Gate (2 more than `expand`)."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -1393,6 +1393,13 @@
             "name": "strict_masks"
           },
           "link": null
+        },
+        {
+          "localized_name": "paste_ledger",
+          "name": "paste_ledger",
+          "shape": 7,
+          "type": "STRING",
+          "link": 100
         }
       ],
       "outputs": [
@@ -1433,7 +1440,7 @@
         0.08,
         0,
         12,
-        4,
+        16,
         0.008,
         0.35,
         false
@@ -1444,7 +1451,7 @@
         "seam_max": 0.08,
         "diff_max": 0,
         "colour_drift_max": 12,
-        "protect_px": 4,
+        "protect_px": 16,
         "background_max": 0.008,
         "mask_jump_max": 0.35,
         "strict_masks": false
@@ -1663,7 +1670,8 @@
           "name": "ledger_json",
           "type": "STRING",
           "links": [
-            91
+            91,
+            100
           ]
         }
       ],
@@ -1929,6 +1937,14 @@
       42,
       6,
       "AUDIO"
+    ],
+    [
+      100,
+      42,
+      2,
+      39,
+      16,
+      "STRING"
     ]
   ],
   "groups": [
@@ -2024,8 +2040,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 15,
-          "lastNodeId": 42,
-          "lastLinkId": 98,
+          "lastNodeId": 43,
+          "lastLinkId": 100,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -2564,7 +2580,9 @@
                 "localized_name": "cropped_masks",
                 "name": "cropped_masks",
                 "type": "MASK",
-                "links": null
+                "links": [
+                  99
+                ]
               },
               {
                 "localized_name": "bboxes",
@@ -2585,10 +2603,7 @@
                 "localized_name": "head_room_masks",
                 "name": "head_room_masks",
                 "type": "MASK",
-                "links": [
-                  18,
-                  39
-                ]
+                "links": null
               }
             ],
             "properties": {
@@ -3746,6 +3761,74 @@
             },
             "color": "#12132f",
             "bgcolor": "#0c0d23"
+          },
+          {
+            "id": 43,
+            "type": "GrowMask",
+            "pos": [
+              322.798828125,
+              772
+            ],
+            "size": [
+              320,
+              110
+            ],
+            "flags": {},
+            "order": 19,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "mask",
+                "name": "mask",
+                "type": "MASK",
+                "link": 99
+              },
+              {
+                "localized_name": "expand",
+                "name": "expand",
+                "type": "INT",
+                "widget": {
+                  "name": "expand"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "tapered_corners",
+                "name": "tapered_corners",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "tapered_corners"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "MASK",
+                "name": "MASK",
+                "type": "MASK",
+                "links": [
+                  18,
+                  39
+                ]
+              }
+            ],
+            "title": "Edit and paste mask: 14 px larger",
+            "properties": {
+              "cnr_id": "comfy-core",
+              "ver": "0.39.0",
+              "Node name for S&R": "GrowMask"
+            },
+            "widgets_values": [
+              14,
+              false
+            ],
+            "widgets_values_named": {
+              "expand": 14,
+              "tapered_corners": false
+            },
+            "color": "#12132f",
+            "bgcolor": "#0c0d23"
           }
         ],
         "groups": [
@@ -3768,7 +3851,7 @@
               303,
               -76,
               420,
-              812
+              988
             ],
             "color": "#3f789e",
             "flags": {}
@@ -3857,8 +3940,8 @@
           },
           {
             "id": 18,
-            "origin_id": 10,
-            "origin_slot": 4,
+            "origin_id": 43,
+            "origin_slot": 0,
             "target_id": 13,
             "target_slot": 4,
             "type": "MASK"
@@ -4001,8 +4084,8 @@
           },
           {
             "id": 39,
-            "origin_id": 10,
-            "origin_slot": 4,
+            "origin_id": 43,
+            "origin_slot": 0,
             "target_id": 23,
             "target_slot": 3,
             "type": "MASK"
@@ -4206,6 +4289,14 @@
             "target_id": 13,
             "target_slot": 3,
             "type": "AUDIO"
+          },
+          {
+            "id": 99,
+            "origin_id": 10,
+            "origin_slot": 1,
+            "target_id": 43,
+            "target_slot": 0,
+            "type": "MASK"
           }
         ],
         "extra": {}
