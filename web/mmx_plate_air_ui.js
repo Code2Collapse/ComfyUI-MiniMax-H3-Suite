@@ -30,6 +30,7 @@ const NODE = "MiniMaxH3_SubjectUncrop";
 const ST_KEY = "_mmxPlateAirUI";
 const STYLE_ID = "mmx-plate-air-ui-v1";
 const WIDGET_NAME = "mmx_plate_air_ui";
+const MARGIN = 4;
 
 const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness"];
 
@@ -77,8 +78,8 @@ function ensureLocalStyles() {
   s.textContent = `
 .mmx-air{display:flex;flex-direction:column;gap:5px;width:100%;padding:5px 7px;box-sizing:border-box;
   border-radius:6px;background:var(--cu-sunken);border:1px solid var(--cu-edge);
-  color:var(--cu-ink);font:500 11px/1.3 var(--cu-font-ui);overflow:hidden}
-.mmx-air__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+  color:var(--cu-ink);font:500 11px/1.3 var(--cu-font-ui)}
+.mmx-air__row{display:flex;flex:0 0 auto;align-items:center;gap:4px;flex-wrap:wrap}
 .mmx-air__lbl{font:700 11px/1.1 var(--cu-font-mono);text-transform:uppercase;letter-spacing:.04em;
   color:var(--cu-ink-dim);margin-right:2px;white-space:nowrap}
 .mmx-air__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 11px/1.2 var(--cu-font-ui);
@@ -90,7 +91,7 @@ function ensureLocalStyles() {
 .mmx-air__custom{padding:1px 6px;border-radius:4px;font:600 11px/1.2 var(--cu-font-mono);
   border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink-dim);
   white-space:nowrap;margin-left:auto}
-.mmx-air__chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.mmx-air__chips{display:flex;flex:0 0 auto;align-items:center;gap:4px;flex-wrap:wrap}
 .mmx-air__chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:4px;
   border:1px solid var(--cu-edge);background:var(--cu-panel);font:500 11px/1.25 var(--cu-font-mono);
   font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -203,6 +204,51 @@ function matchPresetId(node) {
   return "custom";
 }
 
+export function estimateWrappedRows(items, availWidth, gap = 4) {
+  if (!items || !items.length) return 0;
+  const avail = Math.max(80, availWidth);
+  let rows = 1;
+  let x = 0;
+  for (const item of items) {
+    if (item.note) {
+      const lines = Math.max(1, Math.ceil(((item.text || "").length * 6.5) / Math.max(80, avail - 14)));
+      if (x > 0) { rows += 1; x = 0; }
+      rows += lines - 1;
+      x = avail;
+      continue;
+    }
+    const cw = Math.ceil((item.text || "").length * 6.8 + 16);
+    if (x > 0 && x + cw > avail) {
+      rows += 1;
+      x = 0;
+    }
+    x += cw + gap;
+  }
+  return rows;
+}
+
+export function estimateWidgetHeight(presetItems, readoutItems, width) {
+  const w = Number.isFinite(width) && width > 0 ? width : 340;
+  const avail = Math.max(80, w - 36);
+  const pRows = Math.max(1, estimateWrappedRows(presetItems, avail));
+  const rRows = readoutItems && readoutItems.length ? Math.max(1, estimateWrappedRows(readoutItems, avail)) : 0;
+  const contentH = 12 + pRows * 24 + (pRows - 1) * 4 + (rRows ? 5 + rRows * 24 + (rRows - 1) * 4 : 0);
+  return Math.min(220, contentH) + 2 * MARGIN + 4;
+}
+
+function visibleItems(el) {
+  if (!el || el.style.display === "none") return [];
+  const out = [];
+  for (const ch of el.children) {
+    if (ch.style.display === "none") continue;
+    out.push({
+      text: ch.textContent || "",
+      note: ch.classList?.contains("mmx-air__note") === true,
+    });
+  }
+  return out;
+}
+
 function refitNode(node) {
   if (vueNodesActive()) {
     vueSyncNodeWidgets(node);
@@ -210,11 +256,10 @@ function refitNode(node) {
     return;
   }
   try {
-    const min = node.computeSize?.();
+    const width = Math.max(node.size?.[0] || 0, (node.computeSize?.()?.[0]) || 0);
+    const min = node.computeSize?.([width, 0]) || node.computeSize?.();
     if (min) {
-      const w = Math.max(node.size?.[0] || 0, min[0]);
-      const h = Math.max(node.size?.[1] || 0, min[1]);
-      node.setSize?.([w, h]);
+      node.setSize?.([Math.max(width, min[0]), min[1]]);
     }
   } catch (_e) {
     /* ignore layout errors on detached nodes */
@@ -265,6 +310,7 @@ function buildDom(node) {
   root.append(presetRow, readoutWrap);
 
   const st = {
+    node,
     root,
     presetRow,
     readoutWrap,
@@ -272,9 +318,26 @@ function buildDom(node) {
     customBadge,
     writing: false,
     hasReadout: false,
+    lastWidgetH: 0,
+    rafId: 0,
     domWidget: null,
   };
   node[ST_KEY] = st;
+
+  const scheduleRefit = () => {
+    if (typeof requestAnimationFrame === "undefined") {
+      if (node.graph) refitNode(node);
+      return;
+    }
+    if (st.rafId) cancelAnimationFrame(st.rafId);
+    st.rafId = requestAnimationFrame(() => {
+      st.rafId = 0;
+      if (node.graph) {
+        st.lastWidgetH = measureWidgetHeight(node.size?.[0]);
+        refitNode(node);
+      }
+    });
+  };
 
   const syncPresets = () => {
     const active = matchPresetId(node);
@@ -309,6 +372,31 @@ function buildDom(node) {
       applyPreset(preset);
     });
   }
+
+  const measureContentHeight = (width) => {
+    const w = Number.isFinite(width) && width > 0 ? width : (node.size?.[0] || 340);
+    const est = estimateWidgetHeight(
+      visibleItems(presetRow),
+      st.hasReadout ? visibleItems(readoutWrap) : [],
+      w,
+    ) - (2 * MARGIN + 4);
+
+    if (root.isConnected && root.clientWidth > 20) {
+      const rr = root.getBoundingClientRect();
+      const scale = rr.width > 0 ? rr.width / root.clientWidth : 1;
+      if (scale > 0.05) {
+        const pH = presetRow.getBoundingClientRect().height / scale;
+        const rH = st.hasReadout ? readoutWrap.getBoundingClientRect().height / scale : 0;
+        const domH = Math.ceil(12 + pH + (rH > 0 ? 5 + rH : 0));
+        if (Number.isFinite(domH) && domH > 0) {
+          return Math.min(220, Math.max(est, domH));
+        }
+      }
+    }
+    return Math.min(220, est);
+  };
+
+  const measureWidgetHeight = (width) => measureContentHeight(width) + 2 * MARGIN + 4;
 
   const renderReport = (reportText) => {
     const parsed = parsePlateAirReport(reportText);
@@ -345,34 +433,29 @@ function buildDom(node) {
       st.hasReadout = true;
     }
     if (prevVisible !== st.hasReadout || st.hasReadout) {
+      st.lastWidgetH = measureWidgetHeight(node.size?.[0]);
       refitNode(node);
+      scheduleRefit();
     }
-  };
-
-  const measureHeight = (width) => {
-    const w = Number.isFinite(width) && width > 0 ? width : (node.size?.[0] || 320);
-    if (!st.hasReadout) {
-      return w < 290 ? 58 : 38;
-    }
-    if (root.isConnected && root.scrollHeight > 0) {
-      return Math.min(132, Math.max(66, Math.ceil(root.scrollHeight + 8)));
-    }
-    return w < 320 ? 96 : 72;
   };
 
   const domWidget = node.addDOMWidget(WIDGET_NAME, "div", root, {
     serialize: false,
     hideOnZoom: false,
-    getMinHeight: () => measureHeight(node.size?.[0]),
+    margin: MARGIN,
+    getMinHeight: () => measureWidgetHeight(node.size?.[0]),
   });
   if (domWidget) {
     domWidget.serialize = false;
     domWidget.computeSize = (width) => [
-      Number.isFinite(width) ? width : (node.size?.[0] || 320),
-      measureHeight(width),
+      Number.isFinite(width) && width > 0 ? width : (node.size?.[0] || 340),
+      measureWidgetHeight(width),
     ];
   }
   st.domWidget = domWidget;
+  st.measureWidgetHeight = measureWidgetHeight;
+  st.scheduleRefit = scheduleRefit;
+  st.lastWidgetH = measureWidgetHeight(node.size?.[0]);
 
   for (const name of AIR_WIDGETS) {
     const w = widgetByName(node, name);
@@ -390,7 +473,13 @@ function buildDom(node) {
   st.syncPresets = syncPresets;
   st.renderReport = renderReport;
   syncPresets();
-  chainOnRemoved(node, () => disposeState(node, ST_KEY));
+  chainOnRemoved(node, () => {
+    if (st.rafId && typeof cancelAnimationFrame !== "undefined") {
+      cancelAnimationFrame(st.rafId);
+      st.rafId = 0;
+    }
+    disposeState(node, ST_KEY);
+  });
   return st;
 }
 
@@ -419,6 +508,19 @@ app.registerExtension({
       const st = buildDom(this);
       const rep = firstUiString(output, "text");
       if (rep != null) st.renderReport(rep);
+      return r;
+    };
+
+    const origResize = nodeType.prototype.onResize;
+    nodeType.prototype.onResize = function () {
+      const r = origResize?.apply(this, arguments);
+      const st = this[ST_KEY];
+      if (!st || vueNodesActive()) return r;
+      const nextH = st.measureWidgetHeight(this.size?.[0]);
+      if (nextH !== st.lastWidgetH) {
+        st.lastWidgetH = nextH;
+        st.scheduleRefit();
+      }
       return r;
     };
   },
