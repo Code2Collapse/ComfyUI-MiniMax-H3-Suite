@@ -267,8 +267,14 @@ class MiniMaxH3_FullBodyFaceRefineStitch(io.ComfyNode):
         grain_match: float = 0.80,
         pyramid_levels: int = 5,
     ) -> io.NodeOutput:
-        meta = json.loads(stitch_json)
-        rects = meta["rects"]
+        try:
+            meta = json.loads(stitch_json)
+        except (TypeError, ValueError):
+            meta = None
+        rects = meta.get("rects") if isinstance(meta, dict) else None
+        if not isinstance(rects, list) or not rects:
+            raise ValueError("H3 Full-Body 2nd-Pass FaceRefine Stitch: stitch_json does not hold crop positions. Connect the "
+                             "stitch_json output of H3 Full-Body 2nd-Pass FaceRefine Prep to it.")
         b, h, w = int(fullbody_video.shape[0]), int(fullbody_video.shape[1]), int(fullbody_video.shape[2])
         out = fullbody_video[..., :3].detach().clone().float()
         is_hdr = bool(out.numel() and (float(out.max()) > 1.001 or float(out.min()) < -0.001))

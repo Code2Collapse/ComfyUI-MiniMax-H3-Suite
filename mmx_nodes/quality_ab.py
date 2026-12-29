@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -72,6 +73,12 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
     @classmethod
     def execute(cls, metrics_json_a, metrics_json_b, thresholds="", golden_mode="off", golden_path="",
                 golden_tolerance_pct=5.0) -> io.NodeOutput:
+        for name, text in (("metrics_json_a", metrics_json_a), ("metrics_json_b", metrics_json_b)):
+            try:
+                text if isinstance(text, dict) else json.loads(text)
+            except (TypeError, ValueError):
+                raise ValueError(f"H3 Quality A/B: {name} is not a metrics report. Connect the metrics JSON output of "
+                                 "a QC node to it.") from None
         try:
             result = compare(metrics_json_a, metrics_json_b, thresholds or None)
         except ValueError as exc:  # json.JSONDecodeError is a ValueError

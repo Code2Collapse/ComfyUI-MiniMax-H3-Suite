@@ -7,6 +7,7 @@ Finished items are recorded in the work folder and skipped on a re-run.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -74,7 +75,11 @@ def run_job(kind: str, title: str, key: str, fn, wait: bool):
             pass
         raise
     if job.status == "error":
-        raise RuntimeError(f"{title} failed: {job.error}\n" + "\n".join(job.tail(15)))
+        tail = job.tail(15)
+        stop = next((i for i, line in enumerate(tail) if str(line).lstrip().startswith("Traceback")), len(tail))
+        if stop < len(tail):  # L9.485: the Python trace goes to the console, not into the message on the node
+            logging.getLogger(__name__).error("%s failed:\n%s", title, "\n".join(map(str, tail)))
+        raise RuntimeError("\n".join([f"{title} failed: {job.error}", *map(str, tail[:stop])]))
     if job.status == "cancelled":
         raise RuntimeError(f"{title} was cancelled; run it again to continue (finished items are kept).")
     return job, json.dumps(job.result or {}, indent=1, default=str)

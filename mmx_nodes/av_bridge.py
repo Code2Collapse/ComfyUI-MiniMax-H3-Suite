@@ -202,6 +202,12 @@ class MiniMaxH3_AVBridgeAssemble(io.ComfyNode):
                 end_audio=None) -> io.NodeOutput:
         try:
             info = json.loads(bridge_info)
+        except (TypeError, ValueError):
+            info = None
+        if not isinstance(info, dict):
+            raise ValueError("H3 AV Bridge Assemble: bridge_info is not a bridge plan. Connect the bridge_info output "
+                             "of H3 AV Bridge to it.")
+        try:
             # the same 24 fps conversion the bridge used (older bridge_info has none: 24)
             start_frames = to_h3_rate(start_frames, float(info.get("start_fps", 24.0)))
             end_frames = to_h3_rate(end_frames, float(info.get("end_fps", 24.0)))

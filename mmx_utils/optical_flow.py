@@ -30,10 +30,17 @@ def load_raft(size: RaftSize = "small", device: torch.device | str = "cpu") -> t
         raft_small,
     )
 
-    if size == "small":
-        model = raft_small(weights=Raft_Small_Weights.DEFAULT, progress=False)
-    else:
-        model = raft_large(weights=Raft_Large_Weights.DEFAULT, progress=False)
+    build, weights = (raft_small, Raft_Small_Weights.DEFAULT) if size == "small" else (raft_large, Raft_Large_Weights.DEFAULT)
+    try:
+        model = build(weights=weights, progress=False)
+    except OSError as exc:  # URLError is an OSError: offline / blocked, and the file is not on disk yet
+        import os
+        folder = os.path.join(torch.hub.get_dir(), "checkpoints")
+        raise RuntimeError(
+            f"RAFT optical flow: the {size} model is not on this computer and could not be downloaded ({exc}). "
+            f"Connect to the internet once, or put {os.path.basename(weights.url)} in {folder} "
+            f"(source: {weights.url})."
+        ) from exc
     model = model.eval().to(device)
     for p in model.parameters():
         p.requires_grad_(False)

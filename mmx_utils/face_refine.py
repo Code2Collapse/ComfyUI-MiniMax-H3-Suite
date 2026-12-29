@@ -21,6 +21,8 @@ _DETECTOR_CACHE: dict[str, object] = {}
 
 
 _YUNET_DETECTOR_NAME = "yunet (built-in)"
+# L9.485: the file behind that name ships with the pack (OpenCV Zoo, MIT); a copy in ComfyUI/models is used first.
+_YUNET_SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_detection_yunet_2023mar.onnx")
 
 
 class _YuNetBoxes:
@@ -80,6 +82,7 @@ def _find_yunet_onnx() -> str:
         os.path.join(mroot, "facepoints", "face_detection_yunet_2023mar.onnx") if mroot else "",
         "/mnt/data/comfyui-models/facedetection/face_detection_yunet_2023mar.onnx",
         "/mnt/data/comfyui-models/facepoints/face_detection_yunet_2023mar.onnx",
+        _YUNET_SHIPPED,
     ):
         if cand and os.path.isfile(cand):
             return cand
@@ -103,7 +106,9 @@ def detector_list() -> list[str]:
             out.append(n)
     if _find_yunet_onnx() and _YUNET_DETECTOR_NAME not in seen:
         out.append(_YUNET_DETECTOR_NAME)
-    return out or [_YUNET_DETECTOR_NAME, "face_yolov8m.pt"]
+    if not seen and "face_yolov8m.pt" not in out:
+        out.append("face_yolov8m.pt")  # keeps saved workflows that name it valid; loading it says where to put it
+    return out
 
 
 def load_detector(name: str):
@@ -113,7 +118,9 @@ def load_detector(name: str):
     if name == _YUNET_DETECTOR_NAME:
         yp = _find_yunet_onnx()
         if not yp:
-            raise FileNotFoundError("Built-in YuNet model (face_detection_yunet_2023mar.onnx) not found.")
+            raise FileNotFoundError(
+                "H3 Face Track + Crop: the built-in face detector file face_detection_yunet_2023mar.onnx is missing "
+                f"from the pack. Update or reinstall ComfyUI-MiniMaxSuite; the file belongs at {_YUNET_SHIPPED}.")
         det = _YuNetYOLOAdapter(yp)
         _DETECTOR_CACHE[name] = det
         return det

@@ -6,6 +6,13 @@
 - **Licence:** MIT
 - **Ported into this pack:** `mmx_utils/split_upscale.py`, `mmx_nodes/split_upscale.py` — direct port of the split/tiled upsampler. The learned 3D latent upscaler came later through the MMH3 port (H3 Latent Upscale (Model), see below); its weights are not shipped.
 
+## OpenCV Zoo YuNet (face detector file)
+
+- **Source:** [opencv_zoo / face_detection_yunet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) by Shiqi Yu
+- **Licence:** MIT (`THIRD_PARTY_LICENSES/opencv_zoo-YuNet-LICENSE.txt`)
+- **Shipped in this pack (2026-12-29):** `mmx_utils/face_detection_yunet_2023mar.onnx`, unchanged (232,589 bytes, SHA-256
+  `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`), used by H3 Face Track + Crop.
+
 ## ComfyUI-MiniMax-H3-Turbo (turbo time-embedding grid)
 
 - **Source:** [ComfyUI-MiniMax-H3-Turbo](https://github.com/Larryvrh/ComfyUI-MiniMax-H3-Turbo) by Larryvrh, v1.2.3
