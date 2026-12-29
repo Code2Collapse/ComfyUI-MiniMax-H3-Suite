@@ -25,6 +25,7 @@ from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.haze_match import match_haze
 from mmx_utils.plate_air import HAZE_MODES, match_air
+from mmx_utils import hdr_aces as _HA, hdr_math as _HM
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, _dilate_2d, head_room, head_room_plan
 from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
                                      protected_paste_frames)
@@ -761,6 +762,19 @@ def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, d
     return alphas
 
 
+# L9.686: an ordinary clip on a scene-linear EXR plate
+CROP_LIGHT = ("same as original", "SDR sRGB, on a linear EXR plate", "SDR ACES Rec.709, on a linear EXR plate")
+
+
+def _crop_to_linear(crops, kind: str):
+    out = []
+    for f in crops:
+        _c2c_check_interrupt()
+        x = _HM.srgb_to_linear(f[..., :3].float().cpu())
+        out.append(torch.from_numpy(_HA.undo_aces_view(x.numpy())) if kind == CROP_LIGHT[2] else x)
+    return torch.stack(out).to(crops.device)
+
+
 _AIR = {"c2c_section": "Match the plate's air"}      # L9.686
 
 
@@ -815,6 +829,13 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                tooltip="Softens the new part on frames where the original video gets softer than in "
                                        "its clear frames (smoke, focus, motion). It never sharpens. 0 = off, 1 = full. "
                                        "Connect cropped_masks.", extra_dict=_AIR),
+                io.Combo.Input("crop_colour", options=list(CROP_LIGHT), default=CROP_LIGHT[0], optional=True,
+                               tooltip="Only for pasting an ordinary video clip into an EXR plate (linear Rec.709, from H3 "
+                                       "HDR Load EXR Sequence). sRGB: a clip straight from H3 or a camera. ACES "
+                                       "Rec.709: the clip was made from a Nuke 'Output - Rec.709' render of the plate. The "
+                                       "clip is turned into the light of the plate before pasting; pixels outside the "
+                                       "mask keep the EXR values exactly.",
+                               extra_dict={"c2c_section": "Match the plate's air"}),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -832,7 +853,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 steady_mask=0.0, check_view=VIEWS[0], time_smooth=0.65, ring_gap=12, ring_width=32,
                 edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
                 protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0,
-                haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0) -> io.NodeOutput:
+                haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0,
+                crop_colour=CROP_LIGHT[0]) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -870,6 +892,11 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
 
         if haze_mode not in HAZE_MODES:
             raise ValueError(f"haze_mode must be one of {', '.join(HAZE_MODES)}, got {haze_mode!r}")
+        if crop_colour not in CROP_LIGHT:
+            raise ValueError(f"crop_colour must be one of {', '.join(CROP_LIGHT)}, got {crop_colour!r}")
+        to_linear = crop_colour != CROP_LIGHT[0]
+        if to_linear:
+            cropped_images = _crop_to_linear(cropped_images, crop_colour)
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
         haze_note, skin_masks = "", cropped_masks
@@ -893,7 +920,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                     notes.append(note)
                 if follow or fire > 0.0 or soft > 0.0:          # L9.686
                     done, note, fires = run_with_cpu_fallback(
-                        lambda dev: match_air(done, plates, masks, haze if follow else 0.0, fire, soft, device=dev),
+                        lambda dev: match_air(done, plates, masks, haze if follow else 0.0, fire, soft, device=dev,
+                                              linear=True if to_linear else None),
                         device=_lock_device(original_images), label="H3 Subject Uncrop plate air")
                     notes.append(note)
                     if any(f is not None for f in fires) and skin != SKIN_MODES[0]:

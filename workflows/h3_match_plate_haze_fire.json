@@ -747,6 +747,16 @@
      },
      "link": null,
      "shape": 7
+    },
+    {
+     "localized_name": "crop_colour",
+     "name": "crop_colour",
+     "type": "COMBO",
+     "widget": {
+      "name": "crop_colour"
+     },
+     "link": null,
+     "shape": 7
     }
    ],
    "outputs": [
@@ -804,7 +814,8 @@
     1.0,
     "follow the plate",
     1.0,
-    1.0
+    1.0,
+    "same as original"
    ],
    "widgets_values_named": {
     "feather": 8,
@@ -828,7 +839,8 @@
     "haze_match": 1.0,
     "haze_mode": "follow the plate",
     "fire_in_front": 1.0,
-    "match_softness": 1.0
+    "match_softness": 1.0,
+    "crop_colour": "same as original"
    },
    "color": "#12132f",
    "bgcolor": "#0c0d23",

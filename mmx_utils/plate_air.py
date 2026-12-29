@@ -140,12 +140,12 @@ def _corr(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], haze: float, fire: float,
-              softness: float, device=None) -> tuple[list[torch.Tensor], str, list]:
+              softness: float, device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str, list]:
     """gen / plate per frame [H, W, C] at one size, masks [H, W]. Returns new crops on gen's device, a report line and
     per frame how much plate fire covers the crop ([H, W], None = none), so later steps leave the fire alone.
     Outside the mask the crop becomes the plate, so a colour lock that learns there finds nothing left to correct."""
     device = device or gen[0].device
-    linear = is_scene_linear(*plate)
+    linear = is_scene_linear(*plate) if linear is None else linear
     n = len(gen)
 
     def view(x):

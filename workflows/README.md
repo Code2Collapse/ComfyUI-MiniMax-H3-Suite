@@ -13,7 +13,8 @@ placeholders to confirm from Viggle's model card.**
 
 Pastes a finished generated crop back so it has the haze, colour, softness and fire of the original video (H3 Subject
 Uncrop: `haze_match`, `haze_mode`, `fire_in_front`, `match_softness`). No model needed. **Status: run end to end on a real
-34-frame shot on the CPU.** The note in the graph is the guide.
+34-frame shot on the CPU.** The note in the graph is the guide. `h3_match_plate_haze_fire_exr.json` does the same on a folder of
+ACES2065-1 EXR frames and writes EXR (run live on 4K frames).
 
 ---
 

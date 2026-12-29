@@ -1393,6 +1393,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `haze_mode` | `COMBO` | default `one value per shot`, options `one value per shot`, `follow the plate` | one value per shot: steady haze, as before. follow the plate: measures the haze on every frame, for smoke that drifts in and out. It compares the dark tones of the old and the new part, so it fits a part of similar darkness. Use it with haze_match at 1 and colour_lock off. |
 | `fire_in_front` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Keeps flames and fire-lit smoke of the original video in front of the new part. A flame that burns in one place for the whole shot is not found. Connect `cropped_masks`. |
 | `match_softness` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Softens the new part on frames where the original video gets softer than in its clear frames (smoke, focus, motion). It never sharpens. Connect `cropped_masks`. |
+| `crop_colour` | `COMBO` | default `same as original`, options `same as original`, `SDR sRGB, on a linear EXR plate`, `SDR ACES Rec.709, on a linear EXR plate` | Only for pasting an ordinary video clip into an EXR plate (linear Rec.709). The clip is turned into the light of the plate before pasting; pixels outside the mask keep the EXR values exactly. |
 
 **Outputs**
 
