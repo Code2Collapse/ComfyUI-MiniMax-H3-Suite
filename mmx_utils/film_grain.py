@@ -258,17 +258,43 @@ def _fill_bands(vals: list[float | None]) -> list[float]:
     return out
 
 
+FLAT_SHARE = 0.3          # grain is read on this share of the pixels, the ones with the least picture structure
+FLAT_SIGMA = 4.0          # structure is judged on the image blurred by this many pixels (grain itself is gone there)
+
+
+def flat_pixels(images: torch.Tensor, select: torch.Tensor, share: float = FLAT_SHARE) -> torch.Tensor:
+    """The ``share`` of ``select`` with the smoothest picture underneath, judged per frame.
+
+    Skin pores, hair, stone or cloth look like grain to a high-pass filter: measured everywhere, a real plate read
+    1.7x too much grain and nearly twice too coarse. A selection too small to thin out is returned as it is."""
+    out = select.clone()
+    for i in range(int(images.shape[0])):
+        _c2c_interrupt_check()
+        sel = select[i]
+        if int(sel.sum()) * share < 2 * MIN_BAND_PIXELS:
+            continue
+        y = gaussian_blur(to_opponent(images[i:i + 1, ..., :3].float()).permute(0, 3, 1, 2)[:, :1], FLAT_SIGMA)[0, 0]
+        e = torch.full_like(y, float("inf"))
+        e[1:-1, 1:-1] = (y[1:-1, 2:] - y[1:-1, :-2]) ** 2 + (y[2:, 1:-1] - y[:-2, 1:-1]) ** 2
+        v = e[sel]
+        k = max(1, int(v.numel() * share))
+        out[i] = sel & (e <= torch.kthvalue(v, k).values)
+    return out
+
+
 def measure_profile(
     images: torch.Tensor,
     select: torch.Tensor,
     sigma_override: dict[str, float] | None = None,
     luma_peak: float | None = None,
+    flat: bool = False,
 ) -> dict[str, Any]:
     """Grain profile of ``images`` [B,H,W,>=3] on ``select`` [B,H,W] bool pixels.
 
     sigma_override: use these grain sizes (per component) instead of measuring
     them - used for the generated image so its std is corrected with the
     PLATE's retention (the deficit is in the plate's grain size).
+    flat: read the grain only where the picture is smooth (see ``flat_pixels``).
     """
     b_all = int(images.shape[0])
     h_img, w_img = int(images.shape[1]), int(images.shape[2])
@@ -287,6 +313,8 @@ def measure_profile(
         images = images[idx.to(images.device)]
         select = select[idx.to(select.device)]
 
+    if flat:
+        select = flat_pixels(images, select)
     rgb = images[..., :3].float()
     b_n = int(rgb.shape[0])
     if (b_n * h_img * w_img) > 4_000_000:
@@ -481,12 +509,12 @@ def grain_match(
     raw_peak = max(p_max, g_max)
     gen_linear = is_scene_linear(generated)  # clip-wide: a share of the pixels, not one overshooting pixel
     shared_peak = raw_peak if raw_peak > 1.001 and (gen_linear or is_scene_linear(plate)) else 1.0
-    plate_prof = measure_profile(plate, outside, luma_peak=shared_peak)
+    plate_prof = measure_profile(plate, outside, luma_peak=shared_peak, flat=True)
     if plate_prof["pixels"] < MIN_BAND_PIXELS:
         return generated, zeros, {"skipped": "no plate pixels outside the mask to measure grain on",
                                   "plate": plate_prof}
     sizes = {c: plate_prof["components"][c]["sigma_px"] for c in _COMPONENTS}
-    gen_prof = measure_profile(generated, inside, sigma_override=sizes, luma_peak=shared_peak)
+    gen_prof = measure_profile(generated, inside, sigma_override=sizes, luma_peak=shared_peak, flat=True)
     missing: dict[str, list[float]] = {}
     for c in _COMPONENTS:
         p = plate_prof["components"][c]["band_std"]
