@@ -336,7 +336,7 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
 
 
 HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color", "dual_end_32bit_creative",
-                "model_light"]
+                "model_light", "model_light_plate_colour"]
 
 
 def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -454,7 +454,10 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                        "inside the mask the gain-joined RGB. model_light: light AND colour come from "
                                        "the HDR draft wherever the SDR picture is close to clipping, matched to the "
                                        "picture's exposure; everything else stays the picture. Best for fire, sky and "
-                                       "lamps; uses only highlight_headroom_stops and dither."),
+                                       "lamps; uses only highlight_headroom_stops and dither. "
+                                       "model_light_plate_colour: shape and colour of the flame, lamp or sky stay the "
+                                       "picture's; the draft gives only the extra brightness. Choose it when model_light "
+                                       "turns fire red or leaves dark holes in it."),
                 io.Float.Input("mask_threshold", default=2.0, min=0.5, max=6.0, step=0.05, optional=True,
                                tooltip="Masked modes: the mask covers gain-joined luma above this (linear, 1.0 = "
                                        "diffuse white)."),
@@ -476,7 +479,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                tooltip="dual_end_32bit_creative: linear luma below which crushed/banded SDR blacks "
                                        "transition smoothly into 32-bit reconstructed shadow detail."),
                 io.Float.Input("highlight_headroom_stops", default=0.0, min=-2.0, max=4.0, step=0.1, optional=True,
-                               tooltip="dual_end_32bit_creative and model_light: creative highlight expansion (+EV) above "
+                               tooltip="dual_end_32bit_creative and both model_light modes: creative highlight expansion (+EV) above "
                                        "1.0x diffuse white (leaves midtones untouched)."),
                 io.Float.Input("highlight_color_purity", default=0.35, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="dual_end_32bit_creative: restores rich hue saturation inside >1.0x super-white "
@@ -485,7 +488,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                tooltip="dual_end_32bit_creative: 32-bit deep shadow roll-off gamma (>1 deepens rich "
                                        "blacks, <1 lifts deep shadow detail cleanly)."),
                 io.Image.Input("source", optional=True,
-                               tooltip="model_light only: the original camera clip the edited picture was made from, same "
+                               tooltip="model_light modes only: the original camera clip the edited picture was made from, same "
                                        "frames and framing. Where both show the same thing the result takes the source's "
                                        "colour, light and pixels, so compression blocks and colour shifts of the edited "
                                        "clip are gone; only the new part (hair, face) comes from the picture. Same size "
@@ -505,7 +508,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                 dither=False, black_floor_clean=0.55, shadow_blend_knee=0.04,
                 highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0, source=None) -> io.NodeOutput:
         mode = hybrid_mode or "full_gain"
-        if source is not None and mode != "model_light":
+        if source is not None and mode not in ("model_light", "model_light_plate_colour"):
             raise ValueError(f"'source' works only with hybrid_mode 'model_light' (now {mode!r}). Choose model_light, or "
                              "disconnect 'source'.")
         if mode == "dual_end_32bit_creative":
@@ -536,7 +539,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
             neg_cnt = int((out < 0.0).sum())
             gt10_pct = float((out > 10.0).any(dim=-1).float().mean()) * 100.0
             report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}, >10x={gt10_pct:.2f} %, neg={neg_cnt}"
-        elif mode == "model_light":
+        elif mode in ("model_light", "model_light_plate_colour"):
             d = _img(draft_hdr, "draft_hdr")
             r = _img(regen, "regen")
             if d.shape[0] != r.shape[0]:
@@ -551,7 +554,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                     out, first = source_join(d, r, s, lambda a, b: model_light_join(
                         a, b, headroom_stops=float(highlight_headroom_stops)), _c2c_interrupt_check)
             with torch.no_grad():
-                for i in range(d.shape[0] if source is None else 0):
+                for i in range(d.shape[0] if source is None and mode == "model_light" else 0):
                     _c2c_interrupt_check()
                     o, rep = model_light_join(d[i:i + 1], r[i:i + 1],
                                               headroom_stops=float(highlight_headroom_stops))
@@ -559,6 +562,21 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                         out = torch.empty((d.shape[0],) + tuple(o.shape[1:]), dtype=torch.float32, device=o.device)
                     out[i] = o[0]
                     first = first or rep
+                if mode == "model_light_plate_colour":
+                    from mmx_utils.hdr_plate_light import plate_light
+                    pic = r if source is None else out         # with a source: its matched picture, back in SDR code
+                    code = (lambda x: x) if source is None else (lambda x: HM.linear_to_srgb(x.clamp(0, 1)))
+                    made, fit = plate_light(d, lambda i: code(pic[i:i + 1, ..., :3].detach().cpu().float()), d.shape[0],
+                                            model_light_join, min(r.shape[1:3]) / 768.0,
+                                            float(highlight_headroom_stops))
+                    if out is None:
+                        out = torch.empty(tuple(r.shape[:3]) + (3,), dtype=torch.float32)
+                    for i, o in enumerate(made):
+                        out[i] = torch.from_numpy(o)
+                    hue = ", ".join(f"{c} x{v:.2f}" for c, v in zip(("red", "green", "blue"), fit["hue"]) if v) or "none"
+                    first = (f"{first}\n" if first else "") + (
+                        f"plate colour, draft light: up to +{fit['top']:.2f} EV from the draft; clipped channel rebuilt from "
+                        f"the one below it: {hue}")
             report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
         else:
             out, report = gain_map_join(draft_hdr, regen, eps, radius, guide_eps)
