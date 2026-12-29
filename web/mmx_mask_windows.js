@@ -20,13 +20,18 @@ const POPOUT_NODES = {
     MiniMaxH3_SubjectCrop: "H3 Subject Crop — Studio",
 };
 
+const IGNORED_WIDGETS = new Set(["c2c_open_editor", "mmx_status", "_c2c_layout_sections", "c2c_widget_card"]);
+
 function findPanelEl(node) {
+    let fallback = null;
     for (const w of node.widgets || []) {
-        if (w?.element && w.serialize === false && w.name !== "c2c_open_editor") {
+        if (!w?.element || w.serialize !== false || IGNORED_WIDGETS.has(w.name)) continue;
+        if (w.element.classList?.contains?.("c2c-ui-panel") || w.element.querySelector?.(".c2c-ui-panel")) {
             return w.element;
         }
+        if (!fallback) fallback = w.element;
     }
-    return null;
+    return fallback;
 }
 
 function openMmxPopout(node, title) {

@@ -8,6 +8,7 @@
 //   up one slot, and their settings move up with them.
 // Widgets are only hidden, never removed or reordered, so saved workflows keep their values.
 import { app } from "../../scripts/app.js";
+import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./shared.js";
 
 const NODE = "MiniMaxH3_MultiGuide";
 const GROUPS = [
@@ -64,15 +65,20 @@ function setup(node) {
                 if (!m) return;
                 const i = Number(m[1]);
                 const hide = !(i === g.always || used[k].has(i));
-                if (w.hidden !== hide) {
-                    w.hidden = hide;
+                if (w.hidden !== hide || w.options?.hidden !== hide) {
+                    setWidgetVisible(w, !hide);
                     changed = true;
                 }
             });
         }
         if (changed) {
-            const size = node.computeSize();
-            node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+            if (vueNodesActive()) {
+                vueSyncNodeWidgets(node);
+                vueFitNodeHeight(node);
+            } else {
+                const size = node.computeSize();
+                node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+            }
         }
         (node.graph ?? app.graph)?.setDirtyCanvas?.(true, true);
     };

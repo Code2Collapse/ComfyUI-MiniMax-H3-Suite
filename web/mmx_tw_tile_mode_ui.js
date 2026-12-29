@@ -6,6 +6,7 @@
 //   carry_mode: carry_frames -> overlap_frames               prefix     -> (nothing extra)
 // Widgets are only hidden, never removed or reordered, so saved workflows keep their values.
 import { app } from "../../scripts/app.js";
+import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./shared.js";
 
 const TILE_MODE = {
     tile_size: ["tile_width", "tile_height"],
@@ -33,12 +34,17 @@ function setup(node, rules) {
             for (const [value, names] of Object.entries(byValue)) {
                 for (const name of names) {
                     const w = find(name);
-                    if (w) w.hidden = combo.value !== value;
+                    if (w) setWidgetVisible(w, combo.value === value);
                 }
             }
         }
-        const size = node.computeSize();
-        node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+        if (vueNodesActive()) {
+            vueSyncNodeWidgets(node);
+            vueFitNodeHeight(node);
+        } else {
+            const size = node.computeSize();
+            node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+        }
         (node.graph ?? app.graph)?.setDirtyCanvas?.(true, true);
     };
 
