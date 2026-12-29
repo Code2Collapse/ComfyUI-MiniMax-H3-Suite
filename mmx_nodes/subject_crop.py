@@ -761,6 +761,9 @@ def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, d
     return alphas
 
 
+_AIR = {"c2c_section": "Match the plate's air"}      # L9.686
+
+
 class MiniMaxH3_SubjectUncrop(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -794,22 +797,24 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "often paints cleaner, darker shadows, which shows as a dark or off-colour area "
                                        "around a replaced mouth or face. Learned just inside the mask edge, before "
                                        "pasting. 0 = off, 1 = full. Connect cropped_masks. If the new part really is "
-                                       "darker (black hair on a blond actor), use a lower value."),
+                                       "darker (black hair on a blond actor), use a lower value.",
+                               extra_dict=_AIR),
                 # L9.686, appended: drifting smoke and fire; the defaults leave the paste exactly as before
                 io.Combo.Input("haze_mode", options=list(HAZE_MODES), default=HAZE_MODES[0], optional=True,
                                tooltip="one value per shot: steady haze, as before. follow the plate: measures the haze "
                                        "on every frame, for smoke that drifts in and out. It compares the dark tones of "
                                        "the old and the new part, so it fits a part of similar darkness (dark hair for "
                                        "dark hair). Use it with haze_match at 1 and colour_lock off.",
-                               extra_dict={"c2c_show_if": {"haze_match": {"not": [0, 0.0]}}}),
+                               extra_dict={**_AIR, "c2c_show_if": {"haze_match": {"gt": 0}}}),
                 io.Float.Input("fire_in_front", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Keeps flames and fire-lit smoke of the original video in front of the new part. "
                                        "It finds places that turn orange for a while; a flame that burns in one place for "
-                                       "the whole shot is not found. 0 = off. Connect cropped_masks."),
+                                       "the whole shot is not found. 0 = off. Connect cropped_masks.",
+                               extra_dict=_AIR),
                 io.Float.Input("match_softness", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
-                               tooltip="Softens the new part on frames where the original video is softer (smoke, focus, "
-                                       "motion). It never sharpens. 0 = off, 1 = as soft as the original. Connect "
-                                       "cropped_masks."),
+                               tooltip="Softens the new part on frames where the original video gets softer than in "
+                                       "its clear frames (smoke, focus, motion). It never sharpens. 0 = off, 1 = full. "
+                                       "Connect cropped_masks.", extra_dict=_AIR),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -867,7 +872,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             raise ValueError(f"haze_mode must be one of {', '.join(HAZE_MODES)}, got {haze_mode!r}")
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
-        haze_note = ""
+        haze_note, skin_masks = "", cropped_masks
         if haze > 0.0 or fire > 0.0 or soft > 0.0:
             if cropped_masks is None:
                 haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
@@ -887,17 +892,20 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                         device=_lock_device(original_images), label="H3 Subject Uncrop haze match")
                     notes.append(note)
                 if follow or fire > 0.0 or soft > 0.0:          # L9.686
-                    done, note = run_with_cpu_fallback(
+                    done, note, fires = run_with_cpu_fallback(
                         lambda dev: match_air(done, plates, masks, haze if follow else 0.0, fire, soft, device=dev),
                         device=_lock_device(original_images), label="H3 Subject Uncrop plate air")
                     notes.append(note)
+                    if any(f is not None for f in fires) and skin != SKIN_MODES[0]:
+                        # no skin texture or fresh grain on top of the plate's flames
+                        skin_masks = torch.stack([m if f is None else m * (1 - f.to(m)) for m, f in zip(masks, fires)])
                 haze_note = "\n".join(notes)
                 cropped_images = torch.stack(done)
 
         def add_skin(out, report):
             if skin == SKIN_MODES[0]:
                 return out, report
-            alphas = _skin_alphas(cropped_masks, boxes, feather, protect, original_images.shape[1],
+            alphas = _skin_alphas(skin_masks, boxes, feather, protect, original_images.shape[1],
                                   original_images.shape[2], out.device, torch.float32)
             # L9.564: skin_frames moves one frame's box of the plate at a time (not the whole clip); an
             # accelerator OOM retries on the CPU like the colour lock does.

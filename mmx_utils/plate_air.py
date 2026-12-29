@@ -106,11 +106,9 @@ def _detail(x: torch.Tensor, w: torch.Tensor) -> float:
     return float(((d * d * w).sum() / w.sum().clamp_min(1)).sqrt())
 
 
-def _softness(g, p, w, t: float) -> float:
-    """How far to blur the new part so its fine detail is as weak as the plate's. 0 = the plate is not softer."""
-    if float(w.sum()) < 500:
-        return 0.0
-    want, lo = _detail(p, w), 0.0
+def _softness(g, w, t: float, want: float) -> float:
+    """How far to blur the new part so its fine detail falls to ``want``. 0 = it is not stronger than that."""
+    lo = 0.0
     if t * _detail(g, w) <= want:
         return 0.0
     hi = MAX_BLUR
@@ -141,8 +139,9 @@ def _corr(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], haze: float, fire: float,
-              softness: float, device=None) -> tuple[list[torch.Tensor], str]:
-    """gen / plate per frame [H, W, C] at one size, masks [H, W]. Returns new crops on gen's device and a report line.
+              softness: float, device=None) -> tuple[list[torch.Tensor], str, list]:
+    """gen / plate per frame [H, W, C] at one size, masks [H, W]. Returns new crops on gen's device, a report line and
+    per frame how much plate fire covers the crop ([H, W], None = none), so later steps leave the fire alone.
     Outside the mask the crop becomes the plate, so a colour lock that learns there finds nothing left to correct."""
     device = device or gen[0].device
     linear = is_scene_linear(*plate)
@@ -166,14 +165,14 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
                 cut = max(_corr(prev[0], g), _corr(prev[1], p)) < SAME_SHOT
             shot[i] = shot[i - 1] + cut
         prev = (g, p, m)
-        warm.append(_warm(p).cpu())
+        warm.append(torch.stack([_warm(p), p.mean(-1)]).cpu())
         f = _fit(g, p, m)
         if f is not None:
             fits[i] = f
     fits = _over_time(fits, shot)
     if np.isnan(fits).all():
-        return list(gen), "plate air: not applied - too little of the new part is clear of fire, or the mask is too small."
-    # the plate's usual warmth at every place: skin and cloth are always there, a flame comes and goes
+        return list(gen), "plate air: not applied - too little of the new part is clear of fire, or the mask is too small.", [None] * n
+    # the plate's usual warmth and light at every place: skin and cloth are always there, a flame comes and goes
     usual = {s: torch.stack([warm[i] for i in range(n) if shot[i] == s]).quantile(0.2, dim=0) for s in set(shot.tolist())}
 
     def ready(i):
@@ -181,22 +180,38 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         t, veil = float(fits[i][0]), torch.as_tensor(fits[i][1:], device=device, dtype=torch.float32)
         return g, p, m, t, veil
 
+    def alike(g, p, m, t, veil):
+        """where old and new part show the same kind of tone, clear of fire"""
+        off = _blur(p, 4) - (t * _blur(g, 4) + veil)
+        return ((m > 0.9) & (off.abs().amax(-1) < 0.10) & (_warm(off) < 0.15)).float()
+
     blurs = np.zeros((n, 1))
     if softness > 0:
+        fine = np.full((n, 2), np.nan)                          # detail of the plate, of the hazed new part
         for i in range(n):
             _c2c_check_interrupt()
-            if np.isnan(fits[i, 0]):
+            if not np.isnan(fits[i, 0]):
+                g, p, m, t, veil = ready(i)
+                w = alike(g, p, m, t, veil)
+                if float(w.sum()) >= 500:
+                    fine[i] = _detail(p, w), max(t * _detail(g, w), 1e-6)
+        ratio = fine[:, 0] / fine[:, 1]
+        for i in range(n):
+            _c2c_check_interrupt()
+            if np.isnan(ratio[i]):
+                blurs[i] = np.nan
                 continue
+            # smooth old skin under new pores is not smoke: only what is softer than this shot's clear frames counts
+            clear = min(1.0, float(np.nanquantile(ratio[shot == shot[i]], 0.9)))
             g, p, m, t, veil = ready(i)
-            off = _blur(p, 4) - (t * _blur(g, 4) + veil)
-            w = ((m > 0.9) & (off.abs().amax(-1) < 0.10) & (_warm(off) < 0.15)).float()
-            blurs[i] = _softness(g, p, w, t)
-        blurs = _over_time(blurs, shot) * float(softness)
-    out, covered = [], []
+            blurs[i] = _softness(g, alike(g, p, m, t, veil), t, fine[i, 0] / clear)
+        blurs = np.nan_to_num(_over_time(blurs, shot)) * float(softness)
+    out, covered, fires = [], [], []
     for i in range(n):
         _c2c_check_interrupt()
         if np.isnan(fits[i, 0]):
             out.append(gen[i])
+            fires.append(None)
             continue
         g, p, m, t, veil = ready(i)
         x = _blur(g, float(blurs[i, 0]))
@@ -213,12 +228,21 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         share = ((x - new) * axis).sum(-1) / size.clamp_min(1e-6)
         share = _step(share, 0.25, 1.0) * _step(near, 0.02, 0.25) * _step(size.sqrt(), 0.10, 0.25)
         y = y + float(haze) * share[..., None] * (bg_p - (t * bg_g + veil))
+        fires.append(None)
         if fire > 0:
-            pw = _warm(_blur(p, 1.5))
-            base = F.interpolate(usual[int(shot[i])][None, None].to(device), size=pw.shape, mode="bilinear",
-                                 align_corners=False)[0, 0]
-            a = _step(torch.minimum(pw - _warm(_blur(hazed, 4)), pw - base), *FIRE) * float(fire)
+            soft_p, soft_y = _blur(p, 1.5), _blur(hazed, 4)
+            base = F.interpolate(usual[int(shot[i])][None].to(device), size=m.shape, mode="bilinear",
+                                 align_corners=False)[0]
+            gain = torch.minimum(_warm(soft_p) - _warm(soft_y), _warm(soft_p) - base[0])
+            # light of a fire off screen tints the whole part evenly; a flame covers a piece of it
+            tint = float(gain[::4, ::4][m[::4, ::4] > 0.9].quantile(0.25).clamp(0, 0.2)) if (m[::4, ::4] > 0.9).any() else 0.0
+            a = _step(gain - tint, *FIRE)
+            light = soft_p.mean(-1)                             # a white-hot core has lost its colour: bright, next to flame
+            core_gain = torch.minimum(light - soft_y.mean(-1), light - base[1])
+            hot = _step(light, 0.80, 0.90) * _step(core_gain, 0.20, 0.35) * _step(_blur(a, 12), 0.05, 0.25)
+            a = torch.maximum(a, hot) * float(fire)
             y = y + a[..., None] * (p - y)
+            fires[-1] = a.to(gen[i].device)
             covered.append(float((a * m).sum() / m.sum().clamp_min(1)))
         cover, s = (m / 0.1).clamp(0, 1), float(blurs[i, 0])
         if s > 0.3:                                             # a soft part needs an equally soft edge, kept inside
@@ -237,7 +261,7 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         note += "; plate fire in front covers up to %d %% of the new part" % round(100 * max(covered))
         if max(covered) < 0.01:
             note += " (none found - a flame that never moves away cannot be told from skin or cloth)"
-    return out, note
+    return out, note, fires
 
 
 __all__ = ["HAZE_MODES", "match_air"]

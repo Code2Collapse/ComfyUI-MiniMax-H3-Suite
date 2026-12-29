@@ -1392,7 +1392,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `haze_match` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Puts the haze and soft shadows of the original video back into the new part. H3 often paints cleaner, darker shadows, which shows as a dark or off-colour area around a replaced mouth or face. Learned just inside the mask edge, before pasting. 0 = off, 1 = full. Connect `cropped_masks`. If the new part really is darker, use a lower value. |
 | `haze_mode` | `COMBO` | default `one value per shot`, options `one value per shot`, `follow the plate` | one value per shot: steady haze, as before. follow the plate: measures the haze on every frame, for smoke that drifts in and out. It compares the dark tones of the old and the new part, so it fits a part of similar darkness. Use it with haze_match at 1 and colour_lock off. |
 | `fire_in_front` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Keeps flames and fire-lit smoke of the original video in front of the new part. A flame that burns in one place for the whole shot is not found. Connect `cropped_masks`. |
-| `match_softness` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Softens the new part on frames where the original video is softer (smoke, focus, motion). It never sharpens. Connect `cropped_masks`. |
+| `match_softness` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Softens the new part on frames where the original video gets softer than in its clear frames (smoke, focus, motion). It never sharpens. Connect `cropped_masks`. |
 
 **Outputs**
 
