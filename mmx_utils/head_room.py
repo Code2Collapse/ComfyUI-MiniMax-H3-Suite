@@ -137,9 +137,22 @@ def target_heads(masks: torch.Tensor, original: Optional[np.ndarray], scale: flo
     """Per frame, where the new head will be: the original head (an ellipse from the face points, or the mask
     itself without them) scaled uniformly by ``scale`` about the chin. [T, H, W] binary, plus facts for the report."""
     T, H, W = masks.shape
+    if original is None and abs(scale - 1.0) < 1e-6:
+        mt_all = masks > threshold
+        out = mt_all.float()
+        heights = []
+        for t in range(T):
+            _c2c_interrupt_check()  # L9.525 Stop button
+            ys = torch.nonzero(mt_all[t].any(dim=1), as_tuple=False)
+            if ys.numel():
+                heights.append(float(int(ys[-1]) - int(ys[0]) + 1))
+        facts = {"frames_with_face_points": 0, "frames": T,
+                 "target_head_height_px": float(np.median(heights)) if heights else 0.0}
+        return out, facts
     out = torch.zeros(T, H, W)
     used_face = 0
     heights = []
+    xs_coord = torch.arange(W, dtype=torch.float64, device=masks.device)
     for t in range(T):
         _c2c_interrupt_check()  # L9.525 Stop button
         m = face_metrics(original[min(t, len(original) - 1)]) if original is not None else None
@@ -152,23 +165,79 @@ def target_heads(masks: torch.Tensor, original: Optional[np.ndarray], scale: flo
             used_face += 1
         else:
             mt = masks[t] > threshold
-            if not bool(mt.any()):
+            ys = torch.nonzero(mt.any(dim=1), as_tuple=False)
+            if not ys.numel():
                 continue
-            ys, xs = torch.nonzero(mt, as_tuple=True)
-            cx, chin_y = float(xs.float().mean()), float(ys.max())  # the mask's bottom centre stands in for the chin
-            out[t] = _scale_about(mt.float(), cx, chin_y, scale)
-            heights.append(float(ys.max() - ys.min() + 1) * scale)
+            y_min, y_max = int(ys[0]), int(ys[-1])
+            if abs(scale - 1.0) < 1e-6:
+                out[t] = mt.float()
+            else:
+                col_sum = mt[y_min:y_max + 1].sum(dim=0, dtype=torch.float64)
+                total = float(col_sum.sum())
+                cx = float((col_sum * xs_coord).sum() / max(total, 1.0))
+                out[t] = _scale_about(mt.float(), cx, float(y_max), scale)
+            heights.append(float(y_max - y_min + 1) * scale)
     facts = {"frames_with_face_points": used_face, "frames": T,
              "target_head_height_px": float(np.median(heights)) if heights else 0.0}
     return out, facts
 
 
-def _dilate(m: torch.Tensor, px: int) -> torch.Tensor:
+def _dilate_2d(m_hw: torch.Tensor, px: int, binary: bool = False) -> torch.Tensor:
+    """Bit-exact separable square dilation of a 2D [H, W] mask by ``px`` (OpenCV fast path on CPU)."""
+    px = int(px)
+    if px <= 0:
+        return m_hw
+    if m_hw.device.type == "cpu":
+        try:
+            import cv2
+            k = 2 * px + 1
+            kh = cv2.getStructuringElement(cv2.MORPH_RECT, (k, 1))
+            kv = cv2.getStructuringElement(cv2.MORPH_RECT, (1, k))
+            if binary:
+                arr = (m_hw.detach().numpy() > 0.5).astype(np.uint8)
+                out = cv2.dilate(cv2.dilate(arr, kh, borderType=cv2.BORDER_CONSTANT, borderValue=0),
+                                 kv, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+                return torch.from_numpy(out.astype(np.float32)).to(dtype=m_hw.dtype)
+            arr = m_hw.detach().float().contiguous().numpy()
+            out = cv2.dilate(cv2.dilate(arr, kh, borderType=cv2.BORDER_CONSTANT, borderValue=-float("inf")),
+                             kv, borderType=cv2.BORDER_CONSTANT, borderValue=-float("inf"))
+            return torch.from_numpy(out).to(dtype=m_hw.dtype)
+        except Exception:  # noqa: BLE001 - OpenCV optional: fall back to torch max_pool2d
+            pass
+    k = 2 * px + 1
+    x = F.max_pool2d(m_hw[None, None].float(), kernel_size=(k, 1), stride=1, padding=(px, 0))
+    return F.max_pool2d(x, kernel_size=(1, k), stride=1, padding=(0, px))[0, 0].to(dtype=m_hw.dtype)
+
+
+def _dilate(m: torch.Tensor, px: int, binary: bool = False) -> torch.Tensor:
     if px <= 0:
         return m
+    if m.device.type == "cpu":
+        frames = []
+        for t in range(m.shape[0]):
+            _c2c_interrupt_check()
+            frames.append(_dilate_2d(m[t], px, binary=binary))
+        return torch.stack(frames)
     k = 2 * px + 1
     x = F.max_pool2d(m[:, None].float(), kernel_size=(k, 1), stride=1, padding=(px, 0))
     return F.max_pool2d(x, kernel_size=(1, k), stride=1, padding=(0, px))[:, 0]
+
+
+def head_room_plan(masks: torch.Tensor, mode: str, head_scale: float, original, reference,
+                   threshold: float = 0.1) -> tuple[torch.Tensor, int, str]:
+    """(planning masks [T,H,W], dilation pad px, report line) without running full-frame dilation yet."""
+    scale, why = resolve_scale(mode, head_scale, original, reference)
+    heads, facts = target_heads(masks, original, scale, threshold)
+    if not facts["frames_with_face_points"] and abs(scale - 1.0) > 1e-6:
+        why += "; no face points, so the whole mask is scaled as the head (connect original_pose for a body mask)"
+    if original is None and abs(scale - 1.0) < 1e-6:
+        union = heads.cpu()
+    else:
+        union = torch.maximum((masks > threshold).float().cpu(), heads)
+    pad = max(4, int(round(0.10 * facts["target_head_height_px"])))
+    line = (f"head size: {mode}; {why}; target head ~{facts['target_head_height_px']:.0f} px high; "
+            f"face points on {facts['frames_with_face_points']}/{facts['frames']} frames; mask padding {pad} px")
+    return union, pad, line
 
 
 def head_room(masks: torch.Tensor, mode: str, head_scale: float, original, reference,
@@ -178,14 +247,7 @@ def head_room(masks: torch.Tensor, mode: str, head_scale: float, original, refer
     planning masks = mask OR target head: what the crop planner must keep inside its window.
     head-room masks = the planning masks dilated by max(4, 10 % of the target head height) px: the region to
     regenerate and to composite back, so a soft edge still leaves the head itself fully regenerated."""
-    scale, why = resolve_scale(mode, head_scale, original, reference)
-    heads, facts = target_heads(masks, original, scale, threshold)
-    if not facts["frames_with_face_points"] and abs(scale - 1.0) > 1e-6:
-        why += "; no face points, so the whole mask is scaled as the head (connect original_pose for a body mask)"
-    union = torch.maximum((masks > threshold).float().cpu(), heads)
-    pad = max(4, int(round(0.10 * facts["target_head_height_px"])))
-    room = _dilate(union, pad).clamp(0, 1)
-    line = (f"head size: {mode}; {why}; target head ~{facts['target_head_height_px']:.0f} px high; "
-            f"face points on {facts['frames_with_face_points']}/{facts['frames']} frames; mask padding {pad} px")
+    union, pad, line = head_room_plan(masks, mode, head_scale, original, reference, threshold)
+    room = _dilate(union, pad, binary=True).clamp(0, 1)
     return union, room, line
 

@@ -24,7 +24,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.haze_match import match_haze
-from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
+from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, _dilate_2d, head_room, head_room_plan
 from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
                                      protected_paste_frames)
 # L9.574: the box scaling moved to mmx_utils (shared with H3 Plate Restore); the old name stays importable here.
@@ -59,6 +59,25 @@ def _resize_mask(mask_hw, w, h, method="bilinear"):
     return comfy.utils.common_upscale(
         mask_hw[None, None], w, h, method, "disabled"
     )[0, 0]
+
+
+def _resize_images_batch(imgs_bhwc, w, h, method="lanczos"):
+    if imgs_bhwc.shape[1] == h and imgs_bhwc.shape[2] == w:
+        return imgs_bhwc
+    out = common_upscale_float(
+        imgs_bhwc.movedim(-1, 1), w, h, method, "disabled"
+    ).movedim(1, -1)
+    lo = imgs_bhwc.amin(dim=(1, 2), keepdim=True).to(device=out.device, dtype=out.dtype).clamp(max=0.0)
+    hi = imgs_bhwc.amax(dim=(1, 2), keepdim=True).to(device=out.device, dtype=out.dtype).clamp(min=1.0)
+    return torch.minimum(torch.maximum(out, lo), hi)
+
+
+def _resize_masks_batch(masks_bhw, w, h, method="bilinear"):
+    if masks_bhw.shape[1] == h and masks_bhw.shape[2] == w:
+        return masks_bhw
+    return comfy.utils.common_upscale(
+        masks_bhw[:, None], w, h, method, "disabled"
+    )[:, 0]
 
 
 def _upscale_size(w, h, megapixels, divisible_by):
@@ -103,24 +122,28 @@ def _debug_summary(binary, boxes, scale, sel, info, output_size):
     img_h, img_w = binary.shape[1:]
     for i in range(n):
         _c2c_check_interrupt()  # L9.525 Stop button
-        ys, xs = binary[i].nonzero()
-        if len(xs) == 0:
+        frame_b = binary[i]
+        rows = np.flatnonzero(frame_b.any(axis=1))
+        if not rows.size:
             worst.append(np.nan)
             continue
+        ymin, ymax = int(rows[0]), int(rows[-1])
+        cols = np.flatnonzero(frame_b[ymin:ymax + 1].any(axis=0))
+        xmin, xmax = int(cols[0]), int(cols[-1])
         b = boxes[i]
         bx1 = b["x"] + b["width"] - 1
         by1 = b["y"] + b["height"] - 1
-        wx = (scale - 1) / 2 * (xs.max() - xs.min() + 1)
-        wy = (scale - 1) / 2 * (ys.max() - ys.min() + 1)
+        wx = (scale - 1) / 2 * (xmax - xmin + 1)
+        wy = (scale - 1) / 2 * (ymax - ymin + 1)
         fr = []
         if b["x"] > 0:
-            fr.append((xs.min() - b["x"]) / max(wx, 1e-6))
+            fr.append((xmin - b["x"]) / max(wx, 1e-6))
         if bx1 < img_w - 1:
-            fr.append((bx1 - xs.max()) / max(wx, 1e-6))
+            fr.append((bx1 - xmax) / max(wx, 1e-6))
         if b["y"] > 0:
-            fr.append((ys.min() - b["y"]) / max(wy, 1e-6))
+            fr.append((ymin - b["y"]) / max(wy, 1e-6))
         if by1 < img_h - 1:
-            fr.append((by1 - ys.max()) / max(wy, 1e-6))
+            fr.append((by1 - ymax) / max(wy, 1e-6))
         worst.append(min(fr) if fr else np.nan)
     worst = np.array(worst)
     v = worst[~np.isnan(worst)]
@@ -244,7 +267,7 @@ def _masks_for_given_boxes(masks, n: int, first_frame: int):
 
 def _plan_and_crop(original_images, masks, sel, p, divisible_by,
                    mask_threshold, upscale_megapixels=0.0, plan_masks=None, room_masks=None, head_line="",
-                   fixed=None):
+                   fixed=None, room_pad: int = 0):
     """plan_masks: what the planner keeps in the window (default: masks). room_masks: cropped like the masks and
     returned last (Head Size Mode, C2C D8.21). fixed: (boxes, size or None) from given_boxes - no planning, the
     crops are cut exactly there (one plan for a whole job)."""
@@ -312,17 +335,52 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
                   f"{out_w % 16} px of width and {out_h % 16} px of height (centred). Subject Uncrop / Plate Restore "
                   f"put those margins back from the plate (no stretch, no offset); divisible_by 16 or 32 avoids it.")
 
+    def _crop_room_frame(idx: int, b: dict) -> torch.Tensor:
+        y0_b, x0_b, bh_b, bw_b = b["y"], b["x"], b["height"], b["width"]
+        if room_pad <= 0:
+            return room[idx, y0_b:y0_b + bh_b, x0_b:x0_b + bw_b]
+        ih_r, iw_r = int(room.shape[1]), int(room.shape[2])
+        ey0, ey1 = max(0, y0_b - room_pad), min(ih_r, y0_b + bh_b + room_pad)
+        ex0, ex1 = max(0, x0_b - room_pad), min(iw_r, x0_b + bw_b + room_pad)
+        dil = _dilate_2d(room[idx, ey0:ey1, ex0:ex1], room_pad, binary=True).clamp(0, 1)
+        return dil[y0_b - ey0:y0_b - ey0 + bh_b, x0_b - ex0:x0_b - ex0 + bw_b]
+
     if size is not None:
         tw, th = size
-        ci, cm, cr = [], [], []
-        for i, b in enumerate(boxes):  # L9.525: one loop (was 3 comprehensions), ~0.24 s/frame at 1080p on CPU
+        ci_chunks, cm_chunks, cr_chunks = [], [], []
+        n_boxes = len(boxes)
+        i = 0
+        chunk_max = 8
+        while i < n_boxes:
             _c2c_check_interrupt()  # L9.525 Stop button
-            ys, xs = slice(b["y"], b["y"] + b["height"]), slice(b["x"], b["x"] + b["width"])
-            m_i = "lanczos" if (tw * th < b["width"] * b["height"]) else img_method
-            ci.append(_resize_image(original_images[i, ys, xs, :], tw, th, m_i))
-            cm.append(_resize_mask(masks[i, ys, xs], tw, th, mask_method))
-            cr.append(_resize_mask(room[i, ys, xs], tw, th, mask_method))
-        cropped_images, cropped_masks, cropped_room = torch.stack(ci), torch.stack(cm), torch.stack(cr)
+            bw_i, bh_i = boxes[i]["width"], boxes[i]["height"]
+            j = i + 1
+            while j < n_boxes and j - i < chunk_max and boxes[j]["width"] == bw_i and boxes[j]["height"] == bh_i:
+                j += 1
+            m_i = "lanczos" if (tw * th < bw_i * bh_i) else img_method
+            if j - i == 1:
+                b = boxes[i]
+                ys, xs = slice(b["y"], b["y"] + bh_i), slice(b["x"], b["x"] + bw_i)
+                ci_chunks.append(_resize_image(original_images[i, ys, xs, :], tw, th, m_i).unsqueeze(0))
+                cm_chunks.append(_resize_mask(masks[i, ys, xs], tw, th, mask_method).unsqueeze(0))
+                cr_chunks.append(_resize_mask(_crop_room_frame(i, b), tw, th, mask_method).unsqueeze(0))
+            else:
+                img_grp = torch.stack([
+                    original_images[k, boxes[k]["y"]:boxes[k]["y"] + bh_i, boxes[k]["x"]:boxes[k]["x"] + bw_i, :]
+                    for k in range(i, j)
+                ])
+                msk_grp = torch.stack([
+                    masks[k, boxes[k]["y"]:boxes[k]["y"] + bh_i, boxes[k]["x"]:boxes[k]["x"] + bw_i]
+                    for k in range(i, j)
+                ])
+                rm_grp = torch.stack([_crop_room_frame(k, boxes[k]) for k in range(i, j)])
+                ci_chunks.append(_resize_images_batch(img_grp, tw, th, m_i))
+                cm_chunks.append(_resize_masks_batch(msk_grp, tw, th, mask_method))
+                cr_chunks.append(_resize_masks_batch(rm_grp, tw, th, mask_method))
+            i = j
+        cropped_images = torch.cat(ci_chunks, dim=0)
+        cropped_masks = torch.cat(cm_chunks, dim=0)
+        cropped_room = torch.cat(cr_chunks, dim=0)
     else:
         cropped_images = torch.stack([
             original_images[i, b["y"]:b["y"] + b["height"], b["x"]:b["x"] + b["width"], :]
@@ -333,7 +391,7 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
             for i, b in enumerate(boxes)
         ])
         cropped_room = torch.stack([
-            room[i, b["y"]:b["y"] + b["height"], b["x"]:b["x"] + b["width"]]
+            _crop_room_frame(i, b)
             for i, b in enumerate(boxes)
         ])
     # UI payload. Socket values never reach the browser - only NodeOutput.ui
@@ -367,7 +425,7 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
     out_boxes = [[{**b, "metadata": {**(b.get("metadata") or {}), "mmx_crop_size": [out_w, out_h],
                                      "mmx_plate_size": plate_wh}}] for b in boxes]
     return io.NodeOutput(cropped_images, cropped_masks,
-                         out_boxes, report, cropped_room.to(cropped_masks.dtype),
+                         out_boxes, report, cropped_room.to(device=cropped_masks.device, dtype=cropped_masks.dtype),
                          ui={"mmx_crop_plan": [plan_json]})
 
 
@@ -400,16 +458,15 @@ _HEAD_INPUTS = [
 
 
 def _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose, threshold=0.1):
-    """plan_masks / room_masks / report line for _plan_and_crop. Nothing connected and head_scale 0 -> the planner
-    sees the input mask exactly as before (bit-identical crops)."""
+    """plan_masks / room_base / room_pad / report line for _plan_and_crop. Nothing connected and head_scale 0 -> the
+    planner sees the input mask exactly as before (bit-identical crops), and dilation runs only inside the crop box."""
     h, w = int(masks.shape[1]), int(masks.shape[2])
     orig = pose_keypoint_to_wholebody(original_pose, canvas=(w, h))[0] if original_pose else None
     ref = pose_keypoint_to_wholebody(reference_pose)[0] if reference_pose else None
-    union, room, line = head_room(masks.detach().cpu().float(), head_size_mode or HEAD_SIZE_MODES[0],
-                                  float(head_scale or 0.0), orig, ref, threshold)
-    if not original_pose and not reference_pose and not head_scale:
-        union = None                                   # identical planning input to before the mode existed
-    return union, room.to(masks.device), line
+    union, pad, line = head_room_plan(masks.detach().cpu().float(), head_size_mode or HEAD_SIZE_MODES[0],
+                                      float(head_scale or 0.0), orig, ref, threshold)
+    plan_masks = None if (not original_pose and not reference_pose and not head_scale) else union
+    return plan_masks, union, pad, line
 
 
 # D0.48 slice 2: the former H3 Subject Crop (Advanced) dials, now the "tracked (advanced)" / "zoomed (advanced)"
@@ -574,8 +631,8 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
             p = _cell_params(mode)
         if bboxes is not None:
             masks = _masks_for_given_boxes(masks, int(original_images.shape[0]), int(bboxes_first_frame or 0))
-        plan_masks, room, line = _head_room_args(masks, head_size_mode, head_scale, original_pose, reference_pose,
-                                                 threshold)
+        plan_masks, room, room_pad, line = _head_room_args(masks, head_size_mode, head_scale, original_pose,
+                                                           reference_pose, threshold)
         fixed = None
         if bboxes is not None:
             fixed = given_boxes(bboxes, int(bboxes_first_frame or 0), int(original_images.shape[0]),
@@ -592,7 +649,8 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
             box, note = _clip_box(clip_matte, masks, p, divisible_by, threshold)
             fixed, line = ([dict(box)] * int(original_images.shape[0]), None), f"{line}\n{note}" if line else note
         return _plan_and_crop(original_images, masks, sel, p,
-                              divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed)
+                              divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed,
+                              room_pad=room_pad)
 
 
 def _lock_device(like: torch.Tensor) -> torch.device:

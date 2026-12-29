@@ -15,6 +15,16 @@ from scipy import ndimage, sparse
 from scipy.optimize import linprog
 
 
+def _mask_bounds_2d(frame: np.ndarray):
+    """Fast 1D-projection bounding box (x0, x1, y0, y1) of a 2D boolean mask, or None if empty."""
+    rows = np.flatnonzero(frame.any(axis=1))
+    if not rows.size:
+        return None
+    y0, y1 = int(rows[0]), int(rows[-1])
+    cols = np.flatnonzero(frame[y0:y1 + 1].any(axis=0))
+    return int(cols[0]), int(cols[-1]), y0, y1
+
+
 def _extent_tracks(binary):
     """Per-frame subject extents, NaN gaps interpolated and edge-held."""
     n = binary.shape[0]
@@ -23,10 +33,9 @@ def _extent_tracks(binary):
     by0 = np.full(n, np.nan)
     by1 = np.full(n, np.nan)
     for i, frame in enumerate(binary):
-        ys, xs = frame.nonzero()
-        if len(xs):
-            bx0[i], bx1[i] = xs.min(), xs.max()
-            by0[i], by1[i] = ys.min(), ys.max()
+        bounds = _mask_bounds_2d(frame)
+        if bounds is not None:
+            bx0[i], bx1[i], by0[i], by1[i] = bounds
     known = ~np.isnan(bx0)
     idx = np.arange(n)
     out = [np.interp(idx, idx[known], t[known]) for t in (bx0, bx1, by0, by1)]
@@ -370,23 +379,23 @@ def plan(binary, sel, p, divisible_by=16):
     scale = p["crop_scale"]
 
     if sel == "combined":
-        ys, xs = np.nonzero(binary.any(axis=0))
-        w0 = (xs.max() - xs.min() + 1) * scale
-        h0 = (ys.max() - ys.min() + 1) * scale
+        x0, x1, y0, y1 = _mask_bounds_2d(binary.any(axis=0))
+        w0 = (x1 - x0 + 1) * scale
+        h0 = (y1 - y0 + 1) * scale
         ar = p.get("aspect_ratio", 0.0)
         if ar > 0:
             if w0 < h0 * ar:
                 w0 = h0 * ar
             else:
                 h0 = w0 / ar
-        ext_w = int(xs.max() - xs.min() + 1)
-        ext_h = int(ys.max() - ys.min() + 1)
+        ext_w = int(x1 - x0 + 1)
+        ext_h = int(y1 - y0 + 1)
         max_w = (img_w // divisible_by) * divisible_by or img_w
         max_h = (img_h // divisible_by) * divisible_by or img_h
         w = img_w if ext_w > max_w else min(math.ceil(w0 / divisible_by) * divisible_by, max_w)
         h = img_h if ext_h > max_h else min(math.ceil(h0 / divisible_by) * divisible_by, max_h)
-        x = min(max(0, round((xs.min() + xs.max() + 1) / 2 - w / 2)), img_w - w)
-        y = min(max(0, round((ys.min() + ys.max() + 1) / 2 - h / 2)), img_h - h)
+        x = min(max(0, round((x0 + x1 + 1) / 2 - w / 2)), img_w - w)
+        y = min(max(0, round((y0 + y1 + 1) / 2 - h / 2)), img_h - h)
         box = {"x": int(x), "y": int(y), "width": int(w), "height": int(h)}
         return [box] * n, {"aspect": w / h}
 

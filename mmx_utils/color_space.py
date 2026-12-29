@@ -66,10 +66,11 @@ def is_scene_linear(*images: torch.Tensor | None) -> bool:
             continue
         for frame in (img if img.ndim > 3 else img[None]):
             rgb = frame[..., :3]
+            if float(rgb.max()) <= 1.01 and float(rgb.min()) >= -1e-3:
+                total += int(rgb.shape[0]) * int(rgb.shape[1])
+                continue
             hi, lo = rgb.amax(dim=-1), rgb.amin(dim=-1)
             total += hi.numel()
-            if float(hi.max()) <= 1.01 and float(lo.min()) >= -1e-3:
-                continue
             near += int(((hi > 1.01) | (lo < -1e-3)).sum())
             far += int(((hi > _RING_HI) | (lo < _RING_LO)).sum())
     return far >= max(2, _FAR_SHARE * total) or (total > 0 and near >= _NEAR_SHARE * total)

@@ -15,40 +15,132 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
+from collections import OrderedDict
 
 import torch
 
 _LANCZOS_A = 3.0
+_BAND_WINDOW = 96.0
+_BAND_MIN, _BAND_MAX = 16, 128
+_CACHE_MAX = 64
+_CACHE_LOCK = threading.RLock()
+_COEFF_CACHE: "OrderedDict[tuple[int, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor]]" = OrderedDict()
+_BAND_CACHE: "OrderedDict[tuple, list[tuple[int, int, int, int, torch.Tensor]]]" = OrderedDict()
 
 
 def _lanczos(x: torch.Tensor) -> torch.Tensor:
     ax = x.abs()
-    out = torch.where(ax < 1e-12, torch.ones_like(x), torch.zeros_like(x))
     nz = (ax >= 1e-12) & (ax < _LANCZOS_A)
-    px = math.pi * x[nz]
-    out[nz] = (torch.sin(px) / px) * (torch.sin(px / _LANCZOS_A) / (px / _LANCZOS_A))
+    px = math.pi * x
+    safe = torch.where(nz, px, torch.ones_like(px))
+    val = (torch.sin(safe) / safe) * (torch.sin(safe / _LANCZOS_A) / (safe / _LANCZOS_A))
+    return torch.where(ax < 1e-12, torch.ones_like(x), torch.where(nz, val, torch.zeros_like(x)))
+
+
+def _lanczos_coeffs(in_size: int, out_size: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Cached PIL LANCZOS coefficients per axis: (idx [out, k] int64, w [out, k] float64, valid [out, k] bool)."""
+    key = (int(in_size), int(out_size))
+    with _CACHE_LOCK:
+        hit = _COEFF_CACHE.get(key)
+        if hit is not None:
+            _COEFF_CACHE.move_to_end(key)
+            return hit
+    in_sz, out_sz = key
+    scale = in_sz / out_sz
+    filterscale = max(scale, 1.0)
+    support = _LANCZOS_A * filterscale
+    ss = 1.0 / filterscale
+    center = (torch.arange(out_sz, dtype=torch.float64) + 0.5) * scale
+    xmin = torch.trunc(center - support + 0.5).clamp(min=0).to(torch.int64)
+    xmax = torch.trunc(center + support + 0.5).clamp(max=in_sz).to(torch.int64)
+    empty = xmax <= xmin
+    if bool(empty.any()):
+        c_idx = torch.trunc(center).clamp(0, in_sz - 1).to(torch.int64)
+        xmin = torch.where(empty, c_idx, xmin)
+        xmax = torch.where(empty, c_idx + 1, xmax)
+    count = xmax - xmin
+    kmax = int(count.max().item())
+    taps = torch.arange(kmax, dtype=torch.int64)
+    pos = xmin[:, None] + taps[None, :]
+    valid = taps[None, :] < count[:, None]
+    w = _lanczos((pos.to(torch.float64) - center[:, None] + 0.5) * ss)
+    w = torch.where(valid, w, torch.zeros_like(w))
+    s = w.sum(dim=1, keepdim=True)
+    zero_s = s.abs() <= 1e-12
+    w = torch.where(
+        zero_s,
+        torch.where(valid, 1.0 / count[:, None].to(torch.float64), torch.zeros_like(w)),
+        w / torch.where(zero_s, torch.ones_like(s), s),
+    )
+    res = (pos.clamp(0, in_sz - 1), w, valid)
+    with _CACHE_LOCK:
+        _COEFF_CACHE[key] = res
+        if len(_COEFF_CACHE) > _CACHE_MAX:
+            _COEFF_CACHE.popitem(last=False)
+    return res
+
+
+def _lanczos_bands(in_size: int, out_size: int, device, dtype) -> list[tuple[int, int, int, int, torch.Tensor]]:
+    """Banded dense blocks (o0, o1, i0, i1, M[o1-o0, i1-i0]) for fast BLAS separable Lanczos."""
+    key = (int(in_size), int(out_size), str(device), dtype)
+    with _CACHE_LOCK:
+        hit = _BAND_CACHE.get(key)
+        if hit is not None:
+            _BAND_CACHE.move_to_end(key)
+            return hit
+    idx, w, valid = _lanczos_coeffs(in_size, out_size)
+    scale = in_size / out_size
+    bo = int(min(_BAND_MAX, max(_BAND_MIN, round(_BAND_WINDOW / max(scale, 1e-9)))))
+    bands: list[tuple[int, int, int, int, torch.Tensor]] = []
+    for o0 in range(0, out_size, bo):
+        o1 = min(out_size, o0 + bo)
+        ii, ww, vv = idx[o0:o1], w[o0:o1], valid[o0:o1]
+        i0, i1 = int(ii[vv].min()), int(ii[vv].max()) + 1
+        m = torch.zeros(o1 - o0, i1 - i0, dtype=torch.float64)
+        m.scatter_add_(1, (ii - i0).clamp(0, i1 - i0 - 1), torch.where(vv, ww, torch.zeros_like(ww)))
+        bands.append((o0, o1, i0, i1, m.to(device=device, dtype=dtype)))
+    with _CACHE_LOCK:
+        _BAND_CACHE[key] = bands
+        if len(_BAND_CACHE) > _CACHE_MAX:
+            _BAND_CACHE.popitem(last=False)
+    return bands
+
+
+def _use_tap_loop(x: torch.Tensor) -> bool:
+    """True when CUDA fp32 matmul would use 10-bit TF32: keep exact fp32 precision via tap loop."""
+    if not x.is_cuda or x.dtype != torch.float32:
+        return False
+    try:
+        return bool(torch.backends.cuda.matmul.allow_tf32) or torch.get_float32_matmul_precision() != "highest"
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _resample_rows(x: torch.Tensor, out_size: int) -> torch.Tensor:
+    """Resample dim -2 of contiguous ``x`` [..., H, W] to ``out_size`` rows."""
+    in_size = int(x.shape[-2])
+    if _use_tap_loop(x):
+        idx, w, _ = _lanczos_coeffs(in_size, out_size)
+        idx = idx.to(device=x.device)
+        w = w.to(device=x.device, dtype=x.dtype)
+        acc = None
+        for k in range(idx.shape[1]):
+            term = x.index_select(-2, idx[:, k]) * w[:, k, None]
+            acc = term if acc is None else acc.add_(term)
+        return acc
+    out = torch.empty(*x.shape[:-2], out_size, x.shape[-1], dtype=x.dtype, device=x.device)
+    for o0, o1, i0, i1, m in _lanczos_bands(in_size, out_size, x.device, x.dtype):
+        out[..., o0:o1, :] = torch.matmul(m, x[..., i0:i1, :])
     return out
 
 
 def lanczos_weights(in_size: int, out_size: int, device=None) -> torch.Tensor:
     """[out_size, in_size] float64 weight matrix with PIL's LANCZOS coefficients for one axis."""
     in_size, out_size = int(in_size), int(out_size)
-    scale = in_size / out_size
-    filterscale = max(scale, 1.0)
-    support = _LANCZOS_A * filterscale
-    ss = 1.0 / filterscale
-    w = torch.zeros((out_size, in_size), dtype=torch.float64)
-    for xx in range(out_size):
-        center = (xx + 0.5) * scale
-        xmin = max(int(center - support + 0.5), 0)
-        xmax = min(int(center + support + 0.5), in_size)
-        if xmax <= xmin:
-            xmin, xmax = min(max(int(center), 0), in_size - 1), min(max(int(center), 0), in_size - 1) + 1
-        taps = torch.arange(xmin, xmax, dtype=torch.float64)
-        k = _lanczos((taps - center + 0.5) * ss)
-        s = float(k.sum())
-        w[xx, xmin:xmax] = k / s if abs(s) > 1e-12 else 1.0 / float(xmax - xmin)
-    return w.to(device) if device is not None else w
+    idx, w, valid = _lanczos_coeffs(in_size, out_size)
+    mat = torch.zeros((out_size, in_size), dtype=torch.float64)
+    mat.scatter_add_(1, idx, torch.where(valid, w, torch.zeros_like(w)))
+    return mat.to(device) if device is not None else mat
 
 
 def lanczos_resize(x: torch.Tensor, width: int, height: int) -> torch.Tensor:
@@ -69,11 +161,9 @@ def lanczos_resize(x: torch.Tensor, width: int, height: int) -> torch.Tensor:
     dt = x.dtype
     y = x.float()
     if w != width:
-        wx = lanczos_weights(w, width).to(device=y.device, dtype=torch.float32)
-        y = torch.einsum("nchw,ow->ncho", y, wx)
+        y = _resample_rows(y.transpose(-1, -2).contiguous(), width).transpose(-1, -2)
     if h != height:
-        wy = lanczos_weights(h, height).to(device=y.device, dtype=torch.float32)
-        y = torch.einsum("nchw,oh->ncow", y, wy)
+        y = _resample_rows(y.contiguous(), height)
     y = y.to(dt) if dt.is_floating_point else y
     return y[:, 0] if squeeze else y
 

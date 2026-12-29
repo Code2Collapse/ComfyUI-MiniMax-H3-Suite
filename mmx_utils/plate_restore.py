@@ -71,15 +71,26 @@ def linear_alpha_blend(plate: torch.Tensor, top: torch.Tensor, alpha: torch.Tens
     rgb_c = min(3, c)
     p_rgb = p[..., :rgb_c]
     t_rgb = t[..., :rgb_c]
-    if rgb_c == 3 and not scene_linear:
+    p_mask = a <= 1e-6
+    t_mask = a >= 1.0 - 1e-6
+    if rgb_c == 3 and not scene_linear and plate.device.type == "cpu":
+        out[..., :rgb_c] = torch.where(p_mask, p_rgb, t_rgb)
+        mid = (~p_mask & ~t_mask)[..., 0]
+        if bool(mid.any()):
+            am = a[..., 0][mid].unsqueeze(-1)
+            out[..., :rgb_c][mid] = linear_to_srgb(
+                srgb_to_linear(t_rgb[mid]) * am + srgb_to_linear(p_rgb[mid]) * (1.0 - am)
+            )
+    elif rgb_c == 3 and not scene_linear:
         blended_rgb = linear_to_srgb(srgb_to_linear(t_rgb) * a + srgb_to_linear(p_rgb) * (1.0 - a))
+        out[..., :rgb_c] = torch.where(p_mask, p_rgb, torch.where(t_mask, t_rgb, blended_rgb))
     else:
         blended_rgb = t_rgb * a + p_rgb * (1.0 - a)
-    out[..., :rgb_c] = torch.where(a <= 1e-6, p_rgb, torch.where(a >= 1.0 - 1e-6, t_rgb, blended_rgb))
+        out[..., :rgb_c] = torch.where(p_mask, p_rgb, torch.where(t_mask, t_rgb, blended_rgb))
     if c > 3:
         p_ex = p[..., 3:c]
         t_ex = t[..., 3:c]
-        out[..., 3:c] = torch.where(a <= 1e-6, p_ex, torch.where(a >= 1.0 - 1e-6, t_ex, t_ex * a + p_ex * (1.0 - a)))
+        out[..., 3:c] = torch.where(p_mask, p_ex, torch.where(t_mask, t_ex, t_ex * a + p_ex * (1.0 - a)))
     return out.to(dtype=plate.dtype)
 
 
@@ -716,30 +727,58 @@ PROTECT_MODES = ("feathered box", "exact outside mask", "soft mask edge", "whole
 _MASK_ZERO_EPS = 0.002
 
 
+def edt_distance_px(support_hw: torch.Tensor):
+    """Exact Euclidean distance in px to nearest False pixel on a 2D mask/bool tensor.
+
+    Returns float32 numpy array [H, W], ``"empty"`` / ``"full"`` for constant masks, or ``None`` if neither
+    OpenCV nor SciPy is installed. OpenCV ``DIST_MASK_PRECISE`` is bit-identical to SciPy EDT and ~9x faster.
+    """
+    import numpy as np
+    arr = (support_hw if support_hw.dtype == torch.bool else (support_hw > 0.5)).detach().cpu().numpy()
+    if not arr.any():
+        return "empty"
+    if arr.all():
+        return "full"
+    try:
+        import cv2
+        return cv2.distanceTransform(arr.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    except Exception:  # noqa: BLE001 - OpenCV optional
+        pass
+    try:
+        from scipy import ndimage
+        return ndimage.distance_transform_edt(arr).astype(np.float32)
+    except Exception:  # noqa: BLE001 - SciPy optional
+        return None
+
+
+def inward_feather_from_dist(mask: torch.Tensor, dist, feather: int) -> torch.Tensor:
+    """C2 quintic Euclidean inward feather from a precomputed ``edt_distance_px`` result (tensor or numpy array)."""
+    m = mask.float().clamp(0.0, 1.0)
+    support = m > _MASK_ZERO_EPS
+    if feather <= 1:
+        return torch.where(support, m, torch.zeros_like(m))
+    if isinstance(dist, str):
+        return torch.zeros_like(m) if dist == "empty" else m
+    dist_t = dist if torch.is_tensor(dist) else torch.from_numpy(dist)
+    t = dist_t.to(device=m.device, dtype=torch.float32).div(float(feather)).clamp_(0.0, 1.0)
+    s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    return torch.where(support, (s * m).clamp(0.0, 1.0), torch.zeros_like(m))
+
+
 def inward_feather(mask: torch.Tensor, feather: int) -> torch.Tensor:
     """Smooth 32-bit float inward feather (0 outside m > 0.002, C2 quintic Euclidean ramp inside, preserves soft edges)."""
     m = mask.float().clamp(0.0, 1.0)
     support = m > _MASK_ZERO_EPS
     if feather <= 1:
         return torch.where(support, m, torch.zeros_like(m))
-    try:
-        import numpy as np
-        from scipy import ndimage
-        arr = support.detach().cpu().numpy()
-        if not arr.any():
-            return torch.zeros_like(m)
-        if arr.all():
-            return m
-        dist = ndimage.distance_transform_edt(arr).astype(np.float32)
-        t = torch.from_numpy(dist).to(device=m.device, dtype=torch.float32).div_(float(feather)).clamp(0.0, 1.0)
-        s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-        return torch.where(support, (s * m).clamp(0.0, 1.0), torch.zeros_like(m))
-    except Exception:  # noqa: BLE001 - fallback when scipy unavailable
-        binary = support.to(torch.float32)
-        acc = torch.zeros_like(binary)
-        for k in range(int(feather)):
-            acc = acc + _erode_mask(binary, k)
-        return torch.where(support, ((acc / float(feather)) * m).clamp(0.0, 1.0), torch.zeros_like(m))
+    dist = edt_distance_px(support)
+    if dist is not None:
+        return inward_feather_from_dist(m, dist, feather)
+    binary = support.to(torch.float32)
+    acc = torch.zeros_like(binary)
+    for k in range(int(feather)):
+        acc = acc + _erode_mask(binary, k)
+    return torch.where(support, ((acc / float(feather)) * m).clamp(0.0, 1.0), torch.zeros_like(m))
 
 
 def protect_alpha(mode: str, h: int, w: int, x: int, y: int, img_h: int, img_w: int, feather: int,
@@ -802,8 +841,8 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
         new = linear_alpha_blend(region, crop_v, alpha_v, scene_linear)
         out[i, y0:y1, x0:x1, :] = new
         zero = alpha_v <= 0.0
-        changed = (new - original_images[i, y0:y1, x0:x1, :].to(new)).abs().amax(dim=-1)
-        outside_change = float(changed[zero].max()) if bool(zero.any()) else 0.0
+        orig_v = original_images[i, y0:y1, x0:x1, :]
+        outside_change = float((new[zero] - orig_v[zero].to(new)).abs().max()) if bool(zero.any()) else 0.0
         vis_px = (y1 - y0) * (x1 - x0)
         ledger.append({
             "frame": i, "box": [x, y, w, h], "crop_px": [src_w, src_h],
