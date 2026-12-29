@@ -23,6 +23,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+from mmx_utils.haze_match import match_haze
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, head_room
 from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
                                      protected_paste_frames)
@@ -728,6 +729,13 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "blend. whole crop: the crop replaces the box, no feather."),
                 *_LOCK_INPUTS,
                 *_SKIN_INPUTS,
+                # L9.680, appended: 0 = off, the crop is pasted exactly as before
+                io.Float.Input("haze_match", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Puts the haze and soft shadows of the original video back into the new part. H3 "
+                                       "often paints cleaner, darker shadows, which shows as a dark or off-colour area "
+                                       "around a replaced mouth or face. Learned just inside the mask edge, before "
+                                       "pasting. 0 = off, 1 = full. Connect cropped_masks. If the new part really is "
+                                       "darker (black hair on a blond actor), use a lower value."),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -744,7 +752,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 protect=PROTECT_MODES[0], colour_lock=LOCK_MODES[0], lock_strength=1.0, hide_old_subject=1.0,
                 steady_mask=0.0, check_view=VIEWS[0], time_smooth=0.65, ring_gap=12, ring_width=32,
                 edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
-                protect_mouth_eyes=True, fresh_grain=True, grain_seed=0) -> io.NodeOutput:
+                protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -780,6 +788,24 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         if skin not in SKIN_MODES:
             raise ValueError(f"skin must be one of {', '.join(SKIN_MODES)}, got {skin!r}")
 
+        haze_note = ""
+        if float(haze_match) > 0.0:
+            if cropped_masks is None:
+                haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
+            else:
+                h, w = cropped_images.shape[1:3]
+                plates, masks = [], []
+                for i, b in enumerate(boxes):
+                    _c2c_check_interrupt()
+                    y, x = int(b["y"]), int(b["x"])
+                    cut = original_images[i, y:y + int(b["height"]), x:x + int(b["width"]), :3]
+                    plates.append(_resize_image(cut, w, h).to(cropped_images.device))
+                    masks.append(_resize_mask(cropped_masks[i].float(), w, h))
+                done, haze_note = run_with_cpu_fallback(
+                    lambda dev: match_haze(list(cropped_images), plates, masks, float(haze_match), device=dev),
+                    device=_lock_device(original_images), label="H3 Subject Uncrop haze match")
+                cropped_images = torch.stack(done)
+
         def add_skin(out, report):
             if skin == SKIN_MODES[0]:
                 return out, report
@@ -799,6 +825,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             return out.to(home), f"{report}\n{skin_report(infos, skin)}"
 
         def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
+            if haze_note:
+                report = f"{report}\n{haze_note}"
             if scale_note:                                      # L9.569
                 report = f"{report}\nL9.569: {scale_note}"
             if n < max(counts.values()):

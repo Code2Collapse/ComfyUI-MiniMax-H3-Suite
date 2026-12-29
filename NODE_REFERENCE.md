@@ -1389,6 +1389,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `protect_mouth_eyes` | `BOOLEAN` | default `True` | Same actor only. Leaves eyes, brows, nostrils and the mouth opening as generated instead of warping plate detail over them (found by darkness, not a face parser). |
 | `fresh_grain` | `BOOLEAN` | default `True` | Uses a new grain seed on every frame, like a real camera. Off keeps the same grain pattern fixed across every frame (does not disable grain). |
 | `grain_seed` | `INT` | default `0`, range 0…4294967295 | Starting seed for the plate-matched grain (advances by 1 per frame when fresh_grain is on). Change it to re-roll the grain pattern. |
+| `haze_match` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Puts the haze and soft shadows of the original video back into the new part. H3 often paints cleaner, darker shadows, which shows as a dark or off-colour area around a replaced mouth or face. Learned just inside the mask edge, before pasting. 0 = off, 1 = full. Connect `cropped_masks`. If the new part really is darker, use a lower value. |
 
 **Outputs**
 

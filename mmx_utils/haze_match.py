@@ -1,0 +1,112 @@
+"""Put the plate's haze back into a generated crop, before it is pasted.
+
+H3 paints the new part without the haze of the plate. Measured on a hazy close-up where H3 reproduced the plate's own
+content, so the right answer is known for every pixel: outside the mask and through the VAE alone the colour is exact;
+inside the mask  plate = 0.8 * generated + haze  holds for dark and bright pixels alike, in every place, to about
+1/255. That is plain haze: one transmission for all channels plus a constant veil colour.
+
+seam_lock learns OUTSIDE the mask, where there is nothing to correct, so it cannot see this. Here the haze is learned
+just INSIDE the mask edge, from the points that still show the same content in both pictures (changed ones are rejected),
+and is one constant per shot, so it can not flicker. It is applied inside the mask.
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from scipy import ndimage
+
+from .color_space import is_scene_linear
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
+FIT_SHORT = 128                    # short side of the measuring picture: broad tone, no hair or grain
+RING = (0.10, 0.50)                # depth inside the mask, as a share of the mask's radius
+TRANSMISSION = (0.6, 1.1)
+MAX_VEIL = 0.12
+MIN_PIXELS = 60
+SCALE_FLOOR = 0.004                # robust scale never below the noise of the VAE
+CUT = 0.03                         # a jump of the plate's own mean this large starts a new shot
+
+
+def _measure(gen: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor):
+    """Matching points just inside the mask edge: (generated [n, 3], plate [n, 3]), or None when there are too few."""
+    h, w = gen.shape[:2]
+    k = max(1, round(min(h, w) / FIT_SHORT))
+    size = (max(1, h // k), max(1, w // k))
+    down = lambda x: F.interpolate(x.movedim(-1, 0)[None].float(), size=size, mode="area")[0].movedim(0, -1)  # noqa: E731
+    m = down(mask[..., None])[..., 0].cpu().numpy() > 0.98
+    if int(m.sum()) < MIN_PIXELS:
+        return None
+    # the picture border is not a mask edge: pad with "inside" so depth is measured from the real edge only
+    depth = ndimage.distance_transform_edt(np.pad(m, 1, mode="edge"))[1:-1, 1:-1]
+    radius = float(np.sqrt(m.sum() / np.pi))
+    ring = torch.from_numpy(m & (depth > max(1.0, RING[0] * radius)) & (depth < RING[1] * radius)).to(gen.device)
+    if int(ring.sum()) < MIN_PIXELS:
+        return None
+    return down(gen[..., :3])[ring].double().cpu(), down(plate[..., :3])[ring].double().cpu()
+
+
+def _solve(g: torch.Tensor, p: torch.Tensor):
+    """plate = transmission * generated + veil [3], over all points of one shot. Points where the content really changed
+    (new lips, teeth) do not follow the common line and are rejected (Tukey weights)."""
+    w = torch.ones(g.shape[0], dtype=g.dtype)
+    t, veil = 1.0, (p - g).median(0).values
+    for step in range(30):
+        r = (p - t * g - veil).norm(dim=1)
+        scale = max(1.4826 * float(r.median()), SCALE_FLOOR)
+        w = (1 - (r / (3.0 * scale)).clamp(max=1) ** 2) ** 2
+        s = w.sum().clamp_min(1e-9)
+        mg, mp = (w[:, None] * g).sum(0) / s, (w[:, None] * p).sum(0) / s
+        new = float((w[:, None] * (g - mg) * (p - mp)).sum() / (w[:, None] * (g - mg) ** 2).sum().clamp_min(1e-9))
+        new = min(max(new, TRANSMISSION[0]), TRANSMISSION[1])
+        done = abs(new - t) < 1e-5 and step > 3
+        t, veil = new, (mp - new * mg).clamp(-MAX_VEIL, MAX_VEIL)
+        if done:
+            break
+    return t, veil, float((w > 0.05).double().mean())
+
+
+def _shots(points: list) -> list[tuple]:
+    """(first frame, end, transmission, veil, share of points used) per shot."""
+    n, out, a = len(points), [], 0
+    known = [i for i in range(n) if points[i] is not None]
+    cuts = [j for i, j in zip(known, known[1:])
+            if float((points[j][1].mean(0) - points[i][1].mean(0)).abs().max()) > CUT]
+    for b in cuts + [n]:
+        have = [points[i] for i in known if a <= i < b]
+        if have:
+            out.append((a, b, *_solve(torch.cat([x[0] for x in have]), torch.cat([x[1] for x in have]))))
+        a = b
+    return out
+
+
+def match_haze(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], strength: float,
+               device=None) -> tuple[list[torch.Tensor], str]:
+    """gen / plate: per frame [H, W, C] at the same size, masks per frame [H, W]. Returns new crops, on gen's device, and
+    a report line. Only one frame at a time is on ``device``."""
+    device = device or gen[0].device
+    if is_scene_linear(*plate):
+        return list(gen), "haze match: not applied - the plate is scene-linear HDR; this works on normal 0..1 video."
+    points = []
+    for i in range(len(gen)):
+        _c2c_check_interrupt()
+        points.append(_measure(gen[i].to(device), plate[i].to(device), masks[i].to(device)))
+    shots = _shots(points)
+    if not shots:
+        return list(gen), "haze match: not applied - the mask is too small to measure."
+    out, notes = list(gen), []
+    for a, b, t, veil, share in shots:
+        s = float(strength)
+        for i in range(a, b):
+            _c2c_check_interrupt()
+            x = gen[i][..., :3].to(device).float()
+            # outside the mask the crop is already right: leave it, or seam_lock would learn the haze as an error
+            inside = (masks[i].to(device).float() / 0.1).clamp(0, 1)[..., None] * s
+            new = (x + inside * (x * (t - 1) + veil.to(x))).to(gen[i].device)
+            out[i] = new if gen[i].shape[-1] == 3 else torch.cat([new, gen[i][..., 3:].float()], dim=-1)
+        notes.append("frames %d-%d: contrast x%.2f, haze R %+.1f G %+.1f B %+.1f of 255 (%d %% of the "
+                     "edge points agree)" % (a, b - 1, t, *(veil * 255).tolist(), round(share * 100)))
+    return out, "haze match (strength %.2f): %s" % (strength, "; ".join(notes))
+
+
+__all__ = ["match_haze"]
