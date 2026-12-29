@@ -175,7 +175,7 @@ function drawLipStrip(st) {
   }
   const ctx = st.lipCanvas.getContext("2d");
   ctx.setTransform(sc, 0, 0, sc, 0, 0);
-  ctx.fillStyle = "#09070b";
+  ctx.fillStyle = "rgb(9, 7, 11)";
   ctx.fillRect(0, 0, cssW, cssH);
 
   const ap = d.aperture;
@@ -197,7 +197,7 @@ function drawLipStrip(st) {
     const y = cssH - 7 - Math.max(0, Math.min(1, Number(ap[i]) || 0)) * (cssH - 12);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
-  ctx.strokeStyle = "#e11d48";
+  ctx.strokeStyle = "rgb(225, 29, 72)";
   ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.lineTo(cssW, cssH - 7);
@@ -250,8 +250,8 @@ function paint(st, node, allowFit = false) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
 
-  const ink = resolveCu(st.root, "--cu-ink", "#e8e6f7");
-  const dim = resolveCu(st.root, "--cu-ink-dim", "#9593c4");
+  const ink = resolveCu(st.root, "--cu-ink", "rgb(232, 230, 247)");
+  const dim = resolveCu(st.root, "--cu-ink-dim", "rgb(149, 147, 196)");
   const w = cssW;
   const h = cssH;
 
@@ -274,7 +274,7 @@ function paint(st, node, allowFit = false) {
     region.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.closePath();
     ctx.globalAlpha = 0.22;
-    ctx.fillStyle = resolveCu(st.root, "--cu-ok", "#7fe0ab");
+    ctx.fillStyle = resolveCu(st.root, "--cu-ok", "rgb(127, 224, 171)");
     ctx.fill();
     ctx.globalAlpha = 1;
     ctx.fillStyle = dim;
@@ -427,9 +427,9 @@ function build(node) {
   fixBtn.style.flex = "0 0 auto";
   result.append(resultText.el, fixBtn);
   const lipWrap = document.createElement("div");
-  lipWrap.style.cssText = "display:none;flex-direction:column;gap:3px;padding:4px 6px;border-radius:6px;background:#110e14;border:1px solid rgba(225,29,72,.26);";
+  lipWrap.style.cssText = "display:none;flex-direction:column;gap:3px;padding:4px 6px;border-radius:6px;background:var(--cu-panel);border:1px solid rgba(225,29,72,.26);";
   const lipLbl = document.createElement("div");
-  lipLbl.style.cssText = "font:600 9.5px/1 var(--cu-font-mono,monospace);color:#fda4af;letter-spacing:.04em;";
+  lipLbl.style.cssText = "font:600 11px/1 var(--cu-font-mono,monospace);color:var(--cu-series-4);letter-spacing:.04em;";
   lipLbl.textContent = "VIDEO LIP APERTURE (AUDIO-FREE)";
   const lipCanvas = document.createElement("canvas");
   lipCanvas.style.cssText = "display:block;width:100%;height:38px;border-radius:4px;";

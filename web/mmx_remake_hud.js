@@ -34,30 +34,30 @@ function ensureStyles() {
     s.id = STYLE_ID;
     s.textContent = `
 .mmx-remake-hud{display:flex;flex-direction:column;gap:5px;width:100%;padding:6px 8px;box-sizing:border-box;
-  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#0b0c18) 92%,#000);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 75%,transparent);
-  font:600 10px/1.25 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#bab7db)}
+  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken) 92%,var(--cu-ground));
+  border:1px solid color-mix(in srgb,var(--cu-edge) 75%,transparent);
+  font:600 11px/1.25 var(--cu-font-mono,monospace);color:var(--cu-ink-soft)}
 .mmx-remake-hud[hidden]{display:none}
 .mmx-remake-hud__steps{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
 .mmx-remake-hud__step{display:flex;align-items:center;justify-content:center;gap:4px;padding:3px 4px;border-radius:5px;
-  border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 70%,transparent);
-  background:color-mix(in srgb,var(--cu-ground,#07081a) 85%,transparent);
-  color:var(--cu-ink-dim,#9c99cc);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  border:1px solid color-mix(in srgb,var(--cu-edge) 70%,transparent);
+  background:color-mix(in srgb,var(--cu-ground) 85%,transparent);
+  color:var(--cu-ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   transition:border-color .15s,background .15s,color .15s,box-shadow .15s}
-.mmx-remake-hud__step.is-active{color:#fff;border-color:var(--c2c-node-stripe,#ff2a4b);
-  background:color-mix(in srgb,var(--c2c-node-stripe,#ff2a4b) 24%,var(--cu-ground,#07081a));
-  box-shadow:0 0 8px color-mix(in srgb,var(--c2c-node-stripe,#ff2a4b) 35%,transparent)}
-.mmx-remake-hud__step.is-done{color:#9bf2c0;border-color:rgba(61,214,140,.55);
+.mmx-remake-hud__step.is-active{color:var(--cu-on-accent);border-color:var(--c2c-node-stripe,var(--cu-danger));
+  background:color-mix(in srgb,var(--c2c-node-stripe,var(--cu-danger)) 24%,var(--cu-ground));
+  box-shadow:0 0 8px color-mix(in srgb,var(--c2c-node-stripe,var(--cu-danger)) 35%,transparent)}
+.mmx-remake-hud__step.is-done{color:var(--cu-ok);border-color:rgba(61,214,140,.55);
   background:rgba(61,214,140,.12)}
 .mmx-remake-hud__meta{display:flex;align-items:center;justify-content:space-between;gap:6px;
-  font-size:9.5px;color:var(--cu-ink-dim,#9c99cc)}
+  font-size:11px;color:var(--cu-ink-dim)}
 .mmx-remake-hud__warn{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;
-  border-radius:5px;border:1px solid rgba(255,59,92,.65);background:rgba(255,59,92,.14);color:#ffd5dc;
-  font:500 10.5px/1.3 var(--cu-font-ui,sans-serif)}
+  border-radius:5px;border:1px solid rgba(255,59,92,.65);background:rgba(255,59,92,.14);color:var(--cu-ink);
+  font:500 11px/1.3 var(--cu-font-ui,sans-serif)}
 .mmx-remake-hud__warn[hidden]{display:none}
 .mmx-remake-hud__fix{flex:none;padding:2px 7px;border-radius:4px;cursor:pointer;
-  border:1px solid #ff3b5c;background:rgba(255,59,92,.25);color:#fff;font:600 10px var(--cu-font-ui,sans-serif)}
-.mmx-remake-hud__fix:hover{background:#ff3b5c}
+  border:1px solid var(--cu-danger);background:rgba(255,59,92,.25);color:var(--cu-on-accent);font:600 11px var(--cu-font-ui,sans-serif)}
+.mmx-remake-hud__fix:hover{background:var(--cu-danger)}
 `;
     document.head.appendChild(s);
 }

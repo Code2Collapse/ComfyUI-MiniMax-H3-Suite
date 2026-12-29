@@ -51,8 +51,8 @@ function resolveCu(root, token, fallback) {
 
 /** Shared between legend chips and canvas — same resolved colours, matched opacity. */
 function planPalette(root) {
-  const fg = resolveCu(root, "--cu-ink", "#f4eff2");
-  const accent = resolveCu(root, "--cu-accent", "#e11d48");
+  const fg = resolveCu(root, "--cu-ink", "rgb(244, 239, 242)");
+  const accent = resolveCu(root, "--cu-accent", "rgb(225, 29, 72)");
   return {
     frame: fg,
     allBoxes: accent,
@@ -280,7 +280,7 @@ function buildDom(node) {
   slider.step = "1";
   slider.value = "0";
   slider.title = "Scrub the planned frames. Jump frames are ticked on the timeline.";
-  slider.style.cssText = "flex:1 1 auto;min-width:40px;accent-color:var(--cu-accent,#e11d48);cursor:pointer;";
+  slider.style.cssText = "flex:1 1 auto;min-width:40px;accent-color:var(--cu-accent);cursor:pointer;";
 
   const readout = document.createElement("span");
   readout.className = "c2c-ui-status";

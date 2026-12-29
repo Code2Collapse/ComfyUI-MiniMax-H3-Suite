@@ -46,7 +46,7 @@ function openMmxPopout(node, title) {
 
     if (el && origParent) {
         placeholder = document.createElement("div");
-        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; min-height:96px; color:#9593c4; font-size:12px; border:1px dashed #3b3a68; border-radius:6px;";
+        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; min-height:96px; color:var(--cu-ink-dim); font-size:12px; border:1px dashed var(--cu-edge-strong); border-radius:6px;";
         placeholder.textContent = "Viewing in C2C Studio Window…";
         origParent.insertBefore(placeholder, origNext);
         el.style.width = "100%";
@@ -55,7 +55,7 @@ function openMmxPopout(node, title) {
         centre.appendChild(el);
     } else {
         const msg = document.createElement("div");
-        msg.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:#9593c4; font-size:13px;";
+        msg.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:var(--cu-ink-dim); font-size:13px;";
         msg.textContent = "Run this node once to populate its live mask preview.";
         centre.appendChild(msg);
     }

@@ -50,44 +50,44 @@ function ensureStyles() {
   s.id = STYLE_ID;
   s.textContent = `
 .mmx-qc{display:flex;flex-direction:column;gap:6px;width:100%;height:100%;padding:6px 8px;box-sizing:border-box;
-  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#0b0a14) 94%,#000);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#2d2648) 80%,transparent);
-  font:500 11px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink,#e6e3f5);overflow:auto}
+  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken) 94%,var(--cu-ground));
+  border:1px solid color-mix(in srgb,var(--cu-edge) 80%,transparent);
+  font:500 11px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink);overflow:auto}
 .mmx-qc__bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.mmx-qc__pill{padding:2px 7px;border-radius:4px;font:700 10px/1.2 var(--cu-font-mono,monospace);
+.mmx-qc__pill{padding:2px 7px;border-radius:4px;font:700 11px/1.2 var(--cu-font-mono,monospace);
   letter-spacing:.04em;text-transform:uppercase;border:1px solid rgba(251, 113, 133,.45);
-  background:rgba(251, 113, 133,.14);color:#fda4af}
-.mmx-qc__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
-.mmx-qc__pill--fail{border-color:rgba(255,42,85,.65);background:rgba(255,42,85,.16);color:#ff9ab0}
-.mmx-qc__pill--pin{border-color:rgba(225, 29, 72,.7);background:rgba(225, 29, 72,.22);color:#ede9fe}
+  background:rgba(251, 113, 133,.14);color:var(--cu-series-4)}
+.mmx-qc__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:var(--cu-ok)}
+.mmx-qc__pill--fail{border-color:rgba(255,42,85,.65);background:rgba(255,42,85,.16);color:var(--cu-series-4)}
+.mmx-qc__pill--pin{border-color:rgba(225, 29, 72,.7);background:rgba(225, 29, 72,.22);color:var(--cu-ink)}
 .mmx-qc__spacer{flex:1}
-.mmx-qc__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 10px/1.3 var(--cu-font-ui,sans-serif);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#3b335c) 90%,transparent);
-  background:color-mix(in srgb,var(--cu-raised,#161326) 90%,transparent);color:var(--cu-ink,#e6e3f5)}
-.mmx-qc__btn:hover{border-color:#9b5cff;background:rgba(225, 29, 72,.2)}
-.mmx-qc__btn--active{border-color:#ff2a55;background:rgba(255,42,85,.22);color:#fff}
+.mmx-qc__btn{padding:2px 7px;border-radius:4px;cursor:pointer;font:600 11px/1.3 var(--cu-font-ui,sans-serif);
+  border:1px solid color-mix(in srgb,var(--cu-edge) 90%,transparent);
+  background:color-mix(in srgb,var(--cu-raised) 90%,transparent);color:var(--cu-ink)}
+.mmx-qc__btn:hover{border-color:var(--cu-accent);background:rgba(225, 29, 72,.2)}
+.mmx-qc__btn--active{border-color:var(--cu-danger);background:rgba(255,42,85,.22);color:var(--cu-on-accent)}
 .mmx-qc__grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:5px}
 .mmx-qc__card{display:flex;flex-direction:column;gap:2px;padding:5px 7px;border-radius:5px;
-  background:color-mix(in srgb,var(--cu-ground,#08070f) 88%,transparent);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#26213d) 75%,transparent)}
-.mmx-qc__lbl{font-size:9.5px;color:var(--cu-ink-dim,#9a94b8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mmx-qc__val{font:700 12.5px/1.15 var(--cu-font-mono,monospace);color:var(--cu-ink,#f3f1ff)}
-.mmx-qc__delta{font:600 9.5px/1.15 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#8e88ad)}
-.mmx-qc__delta--good{color:#7ee0a8}
-.mmx-qc__delta--bad{color:#ff5c7c}
+  background:color-mix(in srgb,var(--cu-ground) 88%,transparent);
+  border:1px solid color-mix(in srgb,var(--cu-edge) 75%,transparent)}
+.mmx-qc__lbl{font-size:11px;color:var(--cu-ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mmx-qc__val{font:700 12.5px/1.15 var(--cu-font-mono,monospace);color:var(--cu-ink)}
+.mmx-qc__delta{font:600 11px/1.15 var(--cu-font-mono,monospace);color:var(--cu-ink-dim)}
+.mmx-qc__delta--good{color:var(--cu-ok)}
+.mmx-qc__delta--bad{color:var(--cu-danger)}
 .mmx-qc__spark{width:100%;height:36px;display:block;border-radius:4px;
-  background:color-mix(in srgb,var(--cu-ground,#08070f) 90%,transparent);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#26213d) 65%,transparent)}
+  background:color-mix(in srgb,var(--cu-ground) 90%,transparent);
+  border:1px solid color-mix(in srgb,var(--cu-edge) 65%,transparent)}
 .mmx-qc__paste{display:flex;flex-direction:column;gap:4px}
 .mmx-qc__paste[hidden]{display:none}
 .mmx-qc__ta{width:100%;min-height:52px;resize:vertical;box-sizing:border-box;padding:5px;border-radius:5px;
-  background:#08070f;border:1px solid #393159;color:#e6e3f5;font:10px/1.3 var(--cu-font-mono,monospace)}
-.mmx-qc__note{font-size:10px;color:var(--cu-ink-dim,#9a94b8);line-height:1.35;white-space:pre-wrap;word-break:break-word}
+  background:var(--cu-ground);border:1px solid var(--cu-edge-strong);color:var(--cu-ink);font:11px/1.3 var(--cu-font-mono,monospace)}
+.mmx-qc__note{font-size:11px;color:var(--cu-ink-dim);line-height:1.35;white-space:pre-wrap;word-break:break-word}
 .mmx-qc__golden{display:flex;flex-direction:column;gap:4px;padding:5px 7px;border-radius:6px;
   background:rgba(225, 29, 72,.07);border:1px solid rgba(225, 29, 72,.26)}
 .mmx-qc__golden[hidden]{display:none}
 .mmx-qc__reg{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 5px;border-radius:4px;
-  background:rgba(255,42,85,.12);border:1px solid rgba(255,42,85,.35);font:500 9.5px/1.3 var(--cu-font-mono,monospace);color:#ffd2dc}
+  background:rgba(255,42,85,.12);border:1px solid rgba(255,42,85,.35);font:500 11px/1.3 var(--cu-font-mono,monospace);color:var(--cu-ink)}
 `;
   document.head.appendChild(s);
 }
@@ -106,7 +106,7 @@ function formatDelta(spec, a, b) {
   return `${sign}${d.toFixed(prec)}`;
 }
 
-function buildSparklineSvg(values, stroke = "#9b5cff") {
+function buildSparklineSvg(values, stroke = "rgb(155, 92, 255)") {
   if (!Array.isArray(values) || values.length < 2) return "";
   const nums = values.map(Number).filter(Number.isFinite);
   if (nums.length < 2) return "";
@@ -455,7 +455,7 @@ function buildDom(node) {
 
     const trend = active?.extra?.colourfulness_per_frame || active?.extra?.oklab_drift_per_frame;
     if (Array.isArray(trend) && trend.length >= 2) {
-      sparkWrap.innerHTML = buildSparklineSvg(trend, cur && pinA ? "#ff2a55" : "#9b5cff");
+      sparkWrap.innerHTML = buildSparklineSvg(trend, cur && pinA ? "rgb(255, 42, 85)" : "rgb(155, 92, 255)");
     }
     note.textContent = active.colourfulness_band
       ? `Band: ${active.colourfulness_band}${cur && pinA ? " · Showing B − A deltas vs Pin A" : ""}`
