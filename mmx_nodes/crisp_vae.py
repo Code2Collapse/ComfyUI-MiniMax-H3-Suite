@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 from pathlib import Path
@@ -84,6 +85,22 @@ class H3CrispVAEWrapper:
     def first_stage_model(self):
         target = self._dec_vae if self._dec_vae is not None else self._enc_vae
         return getattr(target, "first_stage_model", None)
+
+    @first_stage_model.setter
+    def first_stage_model(self, value):
+        target = self._dec_vae if self._dec_vae is not None else self._enc_vae
+        if target is not None:
+            target.first_stage_model = value
+
+    def __copy__(self):
+        cls = self.__class__
+        dup = cls.__new__(cls)
+        dup.__dict__.update(self.__dict__)
+        if dup._dec_vae is not None:
+            dup._dec_vae = copy.copy(dup._dec_vae)
+        if dup._enc_vae is not None:
+            dup._enc_vae = dup._dec_vae if dup._enc_vae is self._dec_vae else copy.copy(dup._enc_vae)
+        return dup
 
     @property
     def patcher(self):

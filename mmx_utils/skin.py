@@ -103,10 +103,12 @@ def raft_flow(gen_hwc: torch.Tensor, plate_hwc: torch.Tensor) -> torch.Tensor:
 
 
 def feature_mask(y_hw: torch.Tensor, region: torch.Tensor) -> torch.Tensor:
-    """Eyes, brows, nostrils and the mouth opening: clearly darker than the skin around them (heuristic).
+    """Eyes, brows, nostrils, mouth opening, teeth and sclera speculars (heuristic).
 
-    Low-passed luma below the region median by more than 3 robust deviations, grown by 4 px. No landmarks are
-    available in Subject Uncrop, so this is a darkness rule, not a face parser; it is reported as such.
+    Protects both clearly darker features (low-passed luma > 3 robust deviations below skin median)
+    and bright high-contrast features such as white teeth / sclera (globally > 3 robust deviations
+    above skin median OR locally brighter than a 15 px neighbourhood), grown by 4 px. No landmarks
+    are available in Subject Uncrop, so this is a luma/contrast rule, not a face parser.
     """
     sel = region > 0.5
     if int(sel.sum()) < MIN_REGION_PX:
@@ -116,8 +118,13 @@ def feature_mask(y_hw: torch.Tensor, region: torch.Tensor) -> torch.Tensor:
     vals = lp[sel]
     med = vals.median()
     mad = (vals - med).abs().median().clamp_min(1e-4) * 1.4826
-    dark = ((lp < med - 3.0 * mad) & sel).float()
-    return F.max_pool2d(dark[None, None], 9, stride=1, padding=4)[0, 0]
+    dark = (lp < med - 3.0 * mad) & sel
+    k_wide = 15
+    lp_wide = F.avg_pool2d(F.pad(y_hw[None, None], (k_wide // 2,) * 4, mode="reflect"), k_wide, stride=1)[0, 0]
+    bright_thresh = torch.clamp_min(2.5 * mad, 0.05)
+    bright = ((lp > med + 3.0 * mad) | ((y_hw - lp_wide) > bright_thresh)) & sel
+    feat = (dark | bright).float()
+    return F.max_pool2d(feat[None, None], 9, stride=1, padding=4)[0, 0]
 
 
 def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], torch.Tensor]:
@@ -167,7 +174,8 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
 
 
 def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
-                  strength: float, levels: tuple[int, ...] = (0, 1, 2, 3)) -> torch.Tensor:
+                  strength: float, levels: tuple[int, ...] = (0, 1, 2, 3),
+                  prot: torch.Tensor | None = None) -> torch.Tensor:
     """Step 7: mixing by strength blends two textures that do not line up, so the energies add in quadrature and
     bands 0-1 ended ~8 % below the plate at strength 0.8 (measured on the 32 NASA frames, 2026-12-14). Gain b0-b3
     of the mixed result (b0 only when grain is on) to the energy the strength asks for
@@ -184,7 +192,12 @@ def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, 
             have = _band_rms(bands[lvl], region)
             k = 1.0 if have < 1e-6 else min(max(want / have, GAIN_MIN), GAIN_MAX)
             corr.append(round(k, 4))
-            new[lvl] = new[lvl] * k
+            scaled = new[lvl] * k
+            if prot is not None and k < 1.0:
+                pm = F.interpolate(prot[None, None], size=new[lvl].shape[-2:], mode="bilinear", align_corners=False)
+                new[lvl] = scaled * (1.0 - pm) + new[lvl] * pm
+            else:
+                new[lvl] = scaled
         info.setdefault("settle_gains", []).append(corr)
         dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bands)[0, 0]
         res = res + dy[..., None] * w
@@ -275,7 +288,11 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted
     res = g + (out - g) * a
     if settle:
-        res = _settle_bands(res, region, alpha, info, float(strength), (0, 1, 2, 3) if grain else (1, 2, 3))
+        res = _settle_bands(
+            res, region, alpha, info, float(strength),
+            (0, 1, 2, 3) if grain else (1, 2, 3),
+            prot=prot if protect_mouth_eyes else None,
+        )
     info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
     return _finish(res, gen, p, hdr), info
 

@@ -35,9 +35,9 @@ import nodes
 from comfy_api.latest import io
 
 try:  # L9.608 X67: float (HDR-safe) lanczos; the package import first, the test-path import second
-    from ..mmx_utils.resample import common_upscale_float
+    from ..mmx_utils.resample import reference_resize
 except ImportError:  # pragma: no cover - mmx_nodes imported as a top-level package
-    from mmx_utils.resample import common_upscale_float
+    from mmx_utils.resample import reference_resize
 
 
 _c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
@@ -82,11 +82,21 @@ def _size_short_edge(w: int, h: int, lo: int, hi: int) -> tuple[int, int]:
 
 
 def _resize_bhwc(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
-    if image.shape[2] == width and image.shape[1] == height:
-        return image[..., :3].contiguous()
-    s = image[..., :3].movedim(-1, 1).float()
-    s = common_upscale_float(s, width, height, "lanczos", "disabled")
-    return s.movedim(1, -1).to(image.dtype).contiguous()
+    src = torch.nan_to_num(image[..., :3].float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    if src.shape[2] == width and src.shape[1] == height:
+        return src.to(image.dtype).contiguous()
+    return reference_resize(src, width, height, crop="disabled").to(image.dtype).contiguous()
+
+
+def _mask_to_4d(mask: torch.Tensor) -> torch.Tensor:
+    """Normalize a 2D [H,W], 3D [B,H,W], or 4D [B,1,H,W] mask to [1,1,H,W] float32 without collapsing row 0."""
+    m = mask.float()
+    if m.ndim == 2:
+        m = m.unsqueeze(0)
+    m = m[:1]
+    if m.ndim == 3:
+        m = m.unsqueeze(1)
+    return m
 
 
 def _box_blur_4d(x: torch.Tensor, radius: int) -> torch.Tensor:
@@ -261,20 +271,31 @@ def _patch_h3_dit_text_boost(model, text_boost: float, start_block: int = 0, end
 def _fresca_highfreq_boost(
     x: torch.Tensor,
     scale_high: float,
-    freq_cutoff: int = 16,
+    freq_cutoff: int | None = None,
+    cutoff_ratio: float = 0.68,
 ) -> torch.Tensor:
-    """Apply FreSca (arXiv:2504.02154) 2D FFT high-frequency detail scaling to [B, C, H, W]."""
+    """Apply FreSca (arXiv:2504.02154) 2D FFT high-frequency detail scaling to [B, C, H, W].
+
+    Scales the cutoff proportionally to latent resolution (`cutoff_ratio` of Nyquist) when `freq_cutoff`
+    is None so 2K–4K latents boost only the top ~25–35% micro-detail band without distorting mid-frequency
+    geometry (jaw, teeth, eyes).
+    """
     if abs(scale_high - 1.0) < 1e-4:
         return x
     orig_dtype = x.dtype
     xf = torch.fft.fftshift(torch.fft.fftn(x.float(), dim=(-2, -1)), dim=(-2, -1))
     h, w = xf.shape[-2], xf.shape[-1]
     cy, cx = h // 2, w // 2
-    fy = min(freq_cutoff, cy)
-    fx = min(freq_cutoff, cx)
+    if freq_cutoff is not None:
+        fy = max(1.0, float(min(freq_cutoff, cy)))
+        fx = max(1.0, float(min(freq_cutoff, cx)))
+    else:
+        r = max(0.15, min(0.95, float(cutoff_ratio)))
+        fy = max(1.0, float(cy) * r)
+        fx = max(1.0, float(cx) * r)
     # Smooth cosine transition instead of hard brick-wall box (prevents Gibbs ringing!)
-    yy = (torch.arange(h, device=x.device, dtype=torch.float32) - cy) / max(1.0, float(fy))
-    xx = (torch.arange(w, device=x.device, dtype=torch.float32) - cx) / max(1.0, float(fx))
+    yy = (torch.arange(h, device=x.device, dtype=torch.float32) - cy) / fy
+    xx = (torch.arange(w, device=x.device, dtype=torch.float32) - cx) / fx
     rr = torch.sqrt(yy[:, None] ** 2 + xx[None, :] ** 2)
     # 0 inside cutoff -> 1 outside cutoff with smooth Hann rolloff
     hi_weight = torch.clamp((rr - 0.65) / 0.70, 0.0, 1.0)
@@ -437,11 +458,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                 # Optional inside-mask release: soften <Picture 1> ref ONLY inside edit_mask so H3
                 # cannot cling to old human nose/object pixels while keeping outside 100% razor-sharp!
                 if release_ref_inside_mask and edit_mask is not None:
-                    em = edit_mask[:1].float().to(z_ref.device)
-                    if em.ndim == 2:
-                        em = em.unsqueeze(0)
-                    if em.ndim == 3:
-                        em = em.unsqueeze(1)
+                    em = _mask_to_4d(edit_mask).to(z_ref.device)
                     em_lat = F.interpolate(em, size=(z_ref.shape[-2], z_ref.shape[-1]), mode="area").clamp(0.0, 1.0)
                     em_lat = _gauss_blur_2d(em_lat, 1.2).clamp(0.0, 1.0)
                     if z_ref.ndim == 5:
@@ -495,11 +512,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         lat_h, lat_w = int(latent_t.shape[-2]), int(latent_t.shape[-1])
         mask_lat = None
         if edit_mask is not None:
-            m = edit_mask[:1].float()
-            if m.ndim == 2:
-                m = m.unsqueeze(0)
-            if m.ndim == 3:
-                m = m.unsqueeze(1)
+            m = _mask_to_4d(edit_mask)
             m = F.interpolate(m, size=(out_h, out_w), mode="bilinear", align_corners=False).clamp(0.0, 1.0)
             if mask_feather_px > 0.5:
                 m = _gauss_blur_2d(m, float(mask_feather_px) * 0.45).clamp(0.0, 1.0)
@@ -553,7 +566,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                     active_mask = torch.maximum(m_full, diff_release)
                     # Apply FreSca high-frequency detail boost inside active edit mask only
                     if abs(fresca_detail_boost - 1.0) > 1e-4 and sig_val < 0.78:
-                        boosted = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost), freq_cutoff=14)
+                        boosted = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost))
                         pred_f = pred_f * (1.0 - active_mask) + boosted * active_mask
                     blend_k = float(lock_strength) * (1.0 - active_mask)
                     pred_f = pred_f * (1.0 - blend_k) + src_z * blend_k
@@ -580,7 +593,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
                     if state["auto_mask"] is not None:
                         am = state["auto_mask"].to(device=dev, dtype=torch.float32)
                         if abs(fresca_detail_boost - 1.0) > 1e-4 and sig_val < 0.78:
-                            boosted = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost), freq_cutoff=14)
+                            boosted = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost))
                             pred_f = pred_f * (1.0 - am) + boosted * am
                         blend_k = float(lock_strength) * (1.0 - am)
                         pred_f = pred_f * (1.0 - blend_k) + src_z * blend_k
@@ -588,7 +601,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
 
                 else:
                     if abs(fresca_detail_boost - 1.0) > 1e-4 and sig_val < 0.78:
-                        pred_f = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost), freq_cutoff=14)
+                        pred_f = _fresca_highfreq_boost(pred_f, float(fresca_detail_boost))
                         out = (pred_f.unsqueeze(2) if is_5d else pred_f).to(dt)
 
                 return out
@@ -598,7 +611,7 @@ class MiniMaxH3_ImageEditPro(io.ComfyNode):
         sampler = comfy.samplers.ksampler("euler")
         latent_out = {"samples": latent_t}
         if mask_lat is not None and denoise < 0.999:
-            latent_out["noise_mask"] = mask_lat
+            latent_out["noise_mask"] = mask_lat.unsqueeze(2) if (latent_t.ndim == 5 and mask_lat.ndim == 4) else mask_lat
 
         report = (
             f"H3 Image Edit Pro | canvas={out_w}x{out_h} | refs=[{', '.join(ref_sizes)}] | "

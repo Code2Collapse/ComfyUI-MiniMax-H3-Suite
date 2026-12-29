@@ -12,7 +12,15 @@ from .temporal import centred_window
 from .color_space import is_scene_linear, linear_luma, srgb_to_linear
 from .feather_composite import gaussian_blur_mask
 from .frequency import laplacian_pyramid, reconstruct_pyramid
-from .plate_restore import _build_ring, _grow_mask, _resize_hwc, _resize_mask_hw, interior_mask
+from .plate_restore import _build_ring, _grow_mask, _resize_mask_hw, interior_mask
+from .resample import lanczos_resize
+
+
+def _lanczos_hwc(img_hwc: torch.Tensor, h: int, w: int) -> torch.Tensor:
+    if img_hwc.shape[0] == h and img_hwc.shape[1] == w:
+        return img_hwc
+    x = img_hwc.movedim(-1, 0).unsqueeze(0)
+    return lanczos_resize(x, w, h)[0].movedim(0, -1)
 
 
 _c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
@@ -439,7 +447,7 @@ def detail_match_frames(
         y1 = max(y0 + 1, min(img_h, y + h))
         x, y, w, h = x0, y0, x1 - x0, y1 - y0
         plate_crop = original_images[i, y : y + h, x : x + w, :]
-        gen_crop = _resize_hwc(cropped_images[i], h, w)
+        gen_crop = _lanczos_hwc(cropped_images[i], h, w)
         if streaming:
             plate_crop = plate_crop.to(cd)
             gen_crop = gen_crop.to(cd)
@@ -489,17 +497,18 @@ def detail_match_frames(
             "edges": edges.cpu() if streaming else edges,
         }
         if not streaming:
-            ctx_entry["gen_crop"] = gen_crop
             ctx_entry["edit_feather"] = edit_feather
         frame_ctx.append(ctx_entry)
 
-    # Pass 2 — apply temporally smoothed gains + grain
+    # Pass 2 — apply temporally smoothed gains + grain directly at native crop resolution
     for i, ctx in enumerate(frame_ctx):
         _c2c_interrupt_check()  # L9.525 Stop button
         gains_sm = _median_temporal(per_frame_gains, i) if per_frame_gains else ctx["gains"]
+        crop_i = cropped_images[i]
+        ch, cw = int(crop_i.shape[0]), int(crop_i.shape[1])
+        working = crop_i.to(cd) if streaming else crop_i.clone()
         if streaming:
-            x, y, w, h = ctx["x"], ctx["y"], ctx["w"], ctx["h"]
-            working = _resize_hwc(cropped_images[i], h, w).to(cd)
+            h, w = ctx["h"], ctx["w"]
             em = (
                 torch.ones(h, w, device=cd, dtype=torch.float32)
                 if no_edit
@@ -508,11 +517,11 @@ def detail_match_frames(
             edit_grown = _grow_mask(em, grow_px)
             edit_feather = gaussian_blur_mask(edit_grown.unsqueeze(0).unsqueeze(0), max(1, grow_px // 2))[0, 0]
         else:
-            working = ctx["gen_crop"].clone()
             edit_feather = ctx["edit_feather"]
+        edit_feather_crop = _mask_down(edit_feather, ch, cw).clamp(0.0, 1.0)
 
         if ctx["ring_ok"] and sharpen > 0:
-            working = _apply_mtf(working, edit_feather, gains_sm, sharpen)
+            working = _apply_mtf(working, edit_feather_crop, gains_sm, sharpen)
 
         # A deficit smaller than a quarter of the plate's own grain is inside
         # the estimator's error on a few hundred ring pixels; adding "grain"
@@ -524,14 +533,9 @@ def detail_match_frames(
         ]
         edges = ctx["edges"].to(cd) if streaming else ctx["edges"]
 
-        working = _add_grain(working, edit_feather, missing, edges, grain, seed + i, scene_linear)
+        working = _add_grain(working, edit_feather_crop, missing, edges, grain, seed + i, scene_linear)
 
-        # Write back at crop resolution (geometry unchanged)
-        if working.shape[0] != cropped_images[i].shape[0] or working.shape[1] != cropped_images[i].shape[1]:
-            result = _resize_hwc(working, cropped_images[i].shape[0], cropped_images[i].shape[1])
-        else:
-            result = working.to(out_dtype)
-        out[i] = result.to(out_dev, out_dtype) if streaming else result
+        out[i] = working.to(out_dev, out_dtype) if streaming else working.to(out_dtype)
 
         per_frame.append(
             {
@@ -545,13 +549,13 @@ def detail_match_frames(
         )
 
     if per_frame:
-        l0_sorted = sorted(f["gains"][0] for f in per_frame)
-        med_l0 = l0_sorted[len(l0_sorted) // 2]
+        hf_sorted = sorted(f["gains"][-1] for f in per_frame)
+        med_hf = hf_sorted[len(hf_sorted) // 2]
     else:
-        med_l0 = 1.0
+        med_hf = 1.0
     summary = (
         f"frames={n} sharpen={sharpen:g} max_gain={max_gain:g} grain={grain:g} "
-        f"median_gains_L0={med_l0}"
+        f"median_gains_HF={med_hf}"
     )
     report: dict[str, Any] = {"frames": per_frame, "summary": summary}
     return out, report

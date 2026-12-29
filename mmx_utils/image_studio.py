@@ -721,8 +721,10 @@ def detail_tone_lock(
     refinement_strength: float,
     detail_radius: int,
 ) -> torch.Tensor:
-    source = source_image[..., :3].movedim(-1, 1).clone()
-    refined = refined_image[..., :3].movedim(-1, 1).clone()
+    out_dtype = source_image.dtype
+    dev = source_image.device
+    source = source_image[..., :3].to(device=dev, dtype=torch.float32).movedim(-1, 1).clone()
+    refined = refined_image[..., :3].to(device=dev, dtype=torch.float32).movedim(-1, 1).clone()
     if refined.shape[0] == 1 and source.shape[0] > 1:
         refined = refined.expand(source.shape[0], -1, -1, -1).clone()
     elif source.shape[0] != refined.shape[0]:
@@ -730,7 +732,7 @@ def detail_tone_lock(
         raise ValueError(f"Detail Tone Lock: the source has {source.shape[0]} frames and the refined image "
                          f"{refined.shape[0]}; give it the same number of frames, or a single refined frame.")
     if source.shape[-2:] != refined.shape[-2:]:
-        refined = F.interpolate(refined, size=source.shape[-2:], mode="bicubic", align_corners=False)
+        refined = F.interpolate(refined, size=source.shape[-2:], mode="bicubic", align_corners=False, antialias=True)
     source_low = _blur(source, detail_radius)
     refined_low = _blur(refined, detail_radius)
     tone_locked = refined + float(tone_lock) * (source_low - refined_low)
@@ -740,4 +742,4 @@ def detail_tone_lock(
         or (refined.numel() and (float(refined.max()) > 1.001 or float(refined.min()) < -0.001))
     )
     out = output if is_hdr else output.clamp(0.0, 1.0)
-    return out.movedim(1, -1).clone()
+    return out.movedim(1, -1).to(dtype=out_dtype).clone()

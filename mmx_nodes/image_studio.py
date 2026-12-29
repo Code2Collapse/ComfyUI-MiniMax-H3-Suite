@@ -993,7 +993,12 @@ class MiniMaxH3_ImageDecode(io.ComfyNode):
             first_stage = getattr(vae, "first_stage_model", None)
             if spatial_decode not in ("native", "full_image (experimental)"):
                 raise ValueError("Unknown spatial decode mode.")
-            if spatial_decode == "full_image (experimental)" and first_stage is not None and hasattr(first_stage, "tiling"):
+            if (
+                spatial_decode == "full_image (experimental)"
+                and first_stage is not None
+                and hasattr(first_stage, "tiling")
+                and not getattr(first_stage, "noncausal", False)
+            ):
                 decode_vae = copy.copy(vae)
                 decode_vae.first_stage_model = copy.copy(first_stage)
                 decode_vae.first_stage_model.tiling = False

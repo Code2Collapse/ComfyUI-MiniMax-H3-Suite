@@ -239,7 +239,7 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
         elif len(base_sigmas) >= 3:
             s1 = sigmas[:2].clone()
             s2 = sigmas[1:].clone()
-            s3 = sigmas[1:].clone()
+            s3 = sigmas[-1:].clone()
         else:
             s1 = sigmas.clone()
             s2 = sigmas[-1:].clone()
@@ -258,7 +258,7 @@ class MiniMaxH3_ImageT2IPro(io.ComfyNode):
                 if sig_val < 0.78:
                     is_5d = (out.ndim == 5 and out.shape[2] == 1)
                     pf = out.squeeze(2).float() if is_5d else out.float()
-                    pf = _fresca_highfreq_boost(pf, fb, freq_cutoff=14)
+                    pf = _fresca_highfreq_boost(pf, fb)
                     return (pf.unsqueeze(2) if is_5d else pf).to(out.dtype)
                 return out
 

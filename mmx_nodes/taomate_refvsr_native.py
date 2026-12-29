@@ -136,7 +136,9 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
         model = load_taomate_upscaler(upsampler_path, device=dev)
         try:
             with torch.inference_mode():
-                x = vid.to(device=dev, dtype=torch.float32)
+                first_param = next(model.parameters(), None)
+                in_dtype = torch.float32 if dev.type == "cuda" else (first_param.dtype if first_param is not None else torch.float32)
+                x = vid.to(device=dev, dtype=in_dtype)
                 with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=(dev.type == "cuda")):
                     up = model(x, (int(lt), int(out_lh), int(out_lw)))
                 up = up.to(device=vid.device, dtype=vid.dtype)
@@ -161,12 +163,19 @@ class MiniMaxH3_TaoMateLatentUpscaler(io.ComfyNode):
 
         # Resize noise_mask (both plain 5D Tensor and H3 joint-AV NestedTensor) so masked workflows stay 1:1 aligned
         def _resize_v_mask(m_t: torch.Tensor) -> torch.Tensor:
-            if m_t.ndim == 5 and tuple(m_t.shape[-2:]) != (out_lh, out_lw):
+            if tuple(m_t.shape[-2:]) == (out_lh, out_lw):
+                return m_t
+            if m_t.ndim == 5:
                 mb, mc, mt, mh, mw = m_t.shape
                 resized = torch.nn.functional.interpolate(
                     m_t.float().reshape(mb * mc * mt, 1, mh, mw),
                     size=(out_lh, out_lw), mode="bilinear", align_corners=False,
                 ).reshape(mb, mc, mt, out_lh, out_lw)
+                return resized.to(dtype=m_t.dtype, device=m_t.device)
+            if m_t.ndim == 4:
+                resized = torch.nn.functional.interpolate(
+                    m_t.float(), size=(out_lh, out_lw), mode="bilinear", align_corners=False,
+                )
                 return resized.to(dtype=m_t.dtype, device=m_t.device)
             return m_t
 

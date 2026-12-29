@@ -29,6 +29,7 @@ import torch.nn.functional as F
 
 from .color_space import is_scene_linear
 from .frequency import low_freq
+from .resample import lanczos_resize
 
 
 def srgb_to_linear(x: torch.Tensor) -> torch.Tensor:
@@ -245,7 +246,7 @@ def process_micro_detail_lock(
             d_idx = min(i, int(hf_donor_bhwc.shape[0]) - 1)
             d_srgb = hf_donor_bhwc[d_idx:d_idx + 1, ..., :3].to(device=dev, dtype=torch.float32).permute(0, 3, 1, 2)
             if d_srgb.shape[-2:] != (h, w):
-                d_srgb = F.interpolate(d_srgb, size=(h, w), mode="bilinear", align_corners=False, antialias=True)
+                d_srgb = lanczos_resize(d_srgb, w, h)
             d_work = srgb_to_linear(d_srgb) if use_srgb_conv else d_srgb
             d_band2 = d_work - low_freq(d_work, method="Gaussian", radius=r_fine)
             band2 = band2 * (1.0 - donor_mix) + d_band2 * donor_mix
@@ -270,7 +271,7 @@ def process_micro_detail_lock(
         # Optical-Flow Temporal HF Lock (stabilize ONLY Band 2 across frames -> zero barbule boiling!)
         curr_np = f_srgb[0].permute(1, 2, 0).detach().cpu().numpy()
         if t_lock > 1e-6 and prev_band2 is not None and prev_np is not None:
-            fl = _compute_flow_and_occ(prev_np, curr_np, scene_linear)
+            fl = _compute_flow_and_occ(prev_np, curr_np, is_linear_in)
             if fl is not None:
                 flow_bwd, trust_hw = fl
                 warped_b2 = _warp_nchw(prev_band2, flow_bwd, is_linear=is_linear_in)
