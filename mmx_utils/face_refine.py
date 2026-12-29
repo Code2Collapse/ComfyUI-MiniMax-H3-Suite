@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
-from .affine_transform import affine_crop
+from .affine_transform import affine_crop, shrink_paste_
 from .feather_composite import gaussian_blur_mask, subject_region_mask
 from .transform_types import H3Transform
 
@@ -281,8 +281,29 @@ def bridge_short_gaps(valid: np.ndarray, max_gap: int) -> np.ndarray:
     return v
 
 
-def smooth(vals: np.ndarray, window: int, method: str = "gaussian") -> np.ndarray:
-    """Smooth a trajectory with reflected edges. window<=1 is a no-op."""
+def _trend_pad(vals: np.ndarray, pad: int) -> np.ndarray:
+    """Pad a path so that it keeps moving past both ends: reflected through the end of a line fitted to the last
+    frames. A plain mirror turns the motion around, which held the crop back at the first and last frames."""
+    n = min(len(vals), max(3, pad + 1))
+    t = np.arange(n, dtype=np.float64)
+    head = np.polyval(np.polyfit(t, vals[:n], 1), 0.0)
+    tail = np.polyval(np.polyfit(t, vals[-n:], 1), n - 1.0)
+    out = np.pad(vals, pad, mode="reflect").astype(np.float64)
+    if pad:
+        out[:pad] = 2.0 * head - out[:pad]
+        out[-pad:] = 2.0 * tail - out[-pad:]
+    return out
+
+
+def smooth(vals: np.ndarray, window: int, method: str = "gaussian", trend: bool = False) -> np.ndarray:
+    """Smooth a trajectory with reflected edges. window<=1 is a no-op. ``trend``: a moving path (positions, sizes)
+    keeps its direction past the ends, and the result stays inside the measured range."""
+    if trend and window > 1 and len(vals) >= 3:
+        return np.clip(_smooth(vals, window, method, _trend_pad), float(np.min(vals)), float(np.max(vals)))
+    return _smooth(vals, window, method, lambda v, p: np.pad(v, p, mode="reflect"))
+
+
+def _smooth(vals: np.ndarray, window: int, method: str, pad_fn) -> np.ndarray:
     if window <= 1 or len(vals) < 3:
         return vals
     window = min(int(window), len(vals))
@@ -291,7 +312,7 @@ def smooth(vals: np.ndarray, window: int, method: str = "gaussian") -> np.ndarra
     if window < 3:
         return vals
     pad = window // 2
-    padded = np.pad(vals, pad, mode="reflect")
+    padded = pad_fn(vals, pad)
 
     if method == "savgol":
         try:
@@ -553,10 +574,10 @@ def track_face_crop(
     raw_cy = interp_gaps(cy, known)
     raw_sz = interp_gaps(sz, valid)
     raw_fw = interp_gaps(fw, valid)
-    sm_fw = smooth(raw_fw, size_smooth_window, smooth_method)
-    cx = smooth(raw_cx, smooth_window, smooth_method)
-    cy = smooth(raw_cy, smooth_window, smooth_method)
-    sz = smooth(raw_sz, size_smooth_window, smooth_method)
+    sm_fw = smooth(raw_fw, size_smooth_window, smooth_method, trend=True)
+    cx = smooth(raw_cx, smooth_window, smooth_method, trend=True)
+    cy = smooth(raw_cy, smooth_window, smooth_method, trend=True)
+    sz = smooth(raw_sz, size_smooth_window, smooth_method, trend=True)
     if size_mode == "max_of_clip":
         sz[:] = sz.max()
 
@@ -766,8 +787,10 @@ def stitch_refined_faces(
     device=None,
     linear_light: bool = False,
     detail_match: float = 0.0,
+    paste_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Paste refined crops back using per-frame transform with feather + colour match."""
+    """Paste refined crops back using per-frame transform with feather + colour match. ``paste_mask``: a [B,H,W]
+    tensor that receives how much of each output pixel came from the refined crop."""
     boxes = list(transform.boxes)
     if undetected_frames == "composite_anyway":
         weights = None
@@ -870,6 +893,7 @@ def stitch_refined_faces(
 
         patch_can = refined_crops[c0:c1, ..., :3].to(device).movedim(-1, 1).float()
         patch = F.grid_sample(patch_can, grid, mode="bilinear", padding_mode="border", align_corners=False)
+        patch = shrink_paste_(patch, patch_can, boxes[c0:c1])     # a 768 crop back into a small face: no aliasing
         m = F.grid_sample(
             mask_can.to(device), grid, mode="bilinear", padding_mode="zeros", align_corners=False
         ).clamp(0, 1)
@@ -903,6 +927,8 @@ def stitch_refined_faces(
                 if i < len(weights):
                     wv[j] *= float(weights[i])
         mm_ = m * wv
+        if paste_mask is not None:
+            paste_mask[c0:c1] = mm_[..., 0].to(paste_mask.device, paste_mask.dtype)
 
         res = (1.0 - mm_) * base + mm_ * patch
         if linear_light:

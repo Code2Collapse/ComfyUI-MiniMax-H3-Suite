@@ -514,7 +514,11 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
             ],
             outputs=[io.Image.Output("images",
                                      tooltip="IMAGE batch: base_images with the refined faces composited in "
-                                             "(same size and frame count as base_images).")],
+                                             "(same size and frame count as base_images)."),
+                     io.Mask.Output("paste_mask",
+                                    tooltip="Full-frame mask of what was pasted, one per frame (soft edge and fades "
+                                            "included). Wire to H3 Film Grain Match's mask (feather_px 0) to put the shot's grain "
+                                            "back on the new face.")],
         )
 
     @classmethod
@@ -550,6 +554,7 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
             if mm is not None:
                 mm.throw_exception_if_processing_interrupted()
 
+        paste_mask = torch.zeros(tuple(base_images.shape[:3]), dtype=torch.float32)
         out = stitch_refined_faces(
             base_images,
             refined_crops,
@@ -566,8 +571,9 @@ class MiniMaxH3_FaceStitch(io.ComfyNode):
             device=dev,
             linear_light=bool(linear_light),
             detail_match=float(detail_match or 0.0),
+            paste_mask=paste_mask,
         )
-        return io.NodeOutput(out)
+        return io.NodeOutput(out, paste_mask)
 
 
 class MiniMaxH3_InjectVideoLatent(io.ComfyNode):

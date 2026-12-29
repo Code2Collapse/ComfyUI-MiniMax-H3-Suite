@@ -16,7 +16,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.affine_transform import affine_crop_batch, inverse_affine_theta
+from mmx_utils.affine_transform import affine_crop_batch, inverse_affine_theta, shrink_paste_
 from mmx_utils.color_space import is_scene_linear
 from mmx_utils.device import run_with_cpu_fallback
 from mmx_utils.feather_composite import (
@@ -223,7 +223,7 @@ class MiniMaxH3_StitchBack(io.ComfyNode):
                 warped = F.grid_sample(
                     patch_can, grid, mode="bilinear", padding_mode="zeros", align_corners=False
                 )
-                warped = warped.movedim(1, -1)
+                warped = shrink_paste_(warped, patch_can, boxes[c0:c1]).movedim(1, -1)
 
                 m_src = F.grid_sample(
                     mask_can, grid, mode="bilinear", padding_mode="zeros", align_corners=False
