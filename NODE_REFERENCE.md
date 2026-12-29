@@ -5257,6 +5257,7 @@ Judges the generated segment: frame count, finite values, no black frames, not f
 | `seam_ratio_max` | `FLOAT` | default `1.5`, range 0.0…20.0, step 0.1 | With a plate and continuation: the step into this segment may be at most this many times the steps around it, and this many times the plate's own ratio there (real motion is not a seam). 0 = do not judge. |
 | `identity_min_cosine` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.01 | 0 = off (the gate behaves exactly as before). ArcFace cosine to reference_face that every scored window's mean must reach; 0.45 is a sensible start (same person on clean stills is usually 0.5-0.8, another person below 0.3). Needs insightface + antelopev2 or buffalo_l in models/insightface/models; without them the check is skipped with a message, never downloaded. |
 | `identity_window` | `INT` | default `8`, range 1…256 | Frames per identity window: the window mean is judged, so one bad frame (blink, motion blur) does not fail the segment. |
+| `paste_ledger` | `STRING` | optional, link | H3 Subject Uncrop's ledger_json. Then protect_px counts in pixels of the crop, so it fits a paste mask that was grown there. Without it protect_px counts in plate pixels |
 
 **Optional inputs**
 

@@ -2,7 +2,7 @@
   "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
   "revision": 0,
   "last_node_id": 59,
-  "last_link_id": 145,
+  "last_link_id": 146,
   "nodes": [
     {
       "id": 5,
@@ -136,10 +136,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# 25 - Expression and performance transfer as a job (Task Mode)\n\nGives ONE person in a plate another performance - expressions, mouth, head motion - taken frame by frame from a driving clip, keeping who they are.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Driving performance <Video 2>*: the performance to take, frame-aligned with the plate and at least as long (H3 Media Conform: same range and rate). The Job Controller cuts it like the plate for every segment.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How faithfully the performance transfers is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
+        "# 25 - Expression and performance transfer as a job (Task Mode)\n\nGives ONE person in a plate another performance - expressions, mouth, head motion - taken frame by frame from a driving clip, keeping who they are.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Driving performance <Video 2>*: the performance to take, frame-aligned with the plate and at least as long (H3 Media Conform: same range and rate). The Job Controller cuts it like the plate for every segment.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How faithfully the performance transfers is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel or more (a larger crop keeps its size; `upscale_megapixels` -1 in Crop caps it and saves memory), edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
       ],
       "widgets_values_named": {
-        "text": "# 25 - Expression and performance transfer as a job (Task Mode)\n\nGives ONE person in a plate another performance - expressions, mouth, head motion - taken frame by frame from a driving clip, keeping who they are.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Driving performance <Video 2>*: the performance to take, frame-aligned with the plate and at least as long (H3 Media Conform: same range and rate). The Job Controller cuts it like the plate for every segment.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How faithfully the performance transfers is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel, edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
+        "text": "# 25 - Expression and performance transfer as a job (Task Mode)\n\nGives ONE person in a plate another performance - expressions, mouth, head motion - taken frame by frame from a driving clip, keeping who they are.\n\n**Task Mode / expanded**\nThe whole task is ONE node. Its widgets are the controls below. Open it (the icon on its title) for the editable\ngraph: media, subject, track, anchor, props, job, the generation stages (Models, Crop, Conditioning, Sampling,\nIdentity Fusion, Sampling, Decode, Exact uncrop), QC and assembly.\n\n**Models**\n- SAM 3.1 (`sam3.1_multiplex_fp16`, core Load Checkpoint; the loader carries its download link).\n- H3 ref2va, Qwen3-VL, H3 video VAE, H3 audio VAE: the task's Models group (open the task node). The loaders carry\n  their download links.\n\n**Inputs**\n- `plate`: the plate, any length, with its sound.\n- *Driving performance <Video 2>*: the performance to take, frame-aligned with the plate and at least as long (H3 Media Conform: same range and rate). The Job Controller cuts it like the plate for every segment.\n\n**Controls** (on the task node)\n- `target`: the SAM 3 text - `face:20`. `word:N` = up to N candidates; plain words find only one.\n- `prompt`: what to change.\n- `selection` / `index`: which face (the gallery shows them).\n- `review` / `review_pick`: when the track asks.\n\n**Output**\n- `output/h3_jobs/<task>/`: the track, accepted frames, QC reports, history.\n- The assembled movie with the plate's sound.\n\n**Limits**\n- The identity reference is the plate's first frame (no anchor).\n- How faithfully the performance transfers is H3's: unmeasured here (no H3 weights).\n- Identity Fusion is experimental: its strengths per region are the defaults of workflow 11.\n\n**Status**\n- Built in ComfyUI's own front end and validated by the server: only the model and media files absent on the build\n  machine are reported.\n- The tracking, anchor and job stages were run on the real SAM 3.1 (CPU) in workflow 16, with a CPU stand-in for the\n  H3 stage.\n- NOT run on H3 weights: the H3 stage is experimental until it has been.\n\n**Lip sync (L9.680)**\n- H3 works at half speed: every frame goes in twice and comes out once, so fast mouth movement lands on its own frame. Segments are 90 plate frames (192 for H3).\n- Tight crop 1.2 at 1 megapixel or more (a larger crop keeps its size; `upscale_megapixels` -1 in Crop caps it and saves memory), edit mask 14 px / 2 frames larger, `beta` schedule, 20 steps, sound silent for H3; the movie keeps the plate's sound.\n- Measured on one real shot with this recipe built from single nodes (full bf16 checkpoint, no LoRA, no ControlNet): mouth opening r 0.94, closed mouth 46 of 47 frames. This job itself has not been rendered yet.\n- For best quality choose the full `bf16` H3 and Qwen3-VL files in the loaders; the preset ones are smaller, quantised files."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -498,7 +498,7 @@
         "state": {
           "lastGroupId": 16,
           "lastNodeId": 59,
-          "lastLinkId": 145,
+          "lastLinkId": 146,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1128,7 +1128,10 @@
                 "localized_name": "cropped_masks",
                 "name": "cropped_masks",
                 "type": "MASK",
-                "links": null
+                "links": [
+                  45,
+                  129
+                ]
               },
               {
                 "localized_name": "bboxes",
@@ -1149,10 +1152,7 @@
                 "localized_name": "head_room_masks",
                 "name": "head_room_masks",
                 "type": "MASK",
-                "links": [
-                  45,
-                  129
-                ]
+                "links": null
               }
             ],
             "properties": {
@@ -2287,7 +2287,9 @@
                 "localized_name": "ledger_json",
                 "name": "ledger_json",
                 "type": "STRING",
-                "links": null
+                "links": [
+                  146
+                ]
               },
               {
                 "localized_name": "check_view",
@@ -3616,6 +3618,13 @@
                   "name": "seam_ratio_max"
                 },
                 "link": null
+              },
+              {
+                "localized_name": "paste_ledger",
+                "name": "paste_ledger",
+                "shape": 7,
+                "type": "STRING",
+                "link": 146
               }
             ],
             "outputs": [
@@ -3656,7 +3665,7 @@
               0.08,
               0,
               12,
-              4,
+              16,
               0.008,
               0.35,
               false,
@@ -3668,7 +3677,7 @@
               "seam_max": 0.08,
               "diff_max": 0,
               "colour_drift_max": 12,
-              "protect_px": 4,
+              "protect_px": 16,
               "background_max": 0.008,
               "mask_jump_max": 0.35,
               "strict_masks": false,
@@ -5955,7 +5964,7 @@
           {
             "id": 45,
             "origin_id": 10,
-            "origin_slot": 4,
+            "origin_slot": 1,
             "target_id": 59,
             "target_slot": 0,
             "type": "MASK"
@@ -6491,7 +6500,7 @@
           {
             "id": 129,
             "origin_id": 10,
-            "origin_slot": 4,
+            "origin_slot": 1,
             "target_id": 55,
             "target_slot": 3,
             "type": "MASK"
@@ -6623,6 +6632,14 @@
             "target_id": 27,
             "target_slot": 3,
             "type": "MASK"
+          },
+          {
+            "id": 146,
+            "origin_id": 27,
+            "origin_slot": 2,
+            "target_id": 40,
+            "target_slot": 17,
+            "type": "STRING"
           }
         ],
         "extra": {}

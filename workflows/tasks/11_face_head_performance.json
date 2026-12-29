@@ -664,7 +664,10 @@
      "localized_name": "cropped_masks",
      "name": "cropped_masks",
      "type": "MASK",
-     "links": null
+     "links": [
+      45,
+      54
+     ]
     },
     {
      "localized_name": "bboxes",
@@ -685,10 +688,7 @@
      "localized_name": "head_room_masks",
      "name": "head_room_masks",
      "type": "MASK",
-     "links": [
-      45,
-      54
-     ]
+     "links": null
     }
    ],
    "properties": {
@@ -3171,7 +3171,7 @@
   [
    45,
    10,
-   4,
+   1,
    35,
    0,
    "MASK"
@@ -3235,7 +3235,7 @@
   [
    54,
    10,
-   4,
+   1,
    32,
    3,
    "MASK"

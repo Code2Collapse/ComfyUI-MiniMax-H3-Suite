@@ -2,7 +2,7 @@
   "id": "87273b4c-c3ae-4632-8263-1c11e87b808d",
   "revision": 0,
   "last_node_id": 56,
-  "last_link_id": 129,
+  "last_link_id": 130,
   "nodes": [
     {
       "id": 5,
@@ -507,7 +507,7 @@
         "state": {
           "lastGroupId": 16,
           "lastNodeId": 56,
-          "lastLinkId": 129,
+          "lastLinkId": 130,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1139,7 +1139,11 @@
                 "localized_name": "cropped_masks",
                 "name": "cropped_masks",
                 "type": "MASK",
-                "links": null
+                "links": [
+                  27,
+                  45,
+                  126
+                ]
               },
               {
                 "localized_name": "bboxes",
@@ -1160,11 +1164,7 @@
                 "localized_name": "head_room_masks",
                 "name": "head_room_masks",
                 "type": "MASK",
-                "links": [
-                  27,
-                  45,
-                  126
-                ]
+                "links": null
               }
             ],
             "properties": {
@@ -2292,7 +2292,9 @@
                 "localized_name": "ledger_json",
                 "name": "ledger_json",
                 "type": "STRING",
-                "links": null
+                "links": [
+                  130
+                ]
               },
               {
                 "localized_name": "check_view",
@@ -3748,6 +3750,13 @@
                   "name": "seam_ratio_max"
                 },
                 "link": null
+              },
+              {
+                "localized_name": "paste_ledger",
+                "name": "paste_ledger",
+                "shape": 7,
+                "type": "STRING",
+                "link": 130
               }
             ],
             "outputs": [
@@ -3788,7 +3797,7 @@
               0.08,
               0,
               12,
-              4,
+              16,
               0.008,
               0.35,
               false,
@@ -3800,7 +3809,7 @@
               "seam_max": 0.08,
               "diff_max": 0,
               "colour_drift_max": 12,
-              "protect_px": 4,
+              "protect_px": 16,
               "background_max": 0.008,
               "mask_jump_max": 0.35,
               "strict_masks": false,
@@ -5315,7 +5324,7 @@
           {
             "id": 27,
             "origin_id": 10,
-            "origin_slot": 4,
+            "origin_slot": 1,
             "target_id": 18,
             "target_slot": 2,
             "type": "MASK"
@@ -5451,7 +5460,7 @@
           {
             "id": 45,
             "origin_id": 10,
-            "origin_slot": 4,
+            "origin_slot": 1,
             "target_id": 56,
             "target_slot": 0,
             "type": "MASK"
@@ -5987,7 +5996,7 @@
           {
             "id": 126,
             "origin_id": 10,
-            "origin_slot": 4,
+            "origin_slot": 1,
             "target_id": 55,
             "target_slot": 0,
             "type": "MASK"
@@ -6015,6 +6024,14 @@
             "target_id": 27,
             "target_slot": 3,
             "type": "MASK"
+          },
+          {
+            "id": 130,
+            "origin_id": 27,
+            "origin_slot": 2,
+            "target_id": 42,
+            "target_slot": 17,
+            "type": "STRING"
           }
         ],
         "extra": {}

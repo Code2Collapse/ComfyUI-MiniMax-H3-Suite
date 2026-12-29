@@ -802,8 +802,8 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
         if m is not None:
             grown = m[:, None]
             if protect_px > 0:
-                k = 2 * int(protect_px) + 1
-                grown = F.max_pool2d(grown, k, stride=1, padding=int(protect_px))
+                k, r = 2 * int(protect_px) + 1, int(protect_px)      # a square grown one axis at a time: same result, faster
+                grown = F.max_pool2d(F.max_pool2d(grown, (k, 1), stride=1, padding=(r, 0)), (1, k), stride=1, padding=(0, r))
             # a pixel the soft mask touches at all was partly regenerated on purpose: only mask 0 (within half an 8-bit
             # step) must equal the plate. It was < 0.5, so every soft edge failed the check (L9.447)
             outside = (grown[:, 0] < 0.5 / 255.0)
@@ -831,6 +831,18 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
                     "jumps": flagged[:100], "dropouts": dropouts[:100],
                     "area_min": round(float(area.min()), 5), "area_max": round(float(area.max()), 5)})
     return out
+
+
+def plate_px(protect_px: int, paste_ledger: str) -> int:
+    """L9.680: protect_px counted in crop pixels (where the jobs grow the paste mask) as plate pixels, from the ledger
+    H3 Subject Uncrop writes. Without a ledger, or from a crop never resized: protect_px itself."""
+    if not str(paste_ledger or "").strip():
+        return int(protect_px)
+    try:
+        scale = max((max(e["scale_to_box"]) for e in json.loads(paste_ledger) if e.get("scale_to_box")), default=1.0)
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        raise ValueError("H3 QC Gate: paste_ledger is not H3 Subject Uncrop's ledger_json output.") from exc
+    return int(np.ceil(int(protect_px) * float(scale)))
 
 
 def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min_cosine: float, window: int) -> dict:
@@ -920,7 +932,12 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                                            "message, never downloaded."),
                     io.Int.Input("identity_window", default=8, min=1, max=256,
                                  tooltip="Frames per identity window: the window mean is judged, so one bad frame "
-                                         "(blink, motion blur) does not fail the segment.")],
+                                         "(blink, motion blur) does not fail the segment."),
+                    # L9.680, appended last
+                    io.String.Input("paste_ledger", optional=True, force_input=True,
+                                    tooltip="H3 Subject Uncrop's ledger_json. Then protect_px counts in pixels of the "
+                                            "crop, so it fits a paste mask that was grown there, however much the crop "
+                                            "was resized. Without it protect_px counts in plate pixels.")],
             outputs=[io.String.Output("qc_report", tooltip="h3.qc_report JSON: segment, attempt, verdict (pass / "
                                                            "fail) and every check with its value. Feed H3 Job "
                                                            "Commit's qc_report."),
@@ -936,14 +953,15 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                 seam_max=0.08, diff_max=0.0, memory="", colour_drift_max=12.0, plate=None, mask=None, protect_px=4,
                 background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
                 reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
-                ) -> io.NodeOutput:
+                paste_ledger=None) -> io.NodeOutput:
         seg = _segment(segment, "H3 QC Gate", ("plan",))
         dr = _opt_json(diff_report, "H3 QC Gate", "diff_report")
         mem = _json(memory, MEMORY, "H3 QC Gate") if str(memory or "").strip() else None
         rep = qc_checks(images, seg, context_images, min_mean=min_mean, freeze_max=freeze_max, seam_max=seam_max,
                         diff_report=dr, diff_max=diff_max, memory=mem, colour_drift_max=colour_drift_max,
-                        plate=plate, mask=mask, protect_px=protect_px, background_max=background_max,
-                        mask_jump_max=mask_jump_max, strict_masks=strict_masks, seam_ratio_max=seam_ratio_max)
+                        plate=plate, mask=mask, protect_px=plate_px(protect_px, paste_ledger),
+                        background_max=background_max, mask_jump_max=mask_jump_max, strict_masks=strict_masks,
+                        seam_ratio_max=seam_ratio_max)
         ident = ""
         if float(identity_min_cosine or 0) > 0:
             ident_check = identity_qc_check(images, seg, reference_face, face_mask, float(identity_min_cosine),
