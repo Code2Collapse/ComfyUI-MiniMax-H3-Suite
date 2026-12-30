@@ -277,14 +277,23 @@ export function previewAttempt(seg) {
     return (atts.find((a) => a.n === used) || atts[atts.length - 1]).n;
 }
 
-/** QC Gate checks -> {text, failed: [{name, value, limit}], passed: [name]} or null without a check list. */
+/** QC Gate checks -> {text, failed: [{name, value, limit}], warnings: [{name, value, limit, message}], passed: [name]} or null without a check list. */
 export function checkSummary(qc) {
     const checks = Array.isArray(qc?.checks) ? qc.checks : null;
     if (!checks?.length) return null;
     const failed = checks.filter((c) => !c.ok).map((c) => ({ name: String(c.name), value: c.value ?? null,
-        limit: c.max ?? c.expected ?? null }));
+        limit: c.max ?? c.min ?? c.expected ?? null }));
+    const warnings = checks.filter((c) => c.ok && c.warning).map((c) => ({
+        name: String(c.name),
+        value: c.value ?? null,
+        limit: c.min ?? c.max ?? c.expected ?? null,
+        message: c.message ? String(c.message) : "",
+    }));
     const passed = checks.filter((c) => c.ok).map((c) => String(c.name));
-    return { text: `${passed.length} of ${checks.length} checks passed`, failed, passed };
+    const text = warnings.length
+        ? `${passed.length} of ${checks.length} checks passed (${warnings.length} warning${warnings.length > 1 ? "s" : ""})`
+        : `${passed.length} of ${checks.length} checks passed`;
+    return { text, failed, warnings, passed };
 }
 
 /** Segment count per status class of the legend ({accepted: 3, dead: 1, ...}). */

@@ -106,6 +106,7 @@ button.h3j-seg { padding:0; cursor:pointer; font-family:inherit; }
 .h3j-strip__b img { width:100%; height:100%; object-fit:cover; display:block; }
 .h3j-att__row > .h3j-acts { grid-column:1 / -1; margin-top:4px; }
 .h3j-bad { color:var(--cu-danger); }
+.h3j-warn { color:var(--cu-warn); }
 .h3j-bank { display:grid; grid-template-columns:repeat(auto-fill,minmax(76px,1fr)); gap:6px; }
 .h3j-bank figure { margin:0; min-width:0; }
 .h3j-bank img, .h3j-bank__none { width:100%; aspect-ratio:1; object-fit:cover; border-radius:4px; display:block;
@@ -428,6 +429,11 @@ class H3JobsTab {
                     for (const f of ck.failed) {
                         dd.append(el("div", "h3j-bad", `${f.name}${f.value != null ? `: ${f.value}` : ""}`
                             + `${f.limit != null ? ` (limit ${f.limit})` : ""}`));
+                    }
+                    for (const w of ck.warnings || []) {
+                        const fallback = `${w.name}${w.value != null ? `: ${w.value}` : ""}`
+                            + `${w.limit != null ? ` (min ${w.limit})` : ""}`;
+                        dd.append(el("div", "h3j-warn", w.message || fallback));
                     }
                     row.append(el("dt", null, "checks"), dd);
                 }
