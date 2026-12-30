@@ -26,6 +26,7 @@ function setup(node, rules) {
     if (node.__h3OptionUi) return;
     node.__h3OptionUi = true;
     const find = (name) => node.widgets?.find((w) => w.name === name);
+    let savedH = 0, savedUntil = 0;
 
     const apply = () => {
         for (const [comboName, byValue] of Object.entries(rules)) {
@@ -43,7 +44,8 @@ function setup(node, rules) {
             vueFitNodeHeight(node);
         } else {
             const size = node.computeSize();
-            node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+            const keepH = savedH > 0 && Date.now() < savedUntil ? Math.max(node.size?.[1] ?? 0, savedH) : 0;
+            node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), Math.max(keepH, size[1])]);
         }
         (node.graph ?? app.graph)?.setDirtyCanvas?.(true, true);
     };
@@ -53,6 +55,8 @@ function setup(node, rules) {
         if (!combo) continue;
         const callback = combo.callback;
         combo.callback = function (...args) {
+            savedH = 0;
+            savedUntil = 0;
             const r = callback?.apply(this, args);
             apply();
             return r;
@@ -62,6 +66,11 @@ function setup(node, rules) {
     const onConfigure = node.onConfigure;
     node.onConfigure = function (...args) {
         const r = onConfigure?.apply(this, args);
+        const sh = Number(args[0]?.size?.[1] ?? node.size?.[1]);
+        if (Number.isFinite(sh) && sh > 0) {
+            savedH = sh;
+            savedUntil = Date.now() + 2000;
+        }
         setTimeout(apply, 0);
         return r;
     };

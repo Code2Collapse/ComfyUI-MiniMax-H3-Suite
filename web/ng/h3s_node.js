@@ -81,7 +81,7 @@ function attach(node) {
   const dom = followNodeWidth(node.addDOMWidget("h3_director", "h3_director", host, { serialize: false, hideOnZoom: false }));
   // The node is as tall as its Studio, so the DOM never spills over the nodes below it. ComfyUI hides DOM widgets of
   // nodes outside the view; a hidden Studio measures 0, so only a visible one is measured, again whenever it resizes.
-  let measured = 900, removed = false;
+  let measured = 900, removed = false, savedH = 0;
   dom.computeSize = undefined;
   // the node's minimum is its content without the grown part, so it can be dragged smaller again
   const grown = () => node.properties.ng_grow || 0;   // the height a drag gave the growing part (ng_layout.followDraggedHeight)
@@ -93,7 +93,7 @@ function attach(node) {
       const height = studio.root.scrollHeight;
       if (height < 200) return;
       measured = Math.ceil(height) + 8;
-      const target = (node.computeSize?.()[1] ?? measured) + grown(), width = Math.max(node.size?.[0] || 0, MIN_WIDTH);
+      const target = Math.max((node.computeSize?.()[1] ?? measured) + grown(), savedH), width = Math.max(node.size?.[0] || 0, MIN_WIDTH);
       if (!node.size || Math.abs(node.size[1] - target) > 2 || node.size[0] < MIN_WIDTH) node.setSize([width, target]);
       node.setDirtyCanvas?.(true, true);
     });
@@ -101,7 +101,7 @@ function attach(node) {
   const watcher = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
   watcher?.observe(studio.root);
   // dragged taller, the timeline's shot lane takes the extra height and its shots show more of their text
-  followDraggedHeight(node, (px) => { host.style.setProperty("--h3s-grow", `${px}px`); host.style.setProperty("--h3s-lines", String(2 + Math.floor(px / 16))); }, fit);
+  followDraggedHeight(node, (px) => { savedH = 0; host.style.setProperty("--h3s-grow", `${px}px`); host.style.setProperty("--h3s-lines", String(2 + Math.floor(px / 16))); }, fit);
   pushOnGrowth(node);
   // The Studio writes the widgets itself and hears outside changes on its own; the node keeps @Name mentions in step.
   const follow = () => followRenames(node);
@@ -117,6 +117,8 @@ function attach(node) {
   const configured = node.onConfigure;
   node.onConfigure = function (...args) {
     const result = configured?.apply(this, args);
+    const sh = Number(args[0]?.size?.[1] ?? node.size?.[1]);
+    if (Number.isFinite(sh) && sh > 0) savedH = sh;
     for (const key of ["ng_view_mode", "ng_selected_shot_id"]) delete node.properties[key];
     repairInsertedWidgets(node, args[0]?.widgets_values, args[0]?.widgets_values_named);
     repairLaterWidgets(node);

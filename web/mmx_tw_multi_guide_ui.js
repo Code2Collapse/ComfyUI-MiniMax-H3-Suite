@@ -22,6 +22,7 @@ function setup(node) {
     if (node.__h3MultiGuideUi) return;
     node.__h3MultiGuideUi = true;
     const byLink = new Map(); // link id -> [frame index, until step] of the guide on that link
+    let savedH = 0, savedUntil = 0;
 
     const find = (name) => node.widgets?.find((w) => w.name === name);
     const links = (g) => {
@@ -77,7 +78,8 @@ function setup(node) {
                 vueFitNodeHeight(node);
             } else {
                 const size = node.computeSize();
-                node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), size[1]]);
+                const keepH = savedH > 0 && Date.now() < savedUntil ? Math.max(node.size?.[1] ?? 0, savedH) : 0;
+                node.setSize([Math.max(node.size?.[0] ?? 0, size[0]), Math.max(keepH, size[1])]);
             }
         }
         (node.graph ?? app.graph)?.setDirtyCanvas?.(true, true);
@@ -103,6 +105,11 @@ function setup(node) {
     const onConfigure = node.onConfigure;
     node.onConfigure = function (...args) {
         const r = onConfigure?.apply(this, args);
+        const sh = Number(args[0]?.size?.[1] ?? node.size?.[1]);
+        if (Number.isFinite(sh) && sh > 0) {
+            savedH = sh;
+            savedUntil = Date.now() + 2000;
+        }
         byLink.clear();
         setTimeout(() => { remember(); apply(); }, 0);
         return r;
