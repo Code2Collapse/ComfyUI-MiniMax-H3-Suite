@@ -857,6 +857,10 @@ def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask:
         out.append({"name": "mask is steady", "ok": steady or not strict_masks, "warning": not steady,
                     "jumps": flagged[:100], "dropouts": dropouts[:100],
                     "area_min": round(float(area.min()), 5), "area_max": round(float(area.max()), 5)})
+        if not steady:
+            parts = [f"{what} at frame{'s' if len(f) > 1 else ''} {', '.join(map(str, f[:8]))}{' ...' if len(f) > 8 else ''}"
+                     for what, f in (("its size jumps", flagged), ("it is empty", dropouts)) if f]
+            out[-1]["message"] = f"The mask is not steady: {'; '.join(parts)}. Check the track there."
     return out
 
 
