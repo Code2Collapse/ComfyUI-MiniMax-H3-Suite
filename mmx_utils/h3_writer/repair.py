@@ -39,7 +39,9 @@ CAMERA_MOVEMENT = re.compile(
 )
 
 
-def explicit_constraint_violations(creative_brief: str, prompt: str) -> list[str]:
+def explicit_constraint_violations(creative_brief: str, prompt: str, edited_plate: bool = False) -> list[str]:
+    """`edited_plate`: <Video 1> is the plate being edited (Replacement, V2VEdit). It always supplies the light, setting
+    and so on, so "that area gives only the movement" in the brief does not make it a motion-only video."""
     violations: list[str] = []
     if re.search(r"(?i)\b(?:no cuts?|without cuts?|single continuous shot|one continuous shot)\b", creative_brief):
         if re.search(r"(?i)\[Shot\s+[2-9]\d*\]|\bcut(?:s)?\s+to\b", prompt):
@@ -58,6 +60,8 @@ def explicit_constraint_violations(creative_brief: str, prompt: str) -> list[str
         r"(?:environment|background|setting|location|lighting|performer|identity|clothing|wardrobe|"
         r"outfit|audio|soundtrack)"
     )
+    if edited_plate:
+        motion_only_videos.discard("1")
     for number in sorted(motion_only_videos, key=int):
         tag = rf"<\s*Video\s+{re.escape(number)}\s*>"
         provenance = re.compile(

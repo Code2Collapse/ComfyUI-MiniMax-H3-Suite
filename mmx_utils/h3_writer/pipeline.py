@@ -80,7 +80,8 @@ def audit(prompt: str, assembled: dict[str, Any]) -> dict[str, Any]:
         result["required_reference_tags"] = sorted(policy.required)
         result["allowed_reference_tags"] = sorted(policy.allowed)
         result["unexpected_audio_task"] = unexpected_audio_task(result.get("task_label"), actual)
-        result["explicit_constraint_violations"] = explicit_constraint_violations(intent_text, prompt)
+        result["explicit_constraint_violations"] = explicit_constraint_violations(
+            intent_text, prompt, edited_plate=mode_key in ("Replacement", "V2VEdit"))
         result["repair_required"] = bool(
             result.get("repair_required")
             or result["missing_reference_tags"]

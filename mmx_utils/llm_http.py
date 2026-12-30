@@ -55,6 +55,18 @@ def _host(url: str) -> str:
         return ""
 
 
+def direct_proxies(url: str) -> dict[str, None] | None:
+    """`proxies=` for requests: a server on this machine is never asked for through http_proxy / ALL_PROXY (the proxy
+    answers "Direct IP access is not allowed"); None = the normal environment rules."""
+    return {"http": None, "https": None, "all": None} if _host(url) in _LOOPBACK else None
+
+
+def _open(req: urllib.request.Request, url: str, timeout: float):
+    if _host(url) in _LOOPBACK:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def key_allowed(var: str, base_url: str) -> bool:
     """True when the environment variable ``var`` may be sent to ``base_url``."""
     import re
@@ -131,7 +143,7 @@ def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout:
     for k, v in headers.items():
         req.add_unredirected_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, url, timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
         detail = ""

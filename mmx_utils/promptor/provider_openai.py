@@ -7,6 +7,8 @@ import time
 
 import requests
 
+from ..llm_http import direct_proxies
+
 from .provider_base import LLMProvider, LLMResponse
 from .utils import log_debug, log_warning
 
@@ -77,7 +79,8 @@ class OpenAIProvider(LLMProvider):
 
         for attempt in range(MAX_RETRIES + 1):
             try:
-                response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
+                response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT,
+                                         proxies=direct_proxies(self.api_base))
                 if response.status_code in (401, 403):
                     return LLMResponse(
                         error=f"Authentication failed (HTTP {response.status_code}). Check API key in config.json.",
@@ -114,6 +117,7 @@ class OpenAIProvider(LLMProvider):
             headers = {}
             if self.api_key:
                 headers["Authorization"] = f"Bearer {self.api_key}"
-            return requests.get(f"{self.api_base}/models", headers=headers, timeout=10).ok
+            return requests.get(f"{self.api_base}/models", headers=headers, timeout=10,
+                                proxies=direct_proxies(self.api_base)).ok
         except Exception:
             return False

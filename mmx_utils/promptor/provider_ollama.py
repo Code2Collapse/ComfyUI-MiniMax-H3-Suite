@@ -7,6 +7,8 @@ import time
 
 import requests
 
+from ..llm_http import direct_proxies
+
 from .provider_base import LLMProvider, LLMResponse
 
 REQUEST_TIMEOUT = 300
@@ -62,7 +64,8 @@ class OllamaProvider(LLMProvider):
 
         for attempt in range(MAX_RETRIES + 1):
             try:
-                response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
+                response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT,
+                                         proxies=direct_proxies(self.api_base))
                 if response.status_code == 404:
                     return LLMResponse(error=f"Model '{model_name}' not found in Ollama.", model=model_name)
                 if not response.ok:
@@ -86,6 +89,6 @@ class OllamaProvider(LLMProvider):
 
     def is_available(self) -> bool:
         try:
-            return requests.get(f"{self.api_base}/api/tags", timeout=5).ok
+            return requests.get(f"{self.api_base}/api/tags", timeout=5, proxies=direct_proxies(self.api_base)).ok
         except Exception:
             return False
