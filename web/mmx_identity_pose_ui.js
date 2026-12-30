@@ -307,7 +307,10 @@ app.registerExtension({
       const st = node?.[ST_KEY];
       if (!st || !st.lipBadge || !st.lipTxt) return;
       const r = detail?.corr_r == null ? "n/a" : Number(detail.corr_r).toFixed(2);
-      const boostTag = detail?.boosted ? ` · AUTO-BOOSTED (DS-CFG ${detail.mouth_cfg_boost})` : " · ON TRACK";
+      const boostVal = Number(detail?.mouth_cfg_boost ?? 0);
+      const boostTag = detail?.boosted
+        ? (boostVal > 0 ? ` · AUTO-BOOSTED (DS-CFG ${boostVal})` : " · DRIFT (DS-CFG 0 @ cfg 1)")
+        : " · ON TRACK";
       st.lipTxt.textContent = `LIVE LIP QC @ ${detail?.step_pct ?? 0}% · corr r=${r}${boostTag}`;
       st.lipTxt.style.color = detail?.boosted ? "var(--cu-warn)" : "var(--cu-ok)";
       st.lipBadge.style.display = "flex";

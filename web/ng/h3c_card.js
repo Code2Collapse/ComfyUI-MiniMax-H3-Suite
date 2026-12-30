@@ -325,14 +325,14 @@ function attach(node, media) {
 
   // The node is as tall as its card, so the DOM never spills over the nodes below it. ComfyUI hides DOM widgets of
   // nodes outside the view; a hidden card measures 0, so only a visible card is measured, again whenever it resizes.
-  let measured = { image: 800, video: 820, audio: 820, text: 740 }[media];
+  let measured = { image: 800, video: 820, audio: 820, text: 740 }[media], savedH = 0;
   const grown = () => node.properties.ng_grow || 0;   // the height a drag gave the growing part (ng_layout.followDraggedHeight)
   function fit() {
     requestAnimationFrame(() => {
       const height = cardContentHeight(root);
       if (removed || !root.isConnected || height < 120) return;
       measured = height;
-      const target = (node.computeSize?.()[1] ?? measured) + grown();
+      const target = Math.max((node.computeSize?.()[1] ?? measured) + grown(), savedH);
       const width = Math.max(node.size?.[0] || 0, WIDTH[media]);
       if (!node.size || Math.abs(node.size[1] - target) > 2 || node.size[0] < WIDTH[media]) node.setSize([width, target]);
       node.setDirtyCanvas?.(true, true);
@@ -341,7 +341,7 @@ function attach(node, media) {
   const watcher = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
   watcher?.observe(root);
   // dragged taller, the preview (Image, Video), the waveform (Audio) or the note (Text) takes the extra height
-  followDraggedHeight(node, (px) => root.style.setProperty("--h3c-grow", `${px}px`), fit);
+  followDraggedHeight(node, (px) => { savedH = 0; root.style.setProperty("--h3c-grow", `${px}px`); }, fit);
   pushOnGrowth(node);
 
   const names = () => (node.widgets || []).filter((widget) => widget !== dom).map((widget) => widget.name);
@@ -364,6 +364,8 @@ function attach(node, media) {
   const configured = node.onConfigure;
   node.onConfigure = function (...args) {
     const result = configured?.apply(this, args);
+    const sh = Number(args[0]?.size?.[1] ?? node.size?.[1]);
+    if (Number.isFinite(sh) && sh > 0) savedH = sh;
     repairNullableText(node);
     restoreAssetWidget(node);
     // Old workflows end after ID/colour; browser upload widgets must not fill newly added JSON fields.

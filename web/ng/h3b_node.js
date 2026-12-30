@@ -19,7 +19,7 @@ function attach(node) {
   const host = h("div", { class: "h3s-host" });
   hideNative(node, ["board", "rendered"]);
   const dom = followNodeWidth(node.addDOMWidget("h3_storyboard", "h3_storyboard", host, { serialize: false, hideOnZoom: false }));
-  let measured = 900, removed = false;
+  let measured = 900, removed = false, savedH = 0;
   dom.computeSize = undefined;
   // stacked, the board reports a small minimum so that it can be dragged shorter, back to side by side
   const minimum = () => (node.properties.ng_stacked ? 300 : measured);
@@ -32,7 +32,7 @@ function attach(node) {
       const height = editor.root.scrollHeight;
       if (height < 200) return;
       measured = Math.ceil(height) + 8;
-      const target = (node.computeSize?.()[1] ?? measured) - minimum() + measured, width = Math.max(node.size?.[0] || 0, MIN_WIDTH);
+      const target = Math.max((node.computeSize?.()[1] ?? measured) - minimum() + measured, savedH), width = Math.max(node.size?.[0] || 0, MIN_WIDTH);
       if (!node.size || Math.abs(node.size[1] - target) > 2 || node.size[0] < MIN_WIDTH) node.setSize([width, target]);
       node.setDirtyCanvas?.(true, true);
     });
@@ -49,6 +49,7 @@ function attach(node) {
   node.onResize = function (...args) {
     const result = resized?.apply(this, args);
     if (!draggedByUser(node)) return result;
+    savedH = 0;
     const target = node.size[1], current = (node.computeSize?.()[1] ?? target) - minimum() + measured;
     clearTimeout(settling);
     settling = setTimeout(() => { if (Math.abs(target - current) > 40) stack(target > current); fit(); }, 200);
@@ -64,7 +65,12 @@ function attach(node) {
     };
   }
   const configured = node.onConfigure;
-  node.onConfigure = function (...args) { const result = configured?.apply(this, args); editor.refresh(); fit(); return result; };
+  node.onConfigure = function (...args) {
+    const result = configured?.apply(this, args);
+    const sh = Number(args[0]?.size?.[1] ?? node.size?.[1]);
+    if (Number.isFinite(sh) && sh > 0) savedH = sh;
+    editor.refresh(); fit(); return result;
+  };
   const connected = node.onConnectionsChange;
   node.onConnectionsChange = function (...args) { const result = connected?.apply(this, args); editor.render(); return result; };
   const gone = node.onRemoved;
