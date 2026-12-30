@@ -389,7 +389,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 io.Float.Input("mouth_cfg_boost", default=0.0, min=0.0, max=3.0, step=0.05, optional=True,
                                tooltip="OmniSync DS-CFG (NeurIPS 2025): extra CFG boost applied strictly inside "
                                        "expression_mask (mouth latent tokens), modulated per frame by video lip "
-                                       "velocity. 0.0 = off (byte-identical). Useful range: 0.4 - 1.2.",
+                                       "velocity. Works only when the sampler cfg is above 1; at cfg 1 it does nothing. "
+                                       "0.0 = off. Useful range: 0.4 - 1.2.",
                                extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
                 io.Latent.Input("driving_video_latent", optional=True,
                                 tooltip="Optional VAE-encoded cropped driving plate LATENT for lip_flow_steer. Couples "
@@ -400,13 +401,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                        "inside expression_mask (needs driving_video_latent). 0.0 = off. Useful: 0.25-0.6.",
                                extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
                 io.Float.Input("closed_lip_lock", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
-                               tooltip="Damps spurious open-mouth excursions in x0_hat on frames where lip_motion_json "
-                                       "reports sealed lips (stops Frame 0 roaring hallucinations). 0.0 = off. Useful: 0.4-0.8.",
+                               tooltip="Softens fine teeth / mouth-cavity detail where lip_motion_json reports sealed lips. It does "
+                                       "not close the lips, and it acts only on time blocks (up to 4 frames) in which every "
+                                       "frame is sealed, so very short closures are skipped. 0.0 = off. Useful: 0.4-0.8.",
                                extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
                 io.Boolean.Input("live_lip_qc", default=False, optional=True,
                                  tooltip="At ~35-55% of sampling, measures live Pearson correlation r between x0_hat "
                                          "mouth activity and lip_motion_json (<1 ms), streams it to the node UI, and "
-                                         "auto-boosts lip steering for the remaining steps if r < 0.70.",
+                                         "raises the mouth CFG boost for the remaining steps if r < 0.70. The raise needs a "
+                                         "sampler cfg above 1; at cfg 1 it only measures.",
                                  extra_dict={"c2c_section": "Lip Sync Steering (Audio-Free)"}),
                 # Native Non-Viggle 3D FlowSync Edit (TARA Redistribute Lip-Lock + TARA-H3 RoPE Align + FlowEdit + Q/K Lock)
                 io.Combo.Input("flow_sync_mode", options=["off", "tara_redistribute", "tara_rope_align", "rope_align_only", "video_contrastive", "flow_edit_qk", "rf_inversion_qk", "guide_release", "guide_release_tara"],
@@ -582,6 +585,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                     f"flow_steer={float(lip_flow_steer or 0):.2f}, closed_lock={float(closed_lip_lock or 0):.2f}, "
                     f"live_qc={'on' if live_lip_qc else 'off'} (end=0.95)."
                 )
+                if float(mouth_cfg_boost or 0.0) > 1e-6 or live_lip_qc:
+                    report += " (The boost acts only when the sampler cfg is above 1.)"
                 if str(flow_sync_mode or "off") in ("video_contrastive", "flow_edit_qk", "rf_inversion_qk"):
                     report += " (Note: FlowSync loop bypasses post_cfg_function; lip_steering is inactive in this mode.)"
 

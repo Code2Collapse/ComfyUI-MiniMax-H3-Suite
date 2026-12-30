@@ -414,6 +414,9 @@ def make_lip_steering_hook(
                 and args.get("cond_denoised") is not None
                 and args.get("uncond_denoised") is not None
             )
+            if float(mouth_cfg_boost) > 1e-6 and not has_real_uncond:
+                _warn_once("boost_cfg1", "[MiniMaxSuite] mouth_cfg_boost has no effect in this run: it needs a sampler "
+                                         "with cfg above 1 and a negative input. At cfg 1 the result is unchanged.")
             # 1) OmniSync DS-CFG (spatially localized mouth CFG boost)
             if eff_boost > 1e-6 and has_real_uncond:
                 cond_vid, _ = split_video(args["cond_denoised"], shapes, unpack_fn, pack_fn)
@@ -457,7 +460,9 @@ def make_lip_steering_hook(
                     "step_pct": int(round(progress * 100)),
                     "corr_r": None if r_val is None else round(float(r_val), 3),
                     "boosted": boosted,
-                    "mouth_cfg_boost": round(float(mouth_cfg_boost) + float(state["auto_boost"]), 2),
+                    # what really acts on the picture: nothing at cfg 1
+                    "mouth_cfg_boost": round(float(mouth_cfg_boost) + float(state["auto_boost"]), 2)
+                    if has_real_uncond else 0.0,
                 })
 
             return write_den(out_vid)
