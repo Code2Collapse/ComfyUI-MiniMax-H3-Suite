@@ -150,7 +150,7 @@ function attach(node, media) {
     // the waveform: the song on an Audio card, the video's own sound under the range on a Video card
     if (media === "audio" || media === "video") {
       request(api, "/ng/waveform?" + new URLSearchParams({ source: now }))
-        .then((data) => { if (source === now) { S.envelope = data; schedule(); } })
+        .then((data) => { if (source === now) { if (data.no_audio) S.waveError = "This file has no sound."; else S.envelope = data; schedule(); } })
         .catch((error) => { if (source === now) { S.waveError = error.message; schedule(); } });
     }
   }
