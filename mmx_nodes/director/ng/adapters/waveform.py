@@ -9,7 +9,7 @@ from .preview_media import require_path
 def envelope(source, bins=320):
     with av.open(require_path(source)) as container:
         if not container.streams.audio:
-            raise ValueError("Choose a source containing audio.")
+            return {"no_audio": True, "peaks": []}  # Suite change (L9.680): a silent movie is a normal answer, not HTTP 400
         stream = container.streams.audio[0]
         duration = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else float(container.duration or 0) / av.time_base
         if duration <= 0:
