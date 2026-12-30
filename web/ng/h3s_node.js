@@ -191,7 +191,13 @@ app.registerExtension({
           if (dom.options) dom.options.hidden = true;
           if (dom.element) dom.element.style.display = "none";
           const sz = node.computeSize?.();
-          if (Array.isArray(sz) && node.size) node.setSize?.([node.size[0], sz[1]]);
+          if (Array.isArray(sz) && node.size) {
+            const saved = Number(node.__c2cSavedH);
+            const h = Number.isFinite(saved) && saved > 0
+              ? (saved > sz[1] + 1500 ? sz[1] : Math.max(sz[1], saved))
+              : sz[1];
+            node.setSize?.([node.size[0], h]);
+          }
         }
         syncUnifiedOutputs(node);
       };

@@ -441,6 +441,17 @@ export function vueFitNodeHeight(node) {
     done();
     try {
       if (!node.graph) return;
+      if (Number(node.__c2cSavedH) > 0) {
+        if (targetH > 0) {
+          const saved = Number(node.__c2cSavedH);
+          const desired = saved > targetH + 1500 ? targetH : Math.max(targetH, saved);
+          if (Math.abs(before - desired) >= 4) {
+            node.setSize([width, desired]);
+            node.setDirtyCanvas?.(true, true);
+          }
+        }
+        return;
+      }
       const nextH = targetH > 0 ? targetH : before;
       if (Math.abs(nextH - before) >= 4) {
         node.setSize([width, nextH]);
