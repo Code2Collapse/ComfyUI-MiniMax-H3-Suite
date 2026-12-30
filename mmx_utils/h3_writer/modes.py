@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .change_words import on_screen_change
+
 
 class WriterError(Exception):
     """A failure the node reports in one plain sentence (no codes, no traceback text)."""
@@ -106,6 +108,35 @@ _REFERENCE_BODY = (
 )
 
 
+# L9.680: what a replacement prompt must say. Without the first two rules H3 opens on the original and morphs into the
+# new subject; without the last two the picture's own (still) mouth wins over the speech in the plate. The wording asks
+# for positive statements because H3 also reacts to the thing a negation names.
+_REPLACEMENT_RULES = (
+    "Replacement rules, for a whole subject or only a part of one (a face, a mouth, a hand, a garment, an object). "
+    "1. Define the replacement as <Subject N> and cite its <Picture N> inside that definition; say exactly which part "
+    "of <Video 1> it takes the place of. "
+    "2. State both in the summary and at the start of [Shot 1] that <Subject N> is already fully in place from the "
+    "very first frame (00:00.000) and stays the same to the last frame. The replacement is never an event: use no word "
+    "for a change, morph, transformation or transition from the original to the replacement, not even in a negation. "
+    "3. retention_analysis has one line per label, written as 'label (where): marker - reason', with these fixed "
+    "markers: fully_preserved, partially_preserved, attribute_transfer or weak_reference for visible content; "
+    "fully_copy, partially_copy, reference or weak_reference for audio. <Subject N> is fully_preserved when it "
+    "replaces a whole subject, attribute_transfer when only a part goes onto the subject in <Video 1>. <Video 1> is "
+    "partially_preserved: the replaced original part is not kept on any frame, <Subject N> fills its place on every "
+    "frame, and everything else is kept. "
+    "4. The performance comes only from <Video 1>, frame by frame: position, pose, motion and timing, light and haze "
+    "or atmosphere on the replaced part, and, when it has a face or mouth, how far the lips open, every lip closure, "
+    "when teeth and tongue are visible, jaw, cheeks, eyes and head pose. "
+    "5. <Picture N> gives anatomy and surface look only; its own still pose, expression and mouth opening are never "
+    "copied. "
+    "6. Write positive, concrete statements, keep every fact of the brief, say each thing once per section and stay "
+    "compact: the 350-500 word range is for generation tasks, not for this edit. "
+)
+_ON_SCREEN_CHANGE = (
+    "The brief asks for an on-screen change: describe when it starts and ends as the brief says, instead of rule 2. "
+)
+
+
 def final_contract(mode_key: str, task_text: str, plate_has_audio: bool = False) -> str:
     """The closing grounding check appended to the user message (ported; three classifications added)."""
     if mode_key in _BASE_RULES:
@@ -136,7 +167,9 @@ def final_contract(mode_key: str, task_text: str, plate_has_audio: bool = False)
             "video editing + reference generation: <Video 1> is the plate and keeps its composition, camera, motion, "
             "timing, setting, lighting and sound; each <Picture N> supplies only the new subject's identity and "
             "appearance; begin the summary after the task label with 'The target video is an edited version of "
-            "<Video 1>.'. Task label: " + task_label(mode_key, plate_has_audio)
+            "<Video 1>.'. Task label: " + task_label(mode_key, plate_has_audio) + ". "
+            + _REPLACEMENT_RULES.strip().rstrip(".")
+            + (". " + _ON_SCREEN_CHANGE.strip().rstrip(".") if on_screen_change(task_text) else "")
         )
     elif mode_key == "Continuation":
         classification = (

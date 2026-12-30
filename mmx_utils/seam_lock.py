@@ -62,6 +62,7 @@ CUT_DEPTH = (12.0, 20.0)   # px: past this depth a very different old picture is
 HALO = (0.04, 0.08)        # Oklab: how far a rim colour must be from every colour nearby to count as halo
 EDGE_BLUR = 1.5            # px
 EDGE_TIME = 2.5            # frames
+LOW_BAND_ROOM = 0.15       # how far the wide band of the edge blend may go past a pixel's own difference, x its light
 FIT_SAMPLES = 8000         # ring pixels per frame the fit reads (evenly spread; 15 numbers do not need more)
 F64 = torch.float64
 
@@ -201,14 +202,24 @@ def robust_scale(r: torch.Tensor) -> float:
     return max(SCALE_FLOOR, float(r.median()) / 1.54)
 
 
-def scene_cuts(plate: torch.Tensor) -> list[int]:
+def _tracking_view(rgb: torch.Tensor, scene_linear: bool) -> torch.Tensor:
+    """What cut and motion detection look at, 0..1. Scene-linear light goes through a curve that never saturates, so a
+    fire or a bright sky keeps its structure instead of becoming one flat white. Never used for the picture."""
+    x = rgb[..., :3].float()
+    if not scene_linear:
+        return x.clamp(0, 1)
+    y = torch.nan_to_num(x, nan=0.0, posinf=1e6, neginf=0.0).clamp_min(0).pow(1 / 2.4)
+    return y / (y + 0.5)                                                 # grey card 0.49, white 0.67, 50 -> 0.91
+
+
+def scene_cuts(plate: torch.Tensor, scene_linear: bool = False) -> list[int]:
     """First frame of every shot (always contains 0), read from the PLATE."""
     n = int(plate.shape[0])
     if n < 2:
         return [0]
-    small = torch.stack([F.interpolate(f[..., :3].float().movedim(-1, 0)[None].clamp(0, 1), size=(24, 32),
+    small = torch.stack([F.interpolate(_tracking_view(f, scene_linear).movedim(-1, 0)[None], size=(24, 32),
                                        mode="area")[0].cpu() for f in plate])
-    d = (small[1:] - small[:-1]).abs().mean(dim=(1, 2, 3))
+    d = (small[1:] - small[:-1]).abs().mean(dim=(1, 2, 3)) * (1.5 if scene_linear else 1.0)   # white counts as 1 in both
     out = [0]
     for i in range(n - 1):
         near = torch.cat([d[max(0, i - 4):i], d[i + 1:i + 5]])
@@ -225,7 +236,8 @@ def shot_numbers(shots: list[int], n: int) -> np.ndarray:
 # ── steady mask ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 def steady_masks(masks: list[torch.Tensor], plate: torch.Tensor, rects: list[tuple[int, int, int, int]],
-                 strength: float, shots: list[int], reach: int = 2) -> tuple[list[torch.Tensor], str]:
+                 strength: float, shots: list[int], reach: int = 2,
+                 scene_linear: bool = False) -> tuple[list[torch.Tensor], str]:
     """Flow-aligned weighted median of each box mask with its neighbours in time. The flow (OpenCV DIS: classical, no
     weights to download) is read from the plate."""
     n = len(masks)
@@ -241,7 +253,9 @@ def steady_masks(masks: list[torch.Tensor], plate: torch.Tensor, rects: list[tup
 
     def grey(i, rect, size):
         x, y, w, h = rect
-        g = (plate[i, y:y + h, x:x + w, :3].float().clamp(0, 1).cpu().numpy() @ luma * 255.0 + 0.5).astype(np.uint8)
+        rows = torch.arange(y, y + h, device=plate.device).clamp(0, plate.shape[1] - 1)     # over the border: repeat it
+        cols = torch.arange(x, x + w, device=plate.device).clamp(0, plate.shape[2] - 1)
+        g = (_tracking_view(plate[i][rows][:, cols], scene_linear).cpu().numpy() @ luma * 255.0 + 0.5).astype(np.uint8)
         return g if (w, h) == size else cv2.resize(g, size, interpolation=cv2.INTER_AREA)
 
     out = []
@@ -743,6 +757,15 @@ def _deband_generated_crop(rgb: torch.Tensor, plate: torch.Tensor, strength: flo
     return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
 
 
+def _calm_low_band(low: torch.Tensor, diff: torch.Tensor, p: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """The wide band evens out broad tone. Where one side holds something bright the other does not (a flame, a dark curl),
+    its blur would also reach pixels that already agree and draw a glow or a dent around it - up to 5.0 of light next to a
+    flame of 50. So it may not exceed the pixel's own difference by more than a share of the pixel's own light."""
+    size = low.norm(dim=-1, keepdim=True)
+    room = diff.norm(dim=-1, keepdim=True) + LOW_BAND_ROOM * (torch.maximum(p.abs(), t.abs()).norm(dim=-1, keepdim=True) + 0.02)
+    return low * (room / size.clamp_min(1e-12)).clamp(max=1.0)
+
+
 def _two_band_blend(plate: torch.Tensor, top: torch.Tensor, alpha_hi: torch.Tensor, alpha_lo: torch.Tensor,
                     sigma_band: float, scene_linear: bool) -> torch.Tensor:
     """2-band linear-light seamless composite: wide low-freq blend + crisp high-freq blend, bit-exact at alpha_hi<=0."""
@@ -775,9 +798,10 @@ def _two_band_blend(plate: torch.Tensor, top: torch.Tensor, alpha_hi: torch.Tens
             mid_r = mid[y0:y1, x0:x1]
             ah_m = a_hi[y0:y1, x0:x1][mid_r][..., None]
             al_m = a_lo[y0:y1, x0:x1][mid_r][..., None]
-            bl_lin = p_lin[mid_r] + diff_lin[mid_r] * ah_m + diff_lo[mid_r] * (al_m - ah_m)
-            if scene_linear:
-                bl_rgb = bl_lin
+            low = _calm_low_band(diff_lo[mid_r], diff_lin[mid_r], p_lin[mid_r], t_lin[mid_r])
+            bl_lin = p_lin[mid_r] + diff_lin[mid_r] * ah_m + low * (al_m - ah_m)
+            if scene_linear:                                             # no new negative light
+                bl_rgb = torch.maximum(bl_lin, torch.minimum(p_lin[mid_r], t_lin[mid_r]).clamp(max=0.0))
             else:
                 pm, tm = pr[mid_r], tr[mid_r]
                 lo_b = torch.minimum(pm, tm).clamp(max=0.0)
@@ -788,10 +812,10 @@ def _two_band_blend(plate: torch.Tensor, top: torch.Tensor, alpha_hi: torch.Tens
         p_lin = p_rgb if scene_linear else srgb_to_linear(p_rgb)
         t_lin = t_rgb if scene_linear else srgb_to_linear(t_rgb)
         diff_lin = t_lin - p_lin
-        diff_lo = _blur_replicate(diff_lin, sigma_band)
+        diff_lo = _calm_low_band(_blur_replicate(diff_lin, sigma_band), diff_lin, p_lin, t_lin)
         blended_lin = p_lin + diff_lin * a_hi[..., None] + diff_lo * (a_lo - a_hi)[..., None]
         if scene_linear:
-            blended_rgb = blended_lin
+            blended_rgb = torch.maximum(blended_lin, torch.minimum(p_lin, t_lin).clamp(max=0.0))
         else:
             lo_b = torch.minimum(p_rgb, t_rgb).clamp(max=0.0)
             hi_b = torch.maximum(p_rgb, t_rgb).clamp(min=1.0)
@@ -888,16 +912,23 @@ def _found_near(lab: torch.Tensor, where: torch.Tensor, look: torch.Tensor) -> t
     return best
 
 
-def clean_rim(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, amount: float) -> torch.Tensor:
+def clean_rim(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, amount: float,
+              scene_linear: bool = False) -> torch.Tensor:
     """Opt-in: takes a thin coloured halo out of the outermost pixels of the subject. A pixel only counts as halo when its
     colour is found neither deeper inside the subject nor in the generated picture around the mask, so a shoe, a patch or
     a shadow that goes on inside or past the mask is left alone. A trim that exists ONLY on the rim passes that test too:
-    nothing in the picture tells it from a halo, so this must never run unasked."""
+    nothing in the picture tells it from a halo, so this must never run unasked.
+
+    Scene-linear light is not clamped: values above 1 and below 0 stay, the edit only never makes a new negative one."""
     depth = depth_inside((mask > 0.5).float())
     core = (mask > 0.98) & (depth > 2 * RIM)
     if amount <= 0 or float(core.sum()) < 32:
         return rgb
-    lab, old = to_lab(rgb), to_lab(plate)
+    lab, old = ((linear_srgb_to_oklab(v[..., :3].float()) for v in (rgb, plate)) if scene_linear
+                else (to_lab(rgb), to_lab(plate)))
+    if scene_linear:                                                     # Oklab grows with the light: compare at one brightness
+        level, old_level = (v[..., :1].clamp_min(1.0) for v in (lab, old))
+        full, lab, old = lab, lab / level, old / old_level
     rim = (mask > 0.02) & (depth < 2 * RIM)
     have, _ = local_mean(lab, (mask > 0.02).float(), 1.0)
     beyond = depth_inside((mask <= 0.02).float()) > RIM                  # a halo's own spill past the edge is no witness
@@ -911,8 +942,15 @@ def clean_rim(rgb: torch.Tensor, plate: torch.Tensor, mask: torch.Tensor, amount
     t = (((have - around)[..., 1:] * line).sum(-1) / (line * line).sum(-1).clamp_min(1e-8)).clamp(0, 1)
     fringe = have[..., 1:] - around[..., 1:] - t[..., None] * line
     w = (1.0 - smoothstep(depth, RIM, 2.0 * RIM)) * rim * strange * (sd / (sd + 0.02)) * (ad / (ad + 0.02))
+    # a pixel the model left exactly as the plate has it is no halo of the model (its own noise is far above this)
+    w = w * smoothstep((lab - old).norm(dim=-1), 0.0005, 0.002)
     delta = torch.zeros_like(lab)                                        # chroma only: rim light keeps its brightness
     delta[..., 1:] = -fringe * (w * amount)[..., None]
+    if scene_linear:
+        src = rgb[..., :3].float()
+        out = src + (oklab_to_linear_srgb(full + delta * level) - oklab_to_linear_srgb(full))
+        out = torch.maximum(out, src.clamp(max=0.0))
+        return out if rgb.shape[-1] == 3 else torch.cat([out, rgb[..., 3:].float()], dim=-1)
     return add_lab(rgb, lab, delta)
 
 
@@ -938,9 +976,15 @@ def _stack_views(views: list[torch.Tensor]) -> torch.Tensor:
 
 def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: list[dict], feather: int,
                         masks: torch.Tensor | None, protect: str, s: LockSettings, *, resize_image, resize_mask,
-                        device: torch.device | None = None) -> tuple[torch.Tensor, list[dict], dict, torch.Tensor | None]:
+                        device: torch.device | None = None,
+                        air=None) -> tuple[torch.Tensor, list[dict], dict, torch.Tensor | None]:
     """Subject Uncrop's paste with the colour lock: (images, ledger, info, check view or None). The ledger has the same
-    keys as plate_restore.protected_paste_frames."""
+    keys as plate_restore.protected_paste_frames.
+
+    ``air(crops, steadied masks or None, device) -> crops`` is the haze / fire / softness step. It runs between the lock
+    and the paste: the drift of the whole crop is measured on the ring while that still holds generated pixels, taken out
+    everywhere, and only then the haze is learned inside the mask. In the other order the haze fit took the drift for haze
+    (and the lock then removed it a second time), or had already put plate pixels on the ring, so the lock saw nothing."""
     if protect not in PROTECT_MODES:
         raise ValueError(f"Unknown protect mode {protect!r}; use one of {PROTECT_MODES}.")
     if masks is None and protect in ("exact outside mask", "soft mask edge"):
@@ -948,14 +992,22 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     n, ih, iw = len(boxes), int(originals.shape[1]), int(originals.shape[2])
     dev = device or originals.device
     rects = [tuple(int(round(b[k])) for k in ("x", "y", "width", "height")) for b in boxes]
-    shots = scene_cuts(originals[:n])
     scene_linear = is_scene_linear(originals[:n], crops[:n])
+    shots = scene_cuts(originals[:n], scene_linear)
     box_masks = None if masks is None else [resize_mask(masks[i].float(), r[2], r[3]).cpu() for i, r in enumerate(rects)]
     jitter = jitter_after = mask_jitter(box_masks, shots) if box_masks else 0.0
     note = ""
     if box_masks and s.steady_mask > 0:
-        box_masks, note = steady_masks(box_masks, originals, rects, s.steady_mask, shots)
+        box_masks, note = steady_masks(box_masks, originals, rects, s.steady_mask, shots, scene_linear=scene_linear)
         jitter_after = mask_jitter(box_masks, shots)
+
+    def finite(gen, plate):                                              # a broken pixel must not spread through the blurs
+        bad = ~torch.isfinite(gen).all(-1)
+        if bool(bad.any()):
+            c = min(gen.shape[-1], plate.shape[-1])
+            gen = torch.nan_to_num(gen)
+            gen[..., :c] = torch.where(bad[..., None], plate[..., :c], gen[..., :c])
+        return gen
 
     def load(i):
         x, y, w, h = rects[i]
@@ -981,12 +1033,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
         else:
             src, margins = recover_vae_crop(crops[i], ew, eh, lambda: resize_image(plate, ew, eh).to(crops.device))
             gen, plate = resize_image(src, w, h).to(dev).float(), plate.to(dev).float()
-        bad = ~torch.isfinite(gen).all(-1)                               # a broken pixel must not spread through the blurs
-        if bool(bad.any()):
-            c = min(gen.shape[-1], plate.shape[-1])
-            gen = torch.nan_to_num(gen)
-            gen[..., :c] = torch.where(bad[..., None], plate[..., :c], gen[..., :c])
-        return plate, gen, (None if box_masks is None else box_masks[i].to(dev)), margins
+        return plate, finite(gen, plate), (None if box_masks is None else box_masks[i].to(dev)), margins
 
     frames = []
     for i in range(n):
@@ -997,10 +1044,66 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     scales = [r[2] / max(1, f.inside.shape[1]) for r, f in zip(rects, frames)]
     fields = membranes(frames, model, shots, s, scales, scene_linear=scene_linear) if s.mode == LOCK_MODES[2] else [None] * n
     curves = _fit_channel_curves(frames, model, fields, shots, s, scene_linear=scene_linear)
-    exact = protect == "exact outside mask"
-    short = short_edges(frames, model, fields, shots, s, scales, feather, scene_linear=scene_linear) if exact and box_masks else [None] * n
 
-    out, ledger, views, err, drift, past = originals.clone(), [], [], [], [], []
+    def lock_colours(gen, plate, i, roi=None):
+        """gen (any size of the box's content) with its drift taken out; ``roi`` = (y0, y1, x0, x1), the part to do."""
+        h, w = gen.shape[:2]
+        y0, y1, x0, x1 = roi or (0, h, 0, w)
+        g, p = gen[y0:y1, x0:x1], plate[y0:y1, x0:x1]
+        work = to_log_linear(g) if scene_linear else to_lab(g)
+        delta = correction(work, model, i, scene_linear=scene_linear)
+        if fields[i] is not None:
+            delta = delta + F.interpolate(fields[i].movedim(-1, 0)[None], size=(h, w), mode="bilinear",
+                                          align_corners=False)[0].movedim(0, -1)[y0:y1, x0:x1]
+        new = add_log_linear(g, work, delta * s.strength) if scene_linear else add_lab(g, work, delta * s.strength)
+        new = _apply_channel_curve(new, curves, i, float(s.strength), scene_linear=scene_linear)
+        new = _deband_generated_crop(new, p, float(s.strength), scene_linear=scene_linear)
+        if roi is None:
+            return new
+        out = gen.clone()
+        out[y0:y1, x0:x1] = new
+        return out
+
+    exact = protect == "exact outside mask"
+    past, aired = [], None
+    if air is not None:
+        aired = []
+        for i in range(n):
+            _c2c_check_interrupt()
+            w, h = rects[i][2:]
+            plate, _, m, _ = load(i)
+            size = expected_crop_size(boxes[i], w, h)
+            gen, _ = recover_vae_crop(crops[i].cpu(), *size, lambda: resize_image(plate.cpu(), *size))
+            if aired and gen.shape != aired[0].shape:                    # the haze follows one picture size over time
+                gen = resize_image(gen, aired[0].shape[1], aired[0].shape[0])
+            gen = gen.to(dev).float()
+            small = resize_image(plate, gen.shape[1], gen.shape[0]).to(dev).float()
+            gen = finite(gen, small)
+            if s.strength > 0 and bool(model["known"][i]):
+                gen = lock_colours(gen, small, i)
+            if m is not None:
+                past.append(_painted_past_from_rgb(resize_image(gen, w, h).to(dev).float(), plate, m, scene_linear))
+            aired.append(gen.to(crops.device))
+        steady = None
+        if box_masks is not None and s.steady_mask > 0:
+            steady = [resize_mask(m, aired[0].shape[1], aired[0].shape[0]) for m in box_masks]
+        aired = air(aired, steady, dev)
+
+    def with_air(i):
+        return resize_image(aired[i].to(dev), rects[i][2], rects[i][3]).to(dev).float()
+
+    edge_frames, edge_model, edge_fields = frames, model, fields
+    if aired is not None and exact and box_masks and feather > 2 and s.hide_old_subject > 0:
+        # what still differs once drift and haze are out: that decides where the old subject would show through
+        edge_frames = []
+        for i in range(n):
+            _c2c_check_interrupt()
+            plate, _, m, _ = load(i)
+            edge_frames.append(measure(with_air(i), plate, m, s, scene_linear=scene_linear))
+        edge_model, edge_fields = {"known": torch.zeros(n, dtype=torch.bool)}, [None] * n
+    short = short_edges(edge_frames, edge_model, edge_fields, shots, s, scales, feather, scene_linear=scene_linear) if exact and box_masks else [None] * n
+
+    out, ledger, views, err, drift = originals.clone(), [], [], [], []
     rgb_err_before, rgb_err_after = [], []
     for i in range(n):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
@@ -1020,8 +1123,8 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
             plain = alpha
         else:
             alpha = plain = protect_alpha(protect, h, w, x, y, ih, iw, feather, m, dev, torch.float32)
-        new = gen
-        if s.strength > 0 and bool(model["known"][i]):
+        new = gen if aired is None else with_air(i)
+        if aired is None and s.strength > 0 and bool(model["known"][i]):
             roi_bounds = None
             if (dev.type == "cpu" and s.view == VIEWS[0] and s.rim_colour_cleanup <= 0
                     and m is not None and protect in ("exact outside mask", "soft mask edge")):
@@ -1039,35 +1142,12 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
                     rx0, rx1 = max(0, mx0 - pad_roi), min(w, mx1 + 1 + pad_roi)
                     if (ry1 - ry0) * (rx1 - rx0) < int(0.80 * h * w):
                         roi_bounds = (ry0, ry1, rx0, rx1)
-            if roi_bounds == (0, 0, 0, 0):
-                new = gen
-            elif roi_bounds is not None:
-                ry0, ry1, rx0, rx1 = roi_bounds
-                g_sub, p_sub = gen[ry0:ry1, rx0:rx1], plate[ry0:ry1, rx0:rx1]
-                work = to_log_linear(g_sub) if scene_linear else to_lab(g_sub)
-                delta = correction(work, model, i, scene_linear=scene_linear)
-                if fields[i] is not None:
-                    f_full = F.interpolate(fields[i].movedim(-1, 0)[None], size=(h, w), mode="bilinear",
-                                           align_corners=False)[0].movedim(0, -1)
-                    delta = delta + f_full[ry0:ry1, rx0:rx1]
-                sub_new = add_log_linear(g_sub, work, delta * s.strength) if scene_linear else add_lab(g_sub, work, delta * s.strength)
-                sub_new = _apply_channel_curve(sub_new, curves, i, float(s.strength), scene_linear=scene_linear)
-                sub_new = _deband_generated_crop(sub_new, p_sub, float(s.strength), scene_linear=scene_linear)
-                new = gen.clone()
-                new[ry0:ry1, rx0:rx1] = sub_new
-            else:
-                work = to_log_linear(gen) if scene_linear else to_lab(gen)
-                delta = correction(work, model, i, scene_linear=scene_linear)
-                if fields[i] is not None:
-                    delta = delta + F.interpolate(fields[i].movedim(-1, 0)[None], size=(h, w), mode="bilinear",
-                                                  align_corners=False)[0].movedim(0, -1)
-                new = add_log_linear(gen, work, delta * s.strength) if scene_linear else add_lab(gen, work, delta * s.strength)
-                new = _apply_channel_curve(new, curves, i, float(s.strength), scene_linear=scene_linear)
-                new = _deband_generated_crop(new, plate, float(s.strength), scene_linear=scene_linear)
-        if m is not None:
+            if roi_bounds != (0, 0, 0, 0):
+                new = lock_colours(gen, plate, i, roi_bounds)
+        if m is not None and aired is None:
             past.append(_painted_past_from_rgb(new, plate, m, scene_linear))
-        if s.rim_colour_cleanup > 0 and m is not None and not scene_linear:
-            new = clean_rim(new, plate, m, s.rim_colour_cleanup)
+        if s.rim_colour_cleanup > 0 and m is not None:
+            new = clean_rim(new, plate, m, s.rim_colour_cleanup, scene_linear=scene_linear)
         use_short = None
         if short[i] is not None:
             use_short = F.interpolate(short[i][None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)

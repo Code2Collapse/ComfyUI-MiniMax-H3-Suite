@@ -91,7 +91,9 @@ one meaning in every section.
 summary: one short English paragraph that starts with a square-bracketed task type. Types: keyframe completion,
 reference generation, video editing, video continuation, audio reuse, audio reference; several are joined with " + ".
 For video editing it continues with "The target video is an edited version of <Video 1>."
-retention_analysis: one line per label: preserved, partly preserved, transferred, copied or referenced, and where.
+retention_analysis: one line per label, written as "<label> (where it appears): marker - reason". Fixed markers for
+<Subject N>, <Picture N> and <Video N>: fully_preserved, partially_preserved, attribute_transfer, weak_reference; for
+<Audio N>: fully_copy, partially_copy, reference, weak_reference.
 detailed_description: one or two style sentences, then [Shot 1] ... in playback order with composition, subject look
 and position, setting, light, actions, camera, sound and where each reference takes effect. Later shots start with
 [Shot N] and the cut time as MM:SS.mmm. For generation tasks 350-500 English words; editing tasks scale with the

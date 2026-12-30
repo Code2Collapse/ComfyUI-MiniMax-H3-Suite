@@ -50,6 +50,14 @@ def _encoder_generates(enc: Any) -> bool:
     return callable(getattr(getattr(enc, "transformer", None), "generate", None))
 
 
+def _conditioning_only(enc: Any) -> bool:
+    """True for a checkpoint cut for conditioning: no final norm and no output head, e.g. the MiniMax H3 Qwen3-VL 32B
+    encoder (core llama.py Qwen3VL_32BConfig: the first 50 of 64 layers). It inherits generate(), but its last hidden
+    state is not a word prediction, so it would write noise."""
+    cfg = getattr(getattr(getattr(enc, "transformer", None), "model", None), "config", None)
+    return getattr(cfg, "final_norm", True) is False and getattr(cfg, "lm_head", True) is False
+
+
 def unavailable_reason(clip: Any) -> str:
     """'' when this CLIP can write text, else a plain-English reason with the fix."""
     if clip is None:
@@ -63,10 +71,14 @@ def unavailable_reason(clip: Any) -> str:
         kind = type(encs[0]).__name__
         return (f"the connected CLIP ({kind}) is an encoder without a language-model head and cannot write text. "
                 f"Connect a Gemma 4, Qwen3-VL or Qwen3.5 text encoder, or pick another provider.")
+    if encs and all(_conditioning_only(e) for e in encs):
+        return (f"the connected CLIP ({type(encs[0]).__name__}) is a text encoder cut down for conditioning (its last "
+                f"layers and word output are not in the file), so it cannot write text. Load a complete Gemma 4 or "
+                f"Qwen3-VL 4B / 8B text encoder for the Writer, or pick another provider.")
     return ""
 
 
-def _takes_images(clip: Any) -> bool:
+def _tokenizer_takes(clip: Any, *names: str) -> bool:
     tok = getattr(clip, "tokenizer", None)
     if tok is None:
         return False
@@ -77,9 +89,13 @@ def _takes_images(clip: Any) -> bool:
             params = inspect.signature(fn).parameters if fn is not None else {}
         except (TypeError, ValueError):
             continue
-        if "images" in params or "image" in params:
+        if any(n in params for n in names):
             return True
     return False
+
+
+def _takes_images(clip: Any) -> bool:
+    return _tokenizer_takes(clip, "images", "image")
 
 
 def _jpeg_to_image(data: bytes):
@@ -132,6 +148,11 @@ class CoreClipProvider:
                                       f"(audio as a label)'.")
         prompt = "\n\n".join(text_parts)
         kw: dict[str, Any] = {"skip_template": False, "min_length": 1, "thinking": False, "system_prompt": system}
+        if system and _tokenizer_takes(self.clip, "minimax_ref_items"):
+            # core's MiniMax tokenizers (minimax.py, Qwen vocabulary) silently drop system_prompt and add no chat
+            # turns: the whole guide would be lost, so both go into the text itself
+            prompt = (f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n"
+                      f"<|im_start|>assistant\n")
         if images:
             kw["images"] = images
         try:

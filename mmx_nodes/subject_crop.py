@@ -23,12 +23,13 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+from mmx_utils.color_space import is_scene_linear
 from mmx_utils.haze_match import match_haze
 from mmx_utils.plate_air import HAZE_MODES, match_air
 from mmx_utils import hdr_aces as _HA, hdr_math as _HM
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, _dilate_2d, head_room, head_room_plan
-from mmx_utils.plate_restore import (PROTECT_MODES, ledger_report, protect_alpha,
-                                     protected_paste_frames)
+from mmx_utils.plate_restore import (PROTECT_MODES, expected_crop_size, ledger_report, protect_alpha,
+                                     protected_paste_frames, recover_vae_crop)
 # L9.574: the box scaling moved to mmx_utils (shared with H3 Plate Restore); the old name stays importable here.
 from mmx_utils.plate_restore import scale_paste_boxes as _scale_paste_boxes  # noqa: F401
 from mmx_utils.skin import SKIN_MODES, skin_frames, skin_report
@@ -775,6 +776,28 @@ def _crop_to_linear(crops, kind: str):
     return torch.stack(out).to(crops.device)
 
 
+def _plate_in_box(plate, box):
+    """The plate's RGB under one crop box; a box that hangs over the picture edge repeats the edge, like the paste does."""
+    x, y, w, h = (int(round(box[k])) for k in ("x", "y", "width", "height"))
+    ih, iw = plate.shape[:2]
+    if x >= 0 and y >= 0 and x + w <= iw and y + h <= ih:
+        return plate[y:y + h, x:x + w, :3]
+    rows = torch.arange(y, y + h, device=plate.device).clamp(0, ih - 1)
+    cols = torch.arange(x, x + w, device=plate.device).clamp(0, iw - 1)
+    return plate[rows][:, cols, :3]
+
+
+def _whole_crop(crop, plate, box):
+    """(crop, margins): what the H3 VAE cut off its sides put back, so that haze and mask are read in the right place."""
+    size = expected_crop_size(box, int(round(box["width"])), int(round(box["height"])))
+
+    def fill():
+        p = _resize_image(_plate_in_box(plate, box), *size)
+        return torch.cat([p, torch.ones_like(p[..., :1])], dim=-1).to(crop.device)      # alpha 1 for an RGBA crop
+
+    return recover_vae_crop(crop, *size, fill)
+
+
 _AIR = {"c2c_section": "Match the plate's air"}      # L9.686
 
 
@@ -818,7 +841,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                tooltip="one value per shot: steady haze, as before. follow the plate: measures the haze "
                                        "on every frame, for smoke that drifts in and out. It compares the dark tones of "
                                        "the old and the new part, so it fits a part of similar darkness (dark hair for "
-                                       "dark hair). Use it with haze_match at 1 and colour_lock off.",
+                                       "dark hair). Use it with haze_match at 1. With colour_lock on, the lock works first and "
+                                       "the haze is learned from the corrected crop.",
                                extra_dict={**_AIR, "c2c_show_if": {"haze_match": {"gt": 0}}}),
                 io.Float.Input("fire_in_front", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Keeps flames and fire-lit smoke of the original video in front of the new part. "
@@ -900,35 +924,46 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
         haze_note, skin_masks = "", cropped_masks
+        air, margins = None, None
         if haze > 0.0 or fire > 0.0 or soft > 0.0:
             if cropped_masks is None:
                 haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
             else:
-                h, w = cropped_images.shape[1:3]
-                plates, masks = [], []
-                for i, b in enumerate(boxes):
-                    _c2c_check_interrupt()
-                    y, x = int(b["y"]), int(b["x"])
-                    cut = original_images[i, y:y + int(b["height"]), x:x + int(b["width"]), :3]
-                    plates.append(_resize_image(cut, w, h).to(cropped_images.device))
-                    masks.append(_resize_mask(cropped_masks[i].float(), w, h))
-                done, notes = list(cropped_images), []
-                if haze > 0.0 and not follow:
-                    done, note = run_with_cpu_fallback(
-                        lambda dev: match_haze(done, plates, masks, haze, device=dev),
-                        device=_lock_device(original_images), label="H3 Subject Uncrop haze match")
-                    notes.append(note)
-                if follow or fire > 0.0 or soft > 0.0:          # L9.686
-                    done, note, fires = run_with_cpu_fallback(
-                        lambda dev: match_air(done, plates, masks, haze if follow else 0.0, fire, soft, device=dev,
-                                              linear=True if to_linear else None),
-                        device=_lock_device(original_images), label="H3 Subject Uncrop plate air")
-                    notes.append(note)
-                    if any(f is not None for f in fires) and skin != SKIN_MODES[0]:
-                        # no skin texture or fresh grain on top of the plate's flames
-                        skin_masks = torch.stack([m if f is None else m * (1 - f.to(m)) for m, f in zip(masks, fires)])
-                haze_note = "\n".join(notes)
-                cropped_images = torch.stack(done)
+                plate_linear = to_linear or is_scene_linear(original_images)     # one decision for the whole clip
+
+                def air(crops, steady, device):
+                    """haze, fire and softness of the plate for the crops (list of [h, w, C], one size)"""
+                    nonlocal haze_note, skin_masks
+                    h, w = crops[0].shape[:2]
+                    plates, masks = [], []
+                    for i, b in enumerate(boxes):
+                        _c2c_check_interrupt()
+                        plates.append(_resize_image(_plate_in_box(original_images[i], b), w, h).to(crops[0].device))
+                        masks.append(_resize_mask(cropped_masks[i].float(), w, h))
+                    use, done, notes = steady or masks, crops, []
+                    if haze > 0.0 and not follow:
+                        done, note = run_with_cpu_fallback(
+                            lambda dev: match_haze(done, plates, use, haze, device=dev, linear=plate_linear),
+                            device=device, label="H3 Subject Uncrop haze match")
+                        notes.append(note)
+                    if follow or fire > 0.0 or soft > 0.0:          # L9.686
+                        done, note, fires = run_with_cpu_fallback(
+                            lambda dev: match_air(done, plates, use, haze if follow else 0.0, fire, soft, device=dev,
+                                                  linear=plate_linear),
+                            device=device, label="H3 Subject Uncrop plate air")
+                        notes.append(note)
+                        if any(f is not None for f in fires) and skin != SKIN_MODES[0]:
+                            # no skin texture or fresh grain on top of the plate's flames
+                            skin_masks = torch.stack([m if f is None else m * (1 - f.to(m)) for m, f in zip(masks, fires)])
+                    haze_note = "\n".join(notes)
+                    return done
+
+        if air is not None and colour_lock == LOCK_MODES[0]:
+            whole = [_whole_crop(c, original_images[i], b) for i, (c, b) in enumerate(zip(cropped_images, boxes))]
+            if len({c.shape for c, _ in whole}) == 1:
+                margins = [m for _, m in whole]
+                cropped_images = torch.stack([c for c, _ in whole])
+            cropped_images = torch.stack(air(list(cropped_images), None, _lock_device(original_images)))
 
         def add_skin(out, report):
             if skin == SKIN_MODES[0]:
@@ -966,7 +1001,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                              float(steady_mask), check_view)
             out, ledger, info, view = run_with_cpu_fallback(
                 lambda dev: locked_paste_frames(cropped_images, original_images, boxes, feather, cropped_masks, protect, s,
-                                                resize_image=_resize_image, resize_mask=_resize_mask, device=dev),
+                                                resize_image=_resize_image, resize_mask=_resize_mask, device=dev, air=air),
                 device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
             report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
             out, report = add_skin(out, report)
@@ -984,6 +1019,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             resize_image=_resize_image,
             resize_mask=_resize_mask,
         )
+        for row, cut in zip(ledger, margins or []):              # put back before the haze step, still worth saying
+            row["vae_margins_restored"] = cut
         report = ledger_report(ledger, protect)
         out, report = add_skin(out, report)
         report = add_banner(report)                             # L9.447: was only in the log

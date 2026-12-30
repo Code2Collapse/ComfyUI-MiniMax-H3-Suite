@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from .audit import audit_prompt, camera_structure_requested
+from .audit import audit_prompt, camera_structure_requested, subject_labels
 from .media import Reference
 from .modes import WriterError, is_reference_mode
 from .references import reference_policy, reference_tags
@@ -22,6 +22,7 @@ from .repair import (
     explicit_constraint_violations,
     multimodal_repair_messages,
     narrow_repair_messages,
+    quoted_texts,
     unexpected_audio_task,
 )
 
@@ -69,7 +70,8 @@ def audit(prompt: str, assembled: dict[str, Any]) -> dict[str, Any]:
     inp = assembled["input"]
     mode_key = inp["mode_key"]
     intent_text = _intent(assembled)
-    result = audit_prompt(prompt, mode_key, inp.get("duration_seconds"), camera_structure_requested(intent_text))
+    result = audit_prompt(prompt, mode_key, inp.get("duration_seconds"), camera_structure_requested(intent_text),
+                          brief=intent_text)
     if is_reference_mode(mode_key):
         policy = reference_policy(inp)
         actual = reference_tags(prompt)
@@ -98,6 +100,8 @@ def run(provider: Any, assembled: dict[str, Any], *, repair: bool = True, seed: 
     response = provider.complete(messages, temperature=temperature, top_p=0.95, max_tokens=max_tokens, seed=seed,
                                  check_interrupt=check_interrupt)
     usage = dict(response.get("usage") or {})
+    if response.get("problem"):
+        raise WriterError(response["problem"])
     if response.get("finish_reason") == "length":
         raise WriterError(f"The model reached max_tokens ({max_tokens}) before finishing the prompt; raise max_tokens.")
     prompt = strip_fences(response.get("text") or "")
@@ -133,8 +137,13 @@ def run(provider: Any, assembled: dict[str, Any], *, repair: bool = True, seed: 
         usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(ru.get("prompt_tokens", 0))
         usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + int(ru.get("completion_tokens", 0))
         tags_match = (reference_tags(repaired) == repair_tags) if is_reference_mode(inp["mode_key"]) else True
+        # a correction may add a <Subject N> or drop an undefined one, never lose a defined one, and must keep every
+        # quoted text and most of the draft
+        defined = subject_labels(prompt) - set(result.get("undefined_subjects") or [])
+        kept = (defined <= subject_labels(repaired) and all(q in repaired for q in quoted_texts(prompt))
+                and len(repaired.split()) * 2 >= len(prompt.split()))
         if (repaired and fixed.get("finish_reason") != "length" and fixed_audit.get("repair_required") is False
-                and tags_match and dialogue_lines(repaired) == dialogue_lines(prompt)):
+                and tags_match and kept and dialogue_lines(repaired) == dialogue_lines(prompt)):
             prompt, result = repaired, fixed_audit
             out["repair_applied"] = True
         elif not repaired:
@@ -144,6 +153,7 @@ def run(provider: Any, assembled: dict[str, Any], *, repair: bool = True, seed: 
         elif fixed_audit.get("repair_required"):
             out["repair_failure"] = "repaired draft still failed: " + ", ".join(audit_failures(fixed_audit))
         else:
-            out["repair_failure"] = "correction changed the reference inventory or user dialogue"
+            out["repair_failure"] = ("correction changed the reference inventory or user dialogue" if kept else
+                                     "correction lost a <Subject N>, a quoted text or most of the draft")
     out.update(prompt=prompt, audit=result, usage=usage, seconds=round(time.perf_counter() - t0, 3))
     return out

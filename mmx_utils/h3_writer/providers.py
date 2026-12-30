@@ -21,7 +21,7 @@ from mmx_utils import llm_http as L
 
 from .core_clip import CORE_CLIP
 from .modes import WriterError
-from .text import strip_thinking
+from .text import CHAT_TEMPLATE_OVERHEAD_TOKENS, CONTEXT_SAFETY_TOKENS, estimate_text_tokens, strip_thinking
 
 TEMPLATE = "template (no LLM)"
 HF_LOCAL = "huggingface transformers (local)"
@@ -31,6 +31,13 @@ PROVIDERS: tuple[str, ...] = (TEMPLATE, HF_LOCAL, GGUF_LOCAL, L.OLLAMA, L.OPENAI
                               L.GEMINI, CORE_CLIP)
 HTTP_PROVIDERS: tuple[str, ...] = (L.OLLAMA, L.OPENAI_COMPAT, L.OPENAI, L.ANTHROPIC, L.GEMINI)
 LOCAL_PROVIDERS: tuple[str, ...] = (HF_LOCAL, GGUF_LOCAL)
+
+
+# Ollama context sizes to ask for (fixed steps, so a small change of the prompt does not reload the model) and the
+# token bounds of one attached picture (L9.680). Without num_ctx the server picks its own default: 4096 on a small GPU
+# (the official guide alone is ~5300 tokens), the model's full 262144 on a large one.
+OLLAMA_CTX_STEPS = (8192, 16384, 32768, 65536, 131072)
+IMAGE_TOKENS_MIN, IMAGE_TOKENS_MAX = 280, 3072
 
 
 @dataclass
@@ -60,6 +67,27 @@ def _text_of(parts: list[dict[str, Any]]) -> str:
     return "\n\n".join(p["text"] for p in parts if p["type"] == "text")
 
 
+def _image_tokens(data: bytes) -> int:
+    """Upper estimate of the tokens of one picture: one per 28 x 28 pixels, within IMAGE_TOKENS_MIN..MAX."""
+    try:
+        import io
+        from PIL import Image
+        w, h = Image.open(io.BytesIO(data)).size
+    except Exception:  # noqa: BLE001 - unknown size: assume the largest
+        return IMAGE_TOKENS_MAX
+    return min(IMAGE_TOKENS_MAX, max(IMAGE_TOKENS_MIN, -(-w * h // 784)))
+
+
+def ollama_context(messages: list[dict[str, Any]], max_tokens: int, model_limit: int = 0) -> int:
+    """num_ctx for one request: guide + text + pictures + the reply, rounded up to a step, never above the model."""
+    need = int(max_tokens) + CONTEXT_SAFETY_TOKENS + CHAT_TEMPLATE_OVERHEAD_TOKENS
+    for m in messages:
+        for p in m["parts"]:
+            need += estimate_text_tokens(p["text"]) if p["type"] == "text" else _image_tokens(p.get("data") or b"")
+    ctx = next((s for s in OLLAMA_CTX_STEPS if s >= need), OLLAMA_CTX_STEPS[-1])
+    return min(ctx, int(model_limit)) if model_limit > 0 else ctx
+
+
 class HttpProvider:
     def __init__(self, settings: Settings, progress: Callable[[str], None], sleep: Callable[[float], None] = time.sleep):
         self.backend = settings.provider
@@ -74,6 +102,9 @@ class HttpProvider:
         self.model = self.cfg.model
         self.name = f"{self.backend} ({self.model} @ {L._host(self.cfg.base_url) or self.cfg.base_url})"
         self._caps: dict[str, bool] | None = None
+        self._model_ctx = 0         # Ollama: the model's own context limit (/api/show), 0 = unknown
+        self._num_ctx = 0           # Ollama: the largest context asked for so far (a repair pass must not reload)
+        self._send_think = True     # Ollama: False after a server that refuses the "think" field for this model
         progress(f"server: {self.name}")
         if self.cfg.api_key_env:
             progress(f"key: from ${self.cfg.api_key_env} ({'set' if self.cfg.key else 'not set'})")
@@ -94,6 +125,8 @@ class HttpProvider:
                 info = L._request("POST", f"{self.cfg.base_url}/api/show", {}, {"model": self.model}, L.PREFLIGHT_TIMEOUT,
                                   self.cfg.key)
                 caps["images"] = "vision" in [str(c).lower() for c in (info or {}).get("capabilities", [])]
+                self._model_ctx = max([int(v) for k, v in ((info or {}).get("model_info") or {}).items()
+                                       if str(k).endswith(".context_length") and isinstance(v, int)] or [0])
             except L.BackendError:
                 pass
         elif b == L.OPENAI_COMPAT:
@@ -122,7 +155,12 @@ class HttpProvider:
             opts: dict[str, Any] = {"temperature": temperature, "top_p": top_p, "num_predict": max_tokens}
             if seed is not None:
                 opts["seed"] = int(seed)
-            return f"{base}/api/chat", {"model": self.model, "stream": False, "messages": msgs, "options": opts}
+            self._num_ctx = max(self._num_ctx, ollama_context(messages, max_tokens, self._model_ctx))
+            opts["num_ctx"] = self._num_ctx
+            body = {"model": self.model, "stream": False, "messages": msgs, "options": opts}
+            if self._send_think:    # a thinking model would spend num_predict on message.thinking, not on the prompt
+                body["think"] = False
+            return f"{base}/api/chat", body
         if b in (L.OPENAI_COMPAT, L.OPENAI):
             msgs = [{"role": "system", "content": system}] if system else []
             for m in convo:
@@ -138,8 +176,8 @@ class HttpProvider:
                 if m["role"] == "assistant":
                     content = _text_of(m["parts"])
                 msgs.append({"role": m["role"], "content": content})
-            body: dict[str, Any] = {"model": self.model, "messages": msgs, "temperature": temperature, "top_p": top_p,
-                                    "max_tokens": max_tokens}
+            body = {"model": self.model, "messages": msgs, "temperature": temperature, "top_p": top_p,
+                    "max_tokens": max_tokens}
             if seed is not None:
                 body["seed"] = int(seed)
             return f"{base}/chat/completions", body
@@ -204,6 +242,23 @@ class HttpProvider:
                      "completion_tokens": int(u.get("candidatesTokenCount") or 0)}
         return {"text": strip_thinking(text), "finish_reason": finish, "usage": usage}
 
+    def _ollama_problem(self, raw: Any, out: dict[str, Any], max_tokens: int) -> str:
+        """Why an Ollama reply is empty or cut, in one plain sentence ('' = it is fine)."""
+        length = out["finish_reason"] == "length"
+        if out["text"] and not length:
+            return ""
+        used = out["usage"]["completion_tokens"]
+        if not out["text"] and str(((raw or {}).get("message") or {}).get("thinking") or "").strip():
+            return (f"{self.model} spent its reply ({used} tokens) on thinking and wrote no answer. Pick a model that can "
+                    f"answer without thinking, or raise max_tokens (now {max_tokens}).")
+        if length and 0 < used < int(max_tokens):
+            return (f"{self.model} ran out of context after {used} reply tokens (context {self._num_ctx} tokens). Send "
+                    f"fewer or smaller references, a shorter brief, or pick a model with a longer context.")
+        if not out["text"] and not length:
+            return (f"{self.model} returned an empty answer. Change seed, or pick another model; if it repeats, check "
+                    f"the Ollama server log.")
+        return ""                   # cut at max_tokens: the caller already says so
+
     def complete(self, messages: list[dict[str, Any]], temperature: float = 1.0, top_p: float = 0.95,
                  max_tokens: int = 2048, seed: int | None = None,
                  check_interrupt: Callable[[], None] | None = None) -> dict[str, Any]:
@@ -212,17 +267,29 @@ class HttpProvider:
         key = self.cfg.key
         timeout = max(float(self.cfg.timeout_s), 5.0)
         last: L.BackendError | None = None
-        for attempt in range(self.retries + 1):
+        attempt = 0
+        while attempt <= self.retries:
             if check_interrupt is not None:
                 check_interrupt()
             try:
-                return self._parse(L._request("POST", url, L._headers(self.cfg), body, timeout, key))
+                raw = L._request("POST", url, L._headers(self.cfg), body, timeout, key)
+                out = self._parse(raw)
+                problem = self._ollama_problem(raw, out, max_tokens) if self.backend == L.OLLAMA else ""
+                if problem:
+                    out["problem"] = L.scrub(problem, key)
+                return out
             except L.BackendError as e:
                 last = e
+                if "think" in body and e.message.startswith("HTTP 4") and "think" in e.message.split(": ", 1)[-1].lower():
+                    self._send_think = False            # not counted as an attempt: ask once more without the field
+                    body.pop("think")
+                    self.cfg.log.append(f"{self.model} does not accept the think switch; asked again without it")
+                    continue
                 self.cfg.log.append(f"attempt {attempt + 1}: {e.message}")
                 if not e.retry or attempt == self.retries:
                     break
                 self.sleep(float(attempt + 1))
+                attempt += 1
         msg = L.scrub(last.message if last else "no reply", key)
         if has_media and msg.startswith("HTTP 4"):
             msg += (f". The server rejected the request with attached media: {self.model} may not accept images or "

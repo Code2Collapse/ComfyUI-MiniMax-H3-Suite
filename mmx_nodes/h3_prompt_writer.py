@@ -72,10 +72,11 @@ def _node_id() -> str | None:
 
 
 def _ui(out: "io.NodeOutput") -> "io.NodeOutput":
-    """L9.468 (Neon UI): the report (slot 2) and brief_json (slot 5) also go to the node as ui, so the front end
-    draws them after every run; the outputs themselves are unchanged."""
+    """L9.468 / L9.680 (Neon UI): prompt, report, judge_json, score and brief_json also go to the node as ui, so the
+    front end draws them after every run; the outputs themselves are unchanged."""
     a = out.args
-    out.ui = {"report": [a[2]], "brief_json": [a[5]]}
+    out.ui = {"report": [a[2]], "brief_json": [a[5]], "prompt": [a[0]], "judge_json": [a[3]],
+              "adherence_score": [a[4]]}
     return out
 
 
@@ -84,7 +85,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_H3PromptWriter",
-            has_intermediate_output=True,  # L9.468: core resends the ui (report / brief_json) on a cache hit
+            has_intermediate_output=True,  # L9.468: core resends the whole _ui() payload on a cache hit
             display_name="H3 Prompt Writer",
             category="MiniMax H3/Prompt",
             description=(
@@ -221,12 +222,24 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                        "written from that JSON (BRIEF_JSON output). A brief that is such a JSON is "
                                        "used as written."),
                 io.Clip.Input("clip", optional=True,
-                              tooltip="core CLIP provider: the H3 text encoder already loaded for conditioning "
-                                      "(Gemma 4 / Qwen3-VL). It writes the prompt itself - no extra download."),
+                              tooltip="core CLIP provider: a complete Gemma 4 or Qwen3-VL text encoder that writes the "
+                                      "prompt itself. The MiniMax H3 Qwen3-VL 32B encoder is cut down for conditioning "
+                                      "and cannot write text; the node says so."),
                 io.Conditioning.Input("audit_conditioning", optional=True,
                                       tooltip="Optional check: the Reference to Video conditioning. The report warns "
                                               "when the prompt names pictures / videos but no reference latent is "
                                               "attached (no VAE connected). Nothing is changed."),
+                # L9.680: appended last AND optional; the defaults judge exactly as before.
+                io.Combo.Input("judge_passes", options=list(J.PASSES), default=J.ONE_PASS, optional=True,
+                               tooltip="Judge adherence: 1 pass = as before. 2 passes + tie-break = the clip is judged "
+                                       "twice on different frames (5 each, judge_samples is not used); clauses on which "
+                                       "the two differ are judged a third time and the majority wins. Reports a "
+                                       "stability score; a clause that stays unsure counts as not shown.",
+                               extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
+                io.Boolean.Input("judge_with_references", default=False, optional=True,
+                                 tooltip="Judge adherence: also show the judge the connected pictures (images, "
+                                         "images_2, images_3) as <Picture N>, so it can compare the clip with them.",
+                                 extra_dict={"c2c_show_if": {"task": [J.JUDGE]}}),
             ],
             outputs=[
                 io.String.Output("prompt", display_name="PROMPT",
@@ -261,7 +274,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 images_3=None, video=None, video_frames=None, video_frames_fps=24.0, audio=None, task=J.WRITE,
                 judge_frames=None, judge_prompt="", judge_samples=8,
                 output_format=JP.TEXT, prompt_structure=BJ.DIRECT, clip=None,
-                audit_conditioning=None) -> io.NodeOutput:
+                audit_conditioning=None, judge_passes=J.ONE_PASS, judge_with_references=False) -> io.NodeOutput:
         t0 = time.perf_counter()
         report: list[str] = []
         notes: list[str] = []
@@ -273,7 +286,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
                                   model_id, base_url, api_key_env, timeout_s, retries, device, dtype, quantization,
                                   trust_remote_code, gguf_gpu_layers, context_tokens, downloads, seed, max_tokens,
-                                  unload_after, t0, clip=clip)
+                                  unload_after, t0, clip=clip, two_pass=judge_passes == J.TWO_PASS,
+                                  pictures=(images, images_2, images_3) if judge_with_references else ())
             refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
                                             int(video_samples), notes)
             if m.key in ("V2VEdit", "Replacement", "Continuation") and keep_plate_audio:
@@ -376,7 +390,8 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
     @classmethod
     def _judge(cls, provider, brief, judge_prompt, judge_frames, samples, negative, model_preset, model_id, base_url,
                api_key_env, timeout_s, retries, device, dtype, quantization, trust_remote_code, gguf_gpu_layers,
-               context_tokens, downloads, seed, max_tokens, unload_after, t0, clip=None) -> io.NodeOutput:
+               context_tokens, downloads, seed, max_tokens, unload_after, t0, clip=None, two_pass=False,
+               pictures=()) -> io.NodeOutput:
         """Judge adherence (L9.468). Local or explicitly chosen providers only; the node never re-queues itself."""
         negative_out = negative.strip() or DEFAULT_NEGATIVE
         prompt = (judge_prompt or "").strip() or (brief or "").strip()
@@ -418,22 +433,43 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 why = prov.why_no_images() + ". " if hasattr(prov, "why_no_images") else ""
                 raise WriterError(f"judge adherence needs a vision model; {name} is text-only (it cannot take "
                                   f"images). {why}Pick a vision model such as Qwen3-VL or Gemma 4.")
-            idx = J.sample_indices(total, samples)
-            jpegs = [media.image_to_jpeg(judge_frames[i])[0] for i in idx]
-            r = prov.complete(J.judge_messages(clauses, prompt, jpegs), temperature=0.0, top_p=1.0,
-                              max_tokens=int(max_tokens), seed=int(seed), check_interrupt=_interrupt_check())
-            parsed = J.parse_reply(r.get("text", ""), clauses)
-            if r.get("finish_reason") == "length" and parsed["status"] == J.NOT_RUN:
-                parsed["reason"] = "the judge reply was cut off at max_tokens: raise it; " + parsed["reason"]
-            sc = J.score(clauses, parsed["verdicts"]) if parsed["status"] == "ok" else None
-            out_prompt, source = (J.repaired_prompt(prompt, clauses, parsed["verdicts"], parsed["suggestion"])
+            references = ([(p.ref, p.data) for p in media.collect_references(*pictures) if p.kind == "image"]
+                          if pictures else [])
+
+            def ask(idx: list[int], asked: list[dict]) -> dict:
+                jpegs = [media.image_to_jpeg(judge_frames[i])[0] for i in idx]
+                r = prov.complete(J.judge_messages(asked, prompt, jpegs, references, unsure=two_pass), temperature=0.0,
+                                  top_p=1.0, max_tokens=int(max_tokens), seed=int(seed),
+                                  check_interrupt=_interrupt_check())
+                got = J.parse_reply(r.get("text", ""), asked)
+                if got["status"] == J.NOT_RUN and r.get("problem"):
+                    got["reason"] = r["problem"]
+                elif r.get("finish_reason") == "length" and got["status"] == J.NOT_RUN:
+                    got["reason"] = "the judge reply was cut off at max_tokens: raise it; " + got["reason"]
+                return got
+
+            extra: dict = {}
+            pass_lines: list[str] = []
+            if two_pass:
+                idx, parsed, extra, pass_lines = _judge_two_pass(ask, total, clauses)
+            else:
+                idx = J.sample_indices(total, samples)
+                parsed = ask(idx, clauses)
+            if references:
+                extra["reference_pictures"] = [label for label, _ in references]
+                pass_lines.append(f"reference pictures shown to the judge: {', '.join(extra['reference_pictures'])}")
+            sc = J.score(clauses, parsed["verdicts"], unsure_fails=two_pass) if parsed["status"] == "ok" else None
+            out_prompt, source = (J.repaired_prompt(prompt, clauses, parsed["verdicts"], parsed["suggestion"],
+                                                    unsure_fails=two_pass)
                                   if sc is not None else (prompt, "not repaired (NOT RUN)"))
-            rep = J.report(clauses, parsed, sc, judge_model=str(name), frames=len(jpegs), total_frames=total,
-                           source=source)
-            lines = report + [f"frames: {len(jpegs)} of {total} (evenly sampled: {idx})",
+            rep = J.report(clauses, parsed, sc, judge_model=str(name), frames=len(idx), total_frames=total,
+                           source=source, unsure_fails=two_pass, extra=extra)
+            lines = report + [f"frames: {len(idx)} of {total} ({'two passes' if two_pass else 'evenly sampled'}: {idx})",
                               f"clauses: {len(clauses)} ({sum(1 for c in clauses if c['low_confidence'])} "
                               f"low-confidence, not scored)",
-                              f"repaired prompt: {source}"] + rep["notes"]
+                              f"repaired prompt: {source}"] + pass_lines + rep["notes"]
+            if rep["retention_marker"]:
+                lines.append(f"delivered retention: {rep['retention_marker']}")
             lines += ["http: " + x for x in getattr(prov, "log", [])]
             return done(rep, out_prompt, lines, secret)
         finally:
@@ -441,6 +477,41 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 prov.close(bool(unload_after))
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _judge_two_pass(ask, total: int, clauses: list) -> tuple[list[int], dict, dict, list[str]]:
+    """L9.680: pass A, pass B on other frames, pass C only for the clauses they disagree on.
+    (frames used, merged reply, extra report keys, report lines)."""
+    idx = J.pass_indices(total)
+    a = ask(idx["A"], clauses)
+    b = ask(idx["B"], clauses) if idx["B"] else {"status": J.NOT_RUN, "reason": "the clip is too short for a second "
+                                                 "set of frames", "verdicts": {}, "suggestion": ""}
+    used = idx["A"] + idx["B"]
+    extra = {"passes": 2, "stability": None}
+    good = [p for p in (a, b) if p["status"] == "ok"]
+    if len(good) < 2:                       # one usable pass is a plain one-pass result, and it says so
+        out = good[0] if good else a
+        why = (b if a["status"] == "ok" else a)["reason"]
+        return used, out, {**extra, "passes": len(good)}, [f"two-pass audit: only {len(good)} usable pass ({why}); "
+                                                           f"stability was not measured"]
+    split = J.disagreements(clauses, a["verdicts"], b["verdicts"])
+    c: dict = {}
+    third = "no clause was disputed"
+    if split and not idx["C"]:
+        third = f"{len(split)} disputed clause(s) stay unsure: the clip is too short for a third look"
+    elif split:
+        reply = ask(idx["C"], split)
+        c, used = reply["verdicts"], used + idx["C"]
+        if c:
+            extra["passes"] = 3
+            third = f"{len(c)} of {len(split)} disputed clause(s) judged a third time"
+        else:
+            third = f"{len(split)} disputed clause(s) stay unsure: the third look gave no usable verdict ({reply['reason']})"
+    verdicts, extra["stability"] = J.merge_passes(clauses, a["verdicts"], b["verdicts"], c)
+    extra["tie_break_clauses"] = [x["id"] for x in split]
+    return used, {"status": "ok", "reason": "", "verdicts": verdicts, "suggestion": a["suggestion"] or b["suggestion"]}, \
+        extra, [f"two-pass audit: stability {extra['stability']} ({third}); a score "
+                f"difference smaller than 1 - stability is judge noise"]
 
 
 def _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device, dtype,
@@ -516,6 +587,9 @@ def _audit_line(audit: dict) -> str:
         line += " - " + "; ".join(failures)
     if audit.get("quality_warnings"):
         line += " ; warnings: " + ", ".join(audit["quality_warnings"])
+    if audit.get("on_screen_change_requested"):
+        line += (" ; the brief asks for an on-screen change, so the first-frame rule is off (the replacement is not "
+                 "locked in from the first frame)")
     if audit.get("detailed_description_words") is not None:
         line += f" ; detailed_description {audit['detailed_description_words']} words"
     return line

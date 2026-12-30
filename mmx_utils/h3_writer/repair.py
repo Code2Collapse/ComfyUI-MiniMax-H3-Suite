@@ -10,9 +10,21 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .audit import AUDIO_MARKERS, VISIBLE_MARKERS, morph_wording
+from .change_words import quotes
+
 
 def dialogue_lines(text: str) -> list[str]:
     return [value.strip() for value in re.findall(r"(?is)<d>.*?</d>", text)]
+
+
+def quoted_texts(text: str) -> list[str]:
+    """Quoted speech and on-screen text outside <d>: a correction must keep every one of them word for word. Words that
+    are only put in quotation marks and are themselves the audit's fault (he "morphs into" ...) may go."""
+    return [q for q, spoken, (a, b) in quotes(text)
+            if spoken or not re.search(r"(?i)\b(?:morph|transform|metamorphos|transition|turn|chang|becom|evolv|dissolv|fad|"
+                                       r"melt)", q)
+            or morph_wording(text[:a] + " " + text[b:])[0] == morph_wording(text)[0]]
 
 
 def unexpected_audio_task(task_label: str | None, expected_tags: set[str]) -> bool:
@@ -77,6 +89,23 @@ def audit_failures(audit: dict[str, Any]) -> list[str]:
         failures.append("internal contact-sheet language")
     if audit.get("missing_dialogue_source"):
         failures.append("dialogue without a stable speaker ID")
+    if audit.get("missing_subject_definition"):
+        failures.append("no <Subject N> defined for the replaced visible content (<Subject N> is a label, not a media "
+                        "tag: define it in subject_definitions with its <Picture N> source and use it afterwards)")
+    if audit.get("undefined_subjects"):
+        failures.append("used but not defined in subject_definitions: " + ", ".join(audit["undefined_subjects"]))
+    if audit.get("retention_without_labels"):
+        failures.append("retention_analysis has no '<label> (where): marker - reason' line")
+    if audit.get("bad_retention_lines"):
+        failures.append("retention_analysis without an official marker after the colon for "
+                        + ", ".join(audit["bad_retention_lines"]) + " (visible content: " + ", ".join(VISIBLE_MARKERS)
+                        + "; audio: " + ", ".join(AUDIO_MARKERS) + ")")
+    if audit.get("morph_wording"):
+        failures.append("wording that shows the replacement happening on screen: " + ", ".join(audit["morph_wording"])
+                        + " (state what is there from the first frame instead)")
+    if audit.get("missing_first_frame_lock"):
+        failures.append("the summary and [Shot 1] do not say that the replacement is already fully in place from the "
+                        "very first frame")
     if audit.get("missing_reference_tags"):
         failures.append("generated draft is missing required reference tags: " + ", ".join(audit["missing_reference_tags"]))
     if audit.get("unexpected_reference_tags"):

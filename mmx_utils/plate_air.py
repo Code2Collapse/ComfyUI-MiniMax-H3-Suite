@@ -8,6 +8,9 @@ in front of it. Checked against a finished hand-made composite of such a shot (n
 
 The fit starts from the DARK tones inside the mask (dark hair on dark hair, shadow on shadow), so background that the new
 part now covers does not pull it. Contrast is compared as spread, not pixel by pixel: new strands need not line up.
+
+A scene-linear plate is judged in a view (power 1/2.4, exact both ways, nothing clamped), but its haze is fitted and
+applied to the light itself, where the formula holds for a highlight of 20 as well as for a shadow.
 """
 from __future__ import annotations
 
@@ -23,8 +26,10 @@ FIT_SHORT = 128                    # short side of the measuring picture
 MIN_PIXELS = 60
 TRANSMISSION = (0.3, 1.1)
 MAX_VEIL = 0.4
+TRANSMISSION_LINEAR = (0.1, 1.1)
 WARM_FIT = 0.22                    # more red-minus-blue than the new part by this much: flame, not haze
 FIRE = (0.12, 0.40)                # red-minus-blue gain where a flame starts to cover / covers fully
+SAME_PATTERN = (0.3, 0.6)          # scene-linear: likeness of the old part to itself: a flame hides it / only lit brighter
 SMOOTH_FRAMES = 1.5
 MAX_BLUR = 5.0
 SOFT_DROP = (0.4, 0.6)             # detail left against the shot's clear frames: full softening / none
@@ -39,6 +44,12 @@ def _to_view(x: torch.Tensor) -> torch.Tensor:
 
 def _to_linear(x: torch.Tensor) -> torch.Tensor:
     return torch.sign(x) * x.abs().pow(2.4)
+
+
+def _as_shown(x: torch.Tensor) -> torch.Tensor:
+    """The view of scene-linear light with values above 1 brought down to 1, colour kept: how a flame or a lit face would
+    look on screen. Only for telling fire from light, where the limits are screen values; never for the picture."""
+    return x / x.amax(-1, keepdim=True).clamp_min(1.0)
 
 
 def _blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -102,6 +113,43 @@ def _fit(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
     return np.array([t, *veil.tolist()])
 
 
+def _fit_linear(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
+    """_fit for scene-linear light: g and p come in the view, the answer is for the light. Errors count as large as they
+    look (a step of 0.1 is nothing on a flame of 20 and a lot in a shadow)."""
+    fine = (m > 0.9) & torch.isfinite(g + p).all(-1)
+    if int(fine.sum()) < MIN_PIXELS:
+        return None
+    level = max(1.0, float(g[fine].amax(-1).median()))              # a brighter exposure widens every difference
+    ok = fine & (_warm(p) - _warm(g) < WARM_FIT * level)
+    if int(ok.sum()) < MIN_PIXELS:
+        return None
+    seen = p[ok].double().cpu()
+    a, b = _to_linear(seen), _to_linear(g[ok].double().cpu())
+    top = a.quantile(0.5, dim=0).abs()                              # haze is never more light than the plate itself has
+    step = 2.4 * (seen.abs().mean(1) + 0.1).pow(1.4)                 # light per view step at each point
+    t = 0.7
+    veil = a.quantile(0.2, dim=0) - t * b.quantile(0.2, dim=0)
+
+    def spread(x, w):
+        x = x.mean(1)
+        c = (w * x).sum() / w.sum()
+        return float(((w * (x - c) ** 2).sum() / w.sum()).sqrt())
+
+    for _ in range(40):
+        r = ((a - t * b - veil) / step[:, None]).norm(dim=1)
+        s = max(1.4826 * float(r.quantile(0.35)), 0.012)
+        w = (1 - (r / (3 * s)).clamp(max=1) ** 2) ** 2
+        if int((w > 0.3).sum()) < MIN_PIXELS // 2:
+            return None
+        near = (w > 0.3) / step ** 2
+        ratio = spread(a, near) / max(spread(b, near), 1e-9)
+        t = 0.5 * t + 0.5 * min(max(ratio, TRANSMISSION_LINEAR[0]), TRANSMISSION_LINEAR[1])
+        w = w / step ** 2
+        veil = (w[:, None] * (a - t * b)).sum(0) / w.sum()
+        veil = torch.minimum(torch.maximum(veil, -top), top)
+    return np.array([t, *veil.tolist()])
+
+
 def _detail(x: torch.Tensor, w: torch.Tensor) -> float:
     y = x.mean(-1)
     d = y - _blur(y, 3.0)
@@ -140,6 +188,17 @@ def _corr(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a * b).sum() / (a.norm() * b.norm()).clamp_min(1e-6))
 
 
+def _light_change(p: torch.Tensor, usual: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    """[3]: how much brighter than usual the whole old part is lit in this frame, 1 = as always. Light only scales the
+    part's own pattern. A flame hides it, or leaves a piece of the part as it was."""
+    inside = m > 0.9
+    if int(inside.sum()) < MIN_PIXELS:
+        return torch.ones(3, device=p.device)
+    same = _corr(*((x - _blur(x, 8.0))[inside] for x in (p, usual)))
+    k = (p[inside][::4] / usual[inside][::4].clamp_min(0.05)).double().cpu().quantile(0.25, dim=0).clamp_min(1.0).to(p)
+    return 1 + (k - 1) * min(max((same - SAME_PATTERN[0]) / (SAME_PATTERN[1] - SAME_PATTERN[0]), 0.0), 1.0)
+
+
 def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], haze: float, fire: float,
               softness: float, device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str, list]:
     """gen / plate per frame [H, W, C] at one size, masks [H, W]. Returns new crops on gen's device, a report line and
@@ -152,6 +211,15 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
     def view(x):
         x = x[..., :3].to(device).float()
         return _to_view(x) if linear else x
+
+    seen = _as_shown if linear else (lambda x: x)
+    # flames are looked for in the view with nothing scaled down: above 1 even a pale yellow one stands out. Where the
+    # part never leaves 0..1 the light itself tells them better.
+    flame_view = _to_linear if linear and fire > 0 and not is_scene_linear(*plate) else (lambda x: x)
+
+    def through(x, t, veil):
+        """the new part (in the view) seen through the air"""
+        return _to_view(t * _to_linear(x) + veil) if linear else t * x + veil
 
     fits, warm, shot = np.full((n, 4), np.nan), [], np.zeros(n, dtype=int)
     prev = None
@@ -172,8 +240,9 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
                 cut = max(_corr(prev[0], g), _corr(prev[1], p)) < SAME_SHOT
             shot[i] = shot[i - 1] + cut
         prev = (g, p, m)
-        warm.append(torch.stack([_warm(p), p.mean(-1)]).cpu())
-        f = _fit(g, p, m)
+        q = flame_view(p)
+        warm.append(torch.stack([_warm(q), q.mean(-1), *(q.unbind(-1) if linear else ())]).cpu())
+        f = (_fit_linear if linear else _fit)(g, p, m)
         if f is not None:
             fits[i] = f
     fits = _over_time(fits, shot)
@@ -189,7 +258,7 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
 
     def alike(g, p, m, t, veil):
         """where old and new part show the same kind of tone, clear of fire"""
-        off = _blur(p, 4) - (t * _blur(g, 4) + veil)
+        off = _blur(p, 4) - through(_blur(g, 4), t, veil)
         return ((m > 0.9) & (off.abs().amax(-1) < 0.10) & (_warm(off) < 0.15)).float()
 
     blurs = np.zeros((n, 1))
@@ -201,7 +270,7 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
                 g, p, m, t, veil = ready(i)
                 w = alike(g, p, m, t, veil)
                 if float(w.sum()) >= 500:
-                    fine[i] = _detail(p, w), max(t * _detail(g, w), 1e-6)
+                    fine[i] = _detail(p, w), max(_detail(through(g, t, veil), w) if linear else t * _detail(g, w), 1e-6)
         ratio = fine[:, 0] / fine[:, 1]
         for i in range(n):
             _c2c_check_interrupt()
@@ -215,7 +284,10 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
                 blurs[i] = 0.0
                 continue
             g, p, m, t, veil = ready(i)
-            blurs[i] = _softness(g, alike(g, p, m, t, veil), t, fine[i, 0] / clear) * min(1.0, (SOFT_DROP[1] - drop) / (SOFT_DROP[1] - SOFT_DROP[0]))
+            w = alike(g, p, m, t, veil)
+            if linear:                                          # its detail behind the haze, measured as it looks
+                g, t = through(g, t, veil), 1.0
+            blurs[i] = _softness(g, w, t, fine[i, 0] / clear) * min(1.0, (SOFT_DROP[1] - drop) / (SOFT_DROP[1] - SOFT_DROP[0]))
         blurs = np.nan_to_num(_over_time(blurs, shot)) * float(softness)
     out, covered, fires = [], [], []
     for i in range(n):
@@ -226,10 +298,10 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
             continue
         g, p, m, t, veil = ready(i)
         x = _blur(g, float(blurs[i, 0]))
-        hazed = t * x + veil
+        hazed = through(x, t, veil)
         y = x + float(haze) * (hazed - x)
         # background showing through the rim (between curls) already has the plate's own haze: take it there
-        away = (1 - (m / 0.1).clamp(0, 1)) * (1 - _step((_warm(p) - _warm(g)).abs(), 0.08, 0.20))    # not where fire is
+        away = (1 - (m / 0.1).clamp(0, 1)) * (1 - _step((_warm(seen(p)) - _warm(seen(g))).abs(), 0.08, 0.20))    # not where fire is
         core = (m > 0.98).float()
         new = (g * core[..., None]).sum((0, 1)) / core.sum().clamp_min(1)
         shift = torch.zeros_like(y)
@@ -243,13 +315,17 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
             sure = _step(near, 0.02, 0.25)
             if reach == 48:                                     # deep inside only what really looks like background
                 share = share * (1 - _step((x - bg_g).norm(dim=-1), 0.08, 0.20))
-            shift = shift + sure[..., None] * (share[..., None] * (bg_p - (t * bg_g + veil)) - shift)
+            shift = shift + sure[..., None] * (share[..., None] * (bg_p - through(bg_g, t, veil)) - shift)
         y = y + float(haze) * shift
         fires.append(None)
         if fire > 0:
-            soft_p, soft_y = _blur(p, 1.5), _blur(hazed, 4)
+            soft_p, soft_y = _blur(flame_view(p), 1.5), _blur(flame_view(hazed), 4)
             base = F.interpolate(usual[int(shot[i])][None].to(device), size=m.shape, mode="bilinear",
                                  align_corners=False)[0]
+            if linear:                                          # light has no upper end: allow for a part lit brighter
+                common = base[2:].movedim(0, -1)
+                more = common * (_light_change(soft_p, common, m) - 1)
+                base = torch.stack([base[0] + _warm(more), base[1] + more.mean(-1)])
             gain = torch.minimum(_warm(soft_p) - _warm(soft_y), _warm(soft_p) - base[0])
             # light of a fire off screen tints the whole part evenly; a flame covers a piece of it
             tint = float(gain[::4, ::4][m[::4, ::4] > 0.9].quantile(0.25).clamp(0, 0.2)) if (m[::4, ::4] > 0.9).any() else 0.0
@@ -270,8 +346,9 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         out.append(y if gen[i].shape[-1] == 3 else torch.cat([y, gen[i][..., 3:].float()], dim=-1))
     ok = ~np.isnan(fits[:, 0])
     span = lambda v, k=1.0, f="%.2f": (f + " to " + f) % (v.min() * k, v.max() * k)  # noqa: E731
-    note = "plate air: contrast x%s, haze %s of 255 over %d frame(s), %d shot(s)" % (
-        span(fits[ok, 0]), span(fits[ok, 1:].mean(1), 255, "%.0f"), n, shot[-1] + 1)
+    haze_said = "%s in light" % span(fits[ok, 1:].mean(1), 1, "%.4f") if linear else "%s of 255" % span(fits[ok, 1:].mean(1), 255, "%.0f")
+    note = "plate air: contrast x%s, haze %s over %d frame(s), %d shot(s)" % (
+        span(fits[ok, 0]), haze_said, n, shot[-1] + 1)
     if softness > 0:
         note += "; softened by %s px" % span(blurs[ok, 0], 1, "%.1f")
     if fire > 0:

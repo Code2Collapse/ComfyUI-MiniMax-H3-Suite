@@ -10,6 +10,8 @@ partial or absent with a short reason. Everything here is deterministic except t
     parse_reply(text, clauses)           -> per-clause verdicts, or NOT RUN with the reason
     score(verdicts)                      -> 0..1 over the scored clauses, or None (NOT RUN)
     repaired_prompt(prompt, clauses, verdicts, suggestion)
+    pass_indices(total) / merge_passes(...)  -> the optional two-pass audit with a tie-break (L9.680)
+    retention_marker(score)              -> the same score in the official retention_analysis words
 
 Rules from the adversarial review: an unparseable reply or zero frames is NOT RUN (never 0 or 1); camera clauses are
 low-confidence for a small VLM on a few frames and stay out of the score; a judge that also wrote the prompt grades
@@ -27,6 +29,12 @@ WRITE, JUDGE = TASKS
 NOT_RUN = "NOT RUN"
 NOT_RUN_SCORE = -1.0
 VERDICTS = {"present": 1.0, "partial": 0.5, "absent": 0.0}
+UNSURE = "unsure"                   # a verdict that is no evidence: never 0 / 0.5 / 1 on its own (see score)
+PASSES = ("1 pass (as before)", "2 passes + tie-break")
+ONE_PASS, TWO_PASS = PASSES
+# Two-pass audit: frame positions of pass A, pass B and the tie-break C as fractions of the clip (judge protocol).
+PASS_FRACTIONS = {"A": (0.02, 0.25, 0.50, 0.75, 0.97), "B": (0.12, 0.37, 0.62, 0.87, 0.90),
+                  "C": (0.06, 0.30, 0.55, 0.80, 0.94)}
 KINDS = ("subject", "action", "camera", "style", "reference")
 LOW_CONFIDENCE = ("camera",)
 MAX_CLAUSES = 24
@@ -119,13 +127,37 @@ SYSTEM = (
 )
 
 
-def judge_messages(clauses: list[dict[str, Any]], prompt: str, jpegs: list[bytes]) -> list[dict[str, Any]]:
+# The two-pass prompt also offers "unsure"; the one-pass prompt stays word for word as it was.
+SYSTEM_UNSURE = (SYSTEM.replace("partial (only partly or ambiguously visible) or absent (not visible or contradicted). ",
+                                "partial (only partly visible), absent (the frames show it is missing, changed or on the "
+                                "wrong subject) or unsure (the frames do not let you tell). ")
+                 .replace("present|partial|absent", "present|partial|absent|unsure"))
+
+
+def pass_indices(total: int) -> dict[str, list[int]]:
+    """Frame indices of passes A, B and C; a frame is used once, so a very short clip leaves later passes empty."""
+    total, used, out = int(total), set(), {}
+    for name, fractions in PASS_FRACTIONS.items():
+        idx = [i for i in dict.fromkeys(round(f * (total - 1)) for f in fractions) if i not in used] if total > 0 else []
+        used.update(idx)
+        out[name] = idx
+    return out
+
+
+def judge_messages(clauses: list[dict[str, Any]], prompt: str, jpegs: list[bytes],
+                   references: list[tuple[str, bytes]] | None = None, unsure: bool = False) -> list[dict[str, Any]]:
     lines = [f"{c['id']} [{c['kind']}{' ' + c['ref'] if c.get('ref') else ''}]: {c['text']}" for c in clauses]
     text = (f"Prompt:\n{prompt.strip()}\n\nChecklist:\n" + "\n".join(lines)
             + f"\n\n{len(jpegs)} frame(s) follow in time order.")
-    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    parts: list[dict[str, Any]] = []
+    for label, data in references or []:
+        parts.append({"type": "text", "text": f"{label}: a reference picture to compare with. It is NOT a frame of the "
+                                              f"clip and proves nothing about it."})
+        parts.append({"type": "image", "data": data, "mime": "image/jpeg"})
+    parts.append({"type": "text", "text": text})
     parts += [{"type": "image", "data": j, "mime": "image/jpeg"} for j in jpegs]
-    return [{"role": "system", "parts": [{"type": "text", "text": SYSTEM}]}, {"role": "user", "parts": parts}]
+    return [{"role": "system", "parts": [{"type": "text", "text": SYSTEM_UNSURE if unsure else SYSTEM}]},
+            {"role": "user", "parts": parts}]
 
 
 def _json_objects(text: str):
@@ -157,7 +189,7 @@ def parse_reply(text: str, clauses: list[dict[str, Any]]) -> dict[str, Any]:
             if not isinstance(it, dict):
                 continue
             cid, v = str(it.get("id", "")).strip(), str(it.get("verdict", "")).strip().lower()
-            if cid in ids and v in VERDICTS and cid not in verdicts:
+            if cid in ids and (v in VERDICTS or v == UNSURE) and cid not in verdicts:
                 verdicts[cid] = {"verdict": v, "reason": " ".join(str(it.get("reason", "")).split())[:200]}
         if verdicts:
             sug = obj.get("repaired_prompt")
@@ -168,18 +200,57 @@ def parse_reply(text: str, clauses: list[dict[str, Any]]) -> dict[str, Any]:
             "verdicts": {}, "suggestion": ""}
 
 
+def disagreements(clauses: list[dict[str, Any]], a: dict[str, dict[str, str]],
+                  b: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+    """The clauses the two passes do not agree on (a clause only one pass judged counts)."""
+    return [c for c in clauses if (c["id"] in a or c["id"] in b)
+            and a.get(c["id"], {}).get("verdict") != b.get(c["id"], {}).get("verdict")]
+
+
+def merge_passes(clauses: list[dict[str, Any]], a: dict[str, dict[str, str]], b: dict[str, dict[str, str]],
+                 c: dict[str, dict[str, str]]) -> tuple[dict[str, dict[str, str]], float | None]:
+    """(verdicts, stability). A when A and B agree, else the majority of A, B and C, else unsure. Stability = the share
+    of scored-kind clauses on which A and B agree: a score gap smaller than 1 - stability is judge noise."""
+    merged: dict[str, dict[str, str]] = {}
+    agreed = judged = 0
+    for cl in clauses:
+        cid = cl["id"]
+        votes = [p[cid] for p in (a, b, c) if cid in p]
+        if cid not in a and cid not in b:
+            continue
+        same = cid in a and cid in b and a[cid]["verdict"] == b[cid]["verdict"]
+        if not cl["low_confidence"]:
+            judged += 1
+            agreed += same
+        words = [v["verdict"] for v in votes]
+        win = next((v for v in votes if same or words.count(v["verdict"]) >= 2), None)
+        merged[cid] = dict(win) if win else {"verdict": UNSURE, "reason": "the passes disagree: " + " / ".join(words)}
+    return merged, (round(agreed / judged, 4) if judged else None)
+
+
+def retention_marker(sc: float | None) -> str | None:
+    """What the clip delivered, in the official retention_analysis words (judge protocol thresholds)."""
+    if sc is None:
+        return None
+    return "fully_preserved" if sc >= 0.9 else "partially_preserved" if sc >= 0.5 else "weak_reference"
+
+
 def score(clauses: list[dict[str, Any]], verdicts: dict[str, dict[str, str]],
-          include_low_confidence: bool = False) -> float | None:
-    vals = [VERDICTS[verdicts[c["id"]]["verdict"]] for c in clauses
-            if c["id"] in verdicts and (include_low_confidence or not c["low_confidence"])]
+          include_low_confidence: bool = False, unsure_fails: bool = False) -> float | None:
+    """unsure_fails (the two-pass audit): unsure counts as 0; otherwise it is left out, like an unjudged clause."""
+    table = {**VERDICTS, UNSURE: 0.0} if unsure_fails else VERDICTS
+    vals = [table[verdicts[c["id"]]["verdict"]] for c in clauses
+            if c["id"] in verdicts and verdicts[c["id"]]["verdict"] in table
+            and (include_low_confidence or not c["low_confidence"])]
     return round(sum(vals) / len(vals), 4) if vals else None
 
 
 def repaired_prompt(prompt: str, clauses: list[dict[str, Any]], verdicts: dict[str, dict[str, str]],
-                    suggestion: str = "") -> tuple[str, str]:
+                    suggestion: str = "", unsure_fails: bool = False) -> tuple[str, str]:
     """(prompt, source). The model's suggestion when it gave one; otherwise the failed clauses restated first, then
-    the original prompt. No failed clause = the prompt unchanged."""
-    failed = [c for c in clauses if verdicts.get(c["id"], {}).get("verdict") in ("absent", "partial")]
+    the original prompt. No failed clause = the prompt unchanged. unsure_fails: as in score, unsure is a failed clause."""
+    failed = [c for c in clauses if verdicts.get(c["id"], {}).get("verdict") in
+              (("absent", "partial", UNSURE) if unsure_fails else ("absent", "partial"))]
     if not failed:
         return prompt, "unchanged (no absent or partial clause)"
     if suggestion:
@@ -188,16 +259,21 @@ def repaired_prompt(prompt: str, clauses: list[dict[str, Any]], verdicts: dict[s
     return f"{lead}\n{prompt.strip()}", "deterministic (failed clauses restated first)"
 
 
-def report(clauses, parsed, sc, *, judge_model: str, frames: int, total_frames: int, source: str) -> dict[str, Any]:
+def report(clauses, parsed, sc, *, judge_model: str, frames: int, total_frames: int, source: str,
+           unsure_fails: bool = False, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     rows = []
     for c in clauses:
         v = parsed["verdicts"].get(c["id"])
         rows.append({**c, "verdict": v["verdict"] if v else "unjudged", "reason": v["reason"] if v else "",
-                     "scored": bool(v) and not c["low_confidence"]})
+                     "scored": bool(v) and not c["low_confidence"] and (unsure_fails or v["verdict"] != UNSURE)})
     return {
         "status": parsed["status"] if sc is not None or parsed["status"] == NOT_RUN else NOT_RUN,
         "reason": parsed["reason"] or ("" if sc is not None else "no scored clause was judged"),
         "score": sc,
+        "retention_marker": retention_marker(sc),
+        "unsure": sum(1 for r in rows if r["verdict"] == UNSURE),
+        "stability": None,                  # measured only by the two-pass audit
+        **(extra or {}),
         "judge_model": judge_model,
         "frames_judged": frames,
         "frames_total": total_frames,

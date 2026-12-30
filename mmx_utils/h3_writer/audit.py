@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .change_words import change_wording, on_screen_change
 from .modes import is_reference_mode
 
 REFERENCE_SECTIONS = (
@@ -68,11 +69,86 @@ def internal_video_representation_terms(prompt: str) -> list[str]:
     return list(dict.fromkeys(match.group(0) for match in INTERNAL_VIDEO_REPRESENTATION.finditer(prompt)))
 
 
+# ---- ours (L9.680): labels, retention markers and the replacement contract -------------------------------------------
+
+VISIBLE_MARKERS = ("fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference")   # guide 4.1
+AUDIO_MARKERS = ("fully_copy", "partially_copy", "reference", "weak_reference")                        # guide 4.2
+_LABEL = re.compile(r"<\s*(Subject|Picture|Video|Audio)\s+(\d+)\s*>", re.IGNORECASE)
+_LABEL_LINE = re.compile(r"^[\s\-*`]*<\s*(Subject|Picture|Video|Audio)\s+(\d+)\s*>(.*)$", re.IGNORECASE)
+_FIRST_FRAME = re.compile(
+    r"(?i)\b(?:first|opening|initial)\s+(?:visible\s+)?frame\b|\bframe\s+(?:0|zero|one|1)\b|\b00:00\.000\b|"
+    r"\b(?:from|at)\s+the\s+(?:very\s+)?(?:start|beginning|outset)\b")
+_IN_PLACE = re.compile(r"(?i)\balready\b|\bin place\b|\bfully\b|\breplaced\b|\bpresent\b|\bis\s+<|"
+                       r"\b(?:fills?|occup(?:y|ies)|takes?\s+the\s+place)\b")
+_NOT_IN_PLACE = re.compile(r"(?i)\boff[\s-]?(?:screen|frame|camera)\b|\bnot\s+(?:yet|in\s+place|visible)\b|\babsent\b|"
+                           r"\bstill\s+(?:the\s+)?(?:human|original|present|visible)\b")
+
+
+def without_dialogue(text: str) -> str:
+    return re.sub(r"(?is)<d>.*?</d>", " ", text or "")
+
+
+def subject_labels(text: str) -> set[str]:
+    return {f"<Subject {int(n)}>" for kind, n in _LABEL.findall(text or "") if kind.lower() == "subject"}
+
+
+def bad_retention_lines(section: str) -> list[str]:
+    """Labels whose retention_analysis line has no official marker right after its colon."""
+    bad: list[str] = []
+    for line in section.splitlines():
+        m = _LABEL_LINE.match(line)
+        if not m:
+            continue
+        rest, depth = m.group(3), -1
+        while depth != len(rest):                       # nested parentheses, innermost first
+            depth, rest = len(rest), re.sub(r"\([^()]*\)", " ", rest)
+        rest = re.sub(r"\d:\d", "0", rest)              # the colon of a time code is not the label's colon
+        marker = re.match(r"[^:]*:[\s*`\[]*([A-Za-z_]+)", rest)
+        allowed = AUDIO_MARKERS if m.group(1).lower() == "audio" else VISIBLE_MARKERS
+        if not marker or marker.group(1).lower() not in allowed:
+            bad.append(f"<{m.group(1).title()} {int(m.group(2))}>")
+    return list(dict.fromkeys(bad))
+
+
+def morph_wording(text: str) -> tuple[list[str], list[str]]:
+    """(wording that makes the replacement happen on screen, the same words inside a negation)."""
+    found = change_wording(text)
+    return (list(dict.fromkeys(w for w, negated in found if not negated)),
+            list(dict.fromkeys(w for w, negated in found if negated)))
+
+
+def has_first_frame_lock(text: str) -> bool:
+    """True when one sentence says the replacement is there on the first frame."""
+    text = without_dialogue(text).replace("00:00.000", "first frame")
+    return any(_FIRST_FRAME.search(s) and _IN_PLACE.search(s) and not _NOT_IN_PLACE.search(s)
+               for s in re.split(r"(?<=[.!?;])\s+|\n+", text))
+
+
+def _reference_contract(prompt: str, mode: str, sections: dict[str, str], brief: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"bad_retention_lines": [], "retention_without_labels": False, "undefined_subjects": [],
+                           "missing_subject_definition": False, "morph_wording": [], "negated_morph_wording": [],
+                           "missing_first_frame_lock": False}
+    retention = sections.get("retention_analysis")
+    if retention is not None:
+        out["bad_retention_lines"] = bad_retention_lines(retention)
+        out["retention_without_labels"] = not any(_LABEL_LINE.match(line) for line in retention.splitlines())
+    if "subject_definitions" in sections:
+        defined = subject_labels(sections["subject_definitions"])
+        out["undefined_subjects"] = sorted(subject_labels(prompt) - defined)
+        out["missing_subject_definition"] = mode == "Replacement" and not defined
+    if mode == "Replacement" and not on_screen_change(brief):
+        out["morph_wording"], out["negated_morph_wording"] = morph_wording(prompt)
+        opening = [sections[s] for s in ("summary", "detailed_description") if s in sections]
+        out["missing_first_frame_lock"] = bool(opening) and not any(has_first_frame_lock(t) for t in opening)
+    return out
+
+
 def audit_prompt(
     prompt: str,
     mode: str = "Reference",
     duration_seconds: float | None = None,
     camera_structure_allowed: bool = True,
+    brief: str = "",
 ) -> dict[str, Any]:
     if not is_reference_mode(mode):
         return audit_base_prompt(prompt, mode, duration_seconds)
@@ -87,12 +163,10 @@ def audit_prompt(
     section_order = [name for name, _ in ordered]
     order_valid = section_order == [section for section in REFERENCE_SECTIONS if section in positions]
 
-    detailed = ""
+    starts = [match.start() for _, match in ordered] + [len(prompt)]
+    sections = {name: prompt[match.end():starts[i + 1]] for i, (name, match) in enumerate(ordered)}
     detailed_match = positions.get("detailed_description")
-    if detailed_match:
-        following = [match.start() for _, match in ordered if match.start() > detailed_match.start()]
-        end = min(following) if following else len(prompt)
-        detailed = prompt[detailed_match.end():end]
+    detailed = sections.get("detailed_description", "")
     detailed_for_count = re.sub(r"\[Shot\s+\d+\]", "", detailed, flags=re.IGNORECASE)
     detailed_words = len(re.findall(r"[A-Za-z]+(?:[-'][A-Za-z]+)*", detailed_for_count))
     has_shot_marker = bool(re.search(r"(?im)^\s*\[Shot\s+1\]", detailed))
@@ -105,7 +179,9 @@ def audit_prompt(
             task_label = label_match.group(1).strip()
     missing_task_label = summary_match is not None and task_label is None
     missing_shot_marker = detailed_match is not None and not has_shot_marker
-    generation_word_target = bool(task_label and "generation" in task_label.lower())
+    # guide 5.2: descriptions of video edits scale with the source and do not follow the generation range
+    generation_word_target = bool(task_label and "generation" in task_label.lower()
+                                  and "video editing" not in task_label.lower())
     word_target_met = 350 <= detailed_words <= 500 if generation_word_target else None
     if not generation_word_target:
         length_status = "not_applicable"
@@ -134,6 +210,11 @@ def audit_prompt(
         quality_warnings.append("severely short detailed_description")
     elif length_status == "short_internal_warning":
         quality_warnings.append("short detailed_description")
+    contract = _reference_contract(prompt, mode, sections, brief)
+    if contract["negated_morph_wording"]:
+        quality_warnings.append("a negation still names the change (" + ", ".join(contract["negated_morph_wording"])
+                                + "): say what is there from the first frame instead")
+    contract_failed = any(contract[k] for k in contract if k != "negated_morph_wording")
     repair_required = (
         not structure_pass
         or bool(invalid_timestamp_values)
@@ -141,10 +222,13 @@ def audit_prompt(
         or missing_dialogue_source
         or missing_task_label
         or missing_shot_marker
+        or contract_failed
     )
 
     return {
+        **contract,
         "mode": mode,
+        "on_screen_change_requested": mode == "Replacement" and on_screen_change(brief),
         "required_sections": list(REFERENCE_SECTIONS),
         "missing_sections": missing,
         "section_order_valid": order_valid,
@@ -169,6 +253,7 @@ def audit_prompt(
             and not missing_dialogue_source
             and not missing_task_label
             and not missing_shot_marker
+            and not contract_failed
         ),
         "quality_target_pass": not quality_warnings,
         "reference_understanding": "manual_review_required",

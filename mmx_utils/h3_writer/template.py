@@ -10,7 +10,8 @@ import re
 
 from .guides import FL2VA_INSTRUCTION, I2VA_INSTRUCTION, L2VA_INSTRUCTION
 from .media import PLATE_AUDIO_SOURCE, Reference
-from .modes import Mode, task_label
+from .change_words import on_screen_change
+from .modes import Mode, mode_for, task_label
 from .references import canonical_reference_tags
 
 # overall_soundscape takes ambience and physical / non-verbal sounds; speech stays in the description (guide 4.6)
@@ -57,6 +58,57 @@ def _music(brief: str) -> str:
     return " ".join(_sentence(s) for s in picked) if picked else "N/A"
 
 
+_FACE_WORDS = re.compile(
+    r"(?i)\b(?:faces?|heads?|mouths?|lips?|muzzles?|snouts?|jaws?|noses?|beaks?|eyes?|teeth|m[ae]n|wom[ae]n|persons?|people|"
+    r"boys?|girls?|child(?:ren)?|kids?|bab(?:y|ies)|infants?|actors?|actress(?:es)?|performers?|characters?|humans?|"
+    r"singers?|dancers?|speakers?|animals?|creatures?|monsters?|apes?|monkeys?|dogs?|cats?|horses?)\b")
+_KEYFRAME_WORDS = re.compile(r"(?i)\b(?:first|last|opening|final|key)[\s-]*frame\b|\bkeyframe\b|\bstoryboard\b|"
+                             r"\bcomposition\b")
+# a part, not a whole subject: its look goes onto the subject in the plate (guide 4.1 attribute_transfer)
+_PARTS = (r"(?:faces?|heads?|mouths?|lips?|muzzles?|snouts?|jaws?|noses?|beaks?|eyes?|ears?|hair|hands?|arms?|legs?|feet|"
+          r"skin|clothes|clothing|costumes?|outfits?|shirts?|jackets?|hats?|masks?|teeth|tails?)\b")
+_HOLDS = r"with|wearing|holding|carrying|covering|touching|hiding|showing|raising|waving|scratching|rubbing|who|whose|that"
+_PART_REPLACED = re.compile(
+    r"(?i)\b(?:replac\w*|swap|change|exchange|switch|substitute)\s+(?:only\s+)?(?:(?!(?:by|from|in|into|to|of|on|for|" + _HOLDS
+    + r")\b)[\w'-]+\s+){0,5}?" + _PARTS + r"|\b(?:face|head)[\s-]*swap|"
+    r"\b" + _PARTS + r"(?:\s*\b(?:of|in)\s+(?:[\w'-]+\s+|<Video \d+>\s*){1,3}){0,2}\s*\b(?:is|are|gets?|be)\s+(?:replaced|swapped)")
+_PART_HELD = re.compile(r"(?i)\b(?:" + _HOLDS + r")\s+(?:[\w'-]+\s+){0,3}$")
+_NEGATED = re.compile(r"(?i)\b(?:no|not|never|without|\w+n't)\s+(?:\w+\s+)?$")
+
+
+def _replaces_a_part(brief: str) -> bool:
+    text = brief.replace("\u2019", "'")
+    return any(not _PART_HELD.search(text[:m.start()]) and not _NEGATED.search(text[:m.start()])
+               for m in _PART_REPLACED.finditer(text))
+
+
+_SWAPS = re.compile(r"(?i)\b(?:with|by|into|to)\s+(?:[\w',-]+\s+){0,8}(<Picture \d+>)")
+
+
+def _subjects(mode: Mode, brief: str, refs: list[Reference]) -> list[tuple[str, list[str]]]:
+    """[(label, its pictures)]: pictures that only show content become <Subject N> (guide 2.2). In Replacement all
+    pictures show one new subject, unless the brief gives each its own "... with <Picture N>"."""
+    pictures = [r.ref for r in refs if r.kind == "image" and not _is_frame_anchor(mode, brief, r.ref)]
+    if mode.key == "Replacement" and len(pictures) > 1 and len(set(_SWAPS.findall(brief)) & set(pictures)) < len(pictures):
+        return [("<Subject 1>", pictures)]
+    return [(f"<Subject {i}>", [p]) for i, p in enumerate(pictures, 1)]
+
+
+def _is_frame_anchor(mode: Mode, brief: str, ref: str) -> bool:
+    return mode.key != "Replacement" and any(ref in s and _KEYFRAME_WORDS.search(s) for s in _sentences(brief))
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _follows(brief: str) -> str:
+    """What the replacement takes from <Video 1>, frame by frame."""
+    face = ("lip opening, every lip closure, visible teeth and tongue, jaw, cheeks, eyes, head pose, "
+            if _FACE_WORDS.search(brief) else "")
+    return f"its {face}position, motion, timing, light and haze"
+
+
 def _role(mode: Mode, ref: Reference) -> str:
     if ref.kind == "audio":
         if ref.source == PLATE_AUDIO_SOURCE:
@@ -69,8 +121,8 @@ def _role(mode: Mode, ref: Reference) -> str:
             return "the source plate that the target video edits"
         if mode.key == "Continuation":
             return "the source video that the target video continues"
-    if ref.kind == "image" and mode.key == "Replacement":
-        return "the new subject's identity and appearance"
+    if ref.kind == "image":
+        return "a frame reference in the place the brief gives it"
     return "a reference for the elements the brief assigns to it"
 
 
@@ -78,17 +130,45 @@ def _retention(mode: Mode, ref: Reference) -> str:
     if ref.kind == "audio":
         if ref.source == PLATE_AUDIO_SOURCE:
             if mode.key == "Continuation":
-                return f"{ref.ref} is referenced: the target's sound continues its audible character."
-            return f"{ref.ref} is reused as the target video's sound."
-        return f"{ref.ref} is referenced in the role the brief gives it."
-    if ref.kind == "video" and ref.ref == "<Video 1>" and mode.key in ("V2VEdit", "Replacement"):
-        return (f"{ref.ref} keeps its composition, camera, motion, timing, setting and lighting; only what the brief "
-                f"changes is edited.")
+                return f"{ref.ref}: reference - the target's sound continues its audible character."
+            return f"{ref.ref}: fully_copy - it is reused as the target video's sound."
+        return f"{ref.ref}: reference - it is used in the role the brief gives it."
+    if ref.kind == "video" and ref.ref == "<Video 1>" and mode.key == "V2VEdit":
+        return (f"{ref.ref} (source plate): partially_preserved - composition, camera, motion, timing, setting and "
+                f"lighting are kept; only what the brief changes is edited.")
     if ref.kind == "video" and ref.ref == "<Video 1>" and mode.key == "Continuation":
-        return f"{ref.ref} provides the starting state; the target continues from its final moment."
-    if ref.kind == "image" and mode.key == "Replacement":
-        return f"{ref.ref} is transferred as the new subject's identity and appearance, replacing the original subject."
-    return f"{ref.ref} is applied in the role the brief assigns to it."
+        return f"{ref.ref} (starting state): fully_preserved - the target continues from its final moment."
+    if ref.kind == "image":
+        return f"{ref.ref} (frame reference): fully_preserved - it is applied where the brief places it."
+    return f"{ref.ref} (reference): partially_preserved - only the elements the brief assigns to it are used."
+
+
+def _write_replacement(brief: str, body: str, refs: list[Reference]) -> tuple[list[str], str, list[str], str]:
+    """(definitions, summary, retention, Shot 1). The replacement is stated as already there on the first frame, and the
+    plate owns the performance; every statement is positive (H3 also reacts to what a negation names)."""
+    subjects = _subjects(mode_for("Replacement"), brief, refs)
+    names = _and([s for s, _ in subjects])
+    one = len(subjects) == 1
+    be = "is" if one else "are"
+    pictures = [p for _, ps in subjects for p in ps]
+    part = _replaces_a_part(brief)
+    definitions = [f"{s} is the replacement shown in {_and(ps)}: its anatomy, shape and surface look." for s, ps in subjects]
+    marker = ("attribute_transfer - its look goes onto the subject in <Video 1>" if part else
+              "fully_preserved - its look replaces the original subject")
+    retention = [f"{s} (every frame of [Shot 1]): {marker}, complete from the first frame to the last." for s, _ in subjects]
+    retention.append(f"<Video 1> (source plate): partially_preserved - everything outside the replacement is kept; {names} "
+                     f"{'fills' if one else 'fill'} the replaced area on every frame, and <Video 1> alone sets "
+                     f"{_follows(brief)}.")
+    if on_screen_change(brief):
+        lock = opening = ""
+    else:
+        lock = f" From the very first frame {names} {be} already fully in place."
+        opening = f"On the first frame {names} {be} already fully in place, and {'stays' if one else 'stay'} so to the last frame. "
+    first = _sentence(_sentences(brief)[0])
+    summary = lock + (" " + first if "<d>" not in first.lower() else "")
+    shot = (f"{opening}{body} On every frame {names} {'performs' if one else 'perform'} exactly what <Video 1> shows at the "
+            f"same moment, in its light and haze; {_and(pictures)} {'gives' if len(pictures) == 1 else 'give'} only the look.")
+    return definitions, summary, retention, shot
 
 
 def write(mode: Mode, brief: str, duration: float, refs: list[Reference]) -> str:
@@ -116,21 +196,34 @@ def write(mode: Mode, brief: str, duration: float, refs: list[Reference]) -> str
     brief_audio = bool(canonical_reference_tags(brief, "Audio") & {r.ref for r in refs if r.kind == "audio"})
     label = task_label(mode.key, plate_audio, has_audio_ref=brief_audio)
     edited = " The target video is an edited version of <Video 1>." if mode.key in ("V2VEdit", "Replacement") else ""
-    definitions = "\n".join(f"{r.ref} is {_role(mode, r)}." for r in refs)
-    retention = "\n".join(_retention(mode, r) for r in refs)
+    subjects = _subjects(mode, brief, refs)
+    in_subject = {p for _, pictures in subjects for p in pictures}
+    others = [r for r in refs if r.ref not in in_subject]
+    if mode.key == "Replacement":
+        subject_defs, summary_body, subject_keep, shot = _write_replacement(brief, body, refs)
+        others_keep = [r for r in others if r.ref != "<Video 1>"]
+    else:
+        subject_defs = [f"{s} is the visible content of {_and(ps)} that the brief uses." for s, ps in subjects]
+        subject_keep = [f"{s} ([Shot 1]): fully_preserved - applied in the role the brief gives {_and(ps)}."
+                        for s, ps in subjects]
+        summary_body, shot, others_keep = f" {body}", body, others
+    definitions = "\n".join(subject_defs + [f"{r.ref} is {_role(mode, r)}." for r in others])
+    retention = "\n".join(subject_keep + [_retention(mode, r) for r in others_keep])
     mentions = ", ".join(r.ref for r in refs if r.kind != "audio")
     n_vis = sum(1 for r in refs if r.kind != "audio")
     role = "its assigned role" if n_vis == 1 else "their assigned roles"
     style = (f"The target video follows the brief and uses {mentions} in {role}." if mentions
              else "The target video follows the brief.")
+    if mode.key == "Replacement":
+        style = "The target video keeps the visual style of <Video 1>."
     return "\n".join([
         f"subject_definitions:\n{definitions}",
         "",
-        f"summary: {label}{edited} {body}",
+        f"summary: {label}{edited}{summary_body}",
         "",
         f"retention_analysis:\n{retention}",
         "",
-        f"detailed_description:\n{style}\n[Shot 1] {body}",
+        f"detailed_description:\n{style}\n[Shot 1] {shot}",
         "",
         f"overall_soundscape: {sound}",
         "",
