@@ -71,7 +71,7 @@ function vueNodesActive() {
     try { return app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled") === true; } catch (_e) { return false; }
 }
 
-const ENGINE_VERSION = 4;          // raise it in BOTH packs when the engine changes
+const ENGINE_VERSION = 5;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
@@ -333,6 +333,16 @@ function sameValue(a, b) {
 export function relayoutNode(node) {
     const spec = managed(node);
     if (!spec || !node.widgets) return;
+    let beforeMin;
+    if (!vueNodesActive() && typeof node.__c2cLayoutMinH === "number") {
+        try {
+            const w0 = node.size?.[0] || 0;
+            node.__c2cLayoutWidth = w0 || undefined;
+            beforeMin = node.computeSize()[1];
+        } finally {
+            node.__c2cLayoutWidth = undefined;
+        }
+    }
     if (spec.status) ensureStatus(node.type);
     const sectionsActive = sectionsOn();
     const open = openSet(node);
@@ -384,11 +394,11 @@ export function relayoutNode(node) {
         if (node.__c2cCard && !node.__c2cCard.disposed) {
             try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
         }
-        fit(node);
+        fit(node, beforeMin);
     }
 }
 
-function fit(node) {
+function fit(node, beforeMin) {
     node.__c2cLayoutFitted = true;
     if (vueNodesActive()) {
         vueSyncNodeWidgets(node);
@@ -396,10 +406,23 @@ function fit(node) {
         return;
     }
     try {
+        const curW = node.size?.[0] || 0;
+        const curH = node.size?.[1] || 0;
         const min = node.computeSize();
-        const width = Math.max(node.size?.[0] || 0, min[0]);
+        const width = Math.max(curW, min[0]);
         node.__c2cLayoutWidth = width;
-        const h = node.computeSize()[1];
+        const minH = node.computeSize()[1];
+        let h;
+        if (typeof node.__c2cLayoutMinH === "number") {
+            const refMin = typeof beforeMin === "number" ? beforeMin : node.__c2cLayoutMinH;
+            const extra = Math.max(0, curH - refMin);
+            h = minH + extra;
+        } else if (node.__c2cLayoutConfigured) {
+            h = Math.max(curH, minH);
+        } else {
+            h = minH;
+        }
+        node.__c2cLayoutMinH = minH;
         node.setSize([width, h]);
     } finally {
         node.__c2cLayoutWidth = undefined;
@@ -480,7 +503,11 @@ if (!globalThis.__c2cNodeLayoutExt) {
                 };
             };
             wrap("onNodeCreated", function () { queueMicrotask(() => attach(this)); });
-            wrap("onConfigure", function () { attach(this); });            // values are restored before onConfigure
+            wrap("onConfigure", function () {
+                this.__c2cLayoutConfigured = true;
+                this.__c2cLayoutMinH = undefined;
+                attach(this);
+            });            // values are restored before onConfigure
             wrap("onAfterGraphConfigured", function () { attach(this); });
             wrap("onAdded", function () { attach(this); });                  // paste, convert to subgraph, undo
             wrap("onConnectionsChange", function () { if (managed(this)) schedule(this); });
