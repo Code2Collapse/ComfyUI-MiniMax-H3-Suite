@@ -232,8 +232,8 @@ export function estimateWidgetHeight(presetItems, readoutItems, width) {
   const avail = Math.max(80, w - 36);
   const pRows = Math.max(1, estimateWrappedRows(presetItems, avail));
   const rRows = readoutItems && readoutItems.length ? Math.max(1, estimateWrappedRows(readoutItems, avail)) : 0;
-  const contentH = 12 + pRows * 24 + (pRows - 1) * 4 + (rRows ? 5 + rRows * 24 + (rRows - 1) * 4 : 0);
-  return Math.min(220, contentH) + 2 * MARGIN + 4;
+  const contentH = 12 + pRows * 20 + (pRows - 1) * 4 + (rRows ? 5 + rRows * 20 + (rRows - 1) * 4 : 0);
+  return Math.min(220, contentH) + 2 * MARGIN;
 }
 
 function visibleItems(el) {
@@ -379,7 +379,7 @@ function buildDom(node) {
       visibleItems(presetRow),
       st.hasReadout ? visibleItems(readoutWrap) : [],
       w,
-    ) - (2 * MARGIN + 4);
+    ) - 2 * MARGIN;
 
     if (root.isConnected && root.clientWidth > 20) {
       const rr = root.getBoundingClientRect();
@@ -389,14 +389,15 @@ function buildDom(node) {
         const rH = st.hasReadout ? readoutWrap.getBoundingClientRect().height / scale : 0;
         const domH = Math.ceil(12 + pH + (rH > 0 ? 5 + rH : 0));
         if (Number.isFinite(domH) && domH > 0) {
-          return Math.min(220, Math.max(est, domH));
+          const settled = Math.abs(root.clientWidth - Math.max(80, w - 24)) <= 36;
+          return Math.min(220, settled ? domH + 2 : Math.max(est, domH));
         }
       }
     }
     return Math.min(220, est);
   };
 
-  const measureWidgetHeight = (width) => measureContentHeight(width) + 2 * MARGIN + 4;
+  const measureWidgetHeight = (width) => measureContentHeight(width) + 2 * MARGIN;
 
   const renderReport = (reportText) => {
     const parsed = parsePlateAirReport(reportText);
