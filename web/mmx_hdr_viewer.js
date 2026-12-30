@@ -466,7 +466,7 @@ function setWidgetVisible(node, w, visible) {
 function attachGainMapJoinVisibility(node) {
     if (!node || node._mmxGainMapVisAttached) return;
     node._mmxGainMapVisAttached = true;
-    let savedH = 0, savedUntil = 0;
+    let savedH = Number(node.__c2cSavedH) || Number(node.size?.[1]) || 0, savedUntil = savedH > 0 ? Date.now() + 2500 : 0;
     const sync = () => {
         const hm = (node.widgets || []).find((w) => w?.name === "hybrid_mode");
         if (!hm) return;
@@ -489,7 +489,7 @@ function attachGainMapJoinVisibility(node) {
             const sz = node.computeSize?.();
             if (sz && node.size) {
                 const vue = !!globalThis.LiteGraph?.vueNodesMode;
-                const keepH = savedH > 0 && Date.now() < savedUntil ? Math.max(node.size[1], savedH) : 0;
+                const keepH = Math.max(Number(node.__c2cSavedH) || 0, savedH > 0 && Date.now() < savedUntil ? Math.max(node.size[1], savedH) : 0);
                 node.setSize?.([Math.max(node.size[0], sz[0]), vue ? node.size[1] : Math.max(keepH, sz[1])]);
             }
             node.setDirtyCanvas?.(true, true);
@@ -501,6 +501,7 @@ function attachGainMapJoinVisibility(node) {
         hm.callback = function () {
             savedH = 0;
             savedUntil = 0;
+            delete node.__c2cSavedH;
             const r = origCb?.apply(this, arguments);
             sync();
             return r;
