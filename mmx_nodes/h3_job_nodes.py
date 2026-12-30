@@ -710,7 +710,7 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
               diff_max: float = 0.0, memory: dict | None = None, colour_drift_max: float = 0.0,
               plate: torch.Tensor | None = None, mask: torch.Tensor | None = None, protect_px: int = 4,
               background_max: float = 0.008, mask_jump_max: float = 0.35, strict_masks: bool = False,
-              seam_ratio_max: float = 1.5) -> dict:
+              seam_ratio_max: float = 1.5, edit_change_warn: float = 0.0) -> dict:
     p = seg["plan"]
     checks = []
     expected = int(p["model_frames"])
@@ -749,6 +749,8 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
                            "max": colour_drift_max})
     checks += edit_checks(images, p, plate, mask, protect_px=protect_px, background_max=background_max,
                           mask_jump_max=mask_jump_max, strict_masks=strict_masks)
+    if edit_change_warn > 0 and plate is not None and mask is not None:
+        checks += change_check(images, p, plate, mask, edit_change_warn)
     if plate is not None and context is not None and seam_ratio_max > 0:
         checks += seam_check(images, p, plate, context, seam_ratio_max)
     verdict = "pass" if all(c["ok"] for c in checks) else "fail"
@@ -776,6 +778,31 @@ def seam_check(images: torch.Tensor, p: dict, plate: torch.Tensor, context: torc
     seam, seam_src = BD.seam_ratio(out, 1), BD.seam_ratio(src, 1)
     return [{"name": "no seam at the segment start", "ok": seam <= max(limit, limit * seam_src),
              "value": round(seam, 3), "source": round(seam_src, 3), "max": limit}]
+
+
+def change_check(images: torch.Tensor, p: dict, plate: torch.Tensor, mask: torch.Tensor, limit: float) -> list[dict]:
+    """L9.680: was the masked part really replaced? Mean difference from the plate inside the mask, per accepted frame.
+    Only a warning: a small change can be wanted, and a retry would render the same prompt again. edit_checks has
+    already refused a plate or mask of another size."""
+    m = mask[None] if mask.ndim == 2 else mask if mask.ndim == 3 else mask[..., 0]
+    off, n = accepted_slice(p)
+    a0, per = int(p["accepted"][0]), {}
+    for t in range(off, min(off + n, images.shape[0])):
+        inside = m[t].to(images.device) > 0.5
+        if inside.any():
+            a = images[t, ..., :3][inside].float()
+            per[a0 + t - off] = float((a - plate[t, ..., :3].to(images.device)[inside].float()).abs().mean())
+    if not per:
+        return []
+    mean = sum(per.values()) / len(per)
+    weak = [f for f, v in per.items() if v < limit]
+    out = {"name": "the masked part was replaced", "ok": True, "warning": bool(weak), "value": round(mean, 5),
+           "weakest": round(min(per.values()), 5), "min": limit, "frames": weak[:100]}
+    if weak:
+        out["message"] = (f"{len(weak)} of {len(per)} frames changed by less than {255 * limit:.1f} of 255 inside the "
+                          f"mask (mean {255 * mean:.1f}): the old part may still be there. Compare with the plate, and "
+                          f"describe in the prompt what is different about the new part.")
+    return [out]
 
 
 def edit_checks(images: torch.Tensor, p: dict, plate: torch.Tensor | None, mask: torch.Tensor | None, *,
@@ -937,7 +964,13 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                     io.String.Input("paste_ledger", optional=True, force_input=True,
                                     tooltip="H3 Subject Uncrop's ledger_json. Then protect_px counts in pixels of the "
                                             "crop, so it fits a paste mask that was grown there, however much the crop "
-                                            "was resized. Without it protect_px counts in plate pixels.")],
+                                            "was resized. Without it protect_px counts in plate pixels."),
+                    io.Float.Input("edit_change_warn", default=0.0, min=0.0, max=1.0, step=0.001,
+                                   tooltip="0 = off. With plate and mask: warn (never fail) when a frame differs from "
+                                           "the plate by less than this inside the mask - the old face may still be "
+                                           "there. 0.016 (4 of 255) is a start for a face or head: on one real shot "
+                                           "two weak swaps measured 2.0 and 2.3 of 255, a good one 8.0.",
+                                   extra_dict={'c2c_section': 'Plate'})],
             outputs=[io.String.Output("qc_report", tooltip="h3.qc_report JSON: segment, attempt, verdict (pass / "
                                                            "fail) and every check with its value. Feed H3 Job "
                                                            "Commit's qc_report."),
@@ -953,7 +986,7 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                 seam_max=0.08, diff_max=0.0, memory="", colour_drift_max=12.0, plate=None, mask=None, protect_px=4,
                 background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
                 reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
-                paste_ledger=None) -> io.NodeOutput:
+                paste_ledger=None, edit_change_warn=0.0) -> io.NodeOutput:
         seg = _segment(segment, "H3 QC Gate", ("plan",))
         dr = _opt_json(diff_report, "H3 QC Gate", "diff_report")
         mem = _json(memory, MEMORY, "H3 QC Gate") if str(memory or "").strip() else None
@@ -961,7 +994,7 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                         diff_report=dr, diff_max=diff_max, memory=mem, colour_drift_max=colour_drift_max,
                         plate=plate, mask=mask, protect_px=plate_px(protect_px, paste_ledger),
                         background_max=background_max, mask_jump_max=mask_jump_max, strict_masks=strict_masks,
-                        seam_ratio_max=seam_ratio_max)
+                        seam_ratio_max=seam_ratio_max, edit_change_warn=float(edit_change_warn or 0))
         ident = ""
         if float(identity_min_cosine or 0) > 0:
             ident_check = identity_qc_check(images, seg, reference_face, face_mask, float(identity_min_cosine),
@@ -1241,6 +1274,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
             notes.append(f"segment {sid}: alternate take rejected, the chosen take stays accepted" if res == "alternate"
                          else f"segment {sid} rejected - " + ("retrying with a new seed" if res == "retry"
                                                               else "retries used up, waiting for review"))
+        notes += [f"check: {c['message']}" for c in (qc or {}).get("checks") or []       # L9.680: a warning is said
+                  if isinstance(c, dict) and c.get("warning") and c.get("message")]
         final = ""
         if j.state == "ASSEMBLING":
             final = assemble(j, spec)

@@ -148,7 +148,8 @@ def _qc_summary(qc: Any) -> Any:
         return qc
     out = {k: qc[k] for k in _QC_KEYS if k in qc}
     if isinstance(qc.get("checks"), list):                      # H3 QC Gate: [{name, ok, value, expected | max}]
-        out["checks"] = [{k: c.get(k) for k in ("name", "ok", "value", "expected", "max") if c.get(k) is not None}
+        out["checks"] = [{**{k: c.get(k) for k in ("name", "ok", "value", "expected", "max") if c.get(k) is not None},
+                          **{k: c[k] for k in ("warning", "min", "message") if c.get("warning") and c.get(k) is not None}}
                          for c in qc["checks"][:CHECKS_MAX] if isinstance(c, dict)]
     return out
 

@@ -5262,6 +5262,7 @@ Judges the generated segment: frame count, finite values, no black frames, not f
 | `identity_min_cosine` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.01 | 0 = off (the gate behaves exactly as before). ArcFace cosine to reference_face that every scored window's mean must reach; 0.45 is a sensible start (same person on clean stills is usually 0.5-0.8, another person below 0.3). Needs insightface + antelopev2 or buffalo_l in models/insightface/models; without them the check is skipped with a message, never downloaded. |
 | `identity_window` | `INT` | default `8`, range 1…256 | Frames per identity window: the window mean is judged, so one bad frame (blink, motion blur) does not fail the segment. |
 | `paste_ledger` | `STRING` | optional, link | H3 Subject Uncrop's ledger_json. Then protect_px counts in pixels of the crop, so it fits a paste mask that was grown there. Without it protect_px counts in plate pixels |
+| `edit_change_warn` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.001 | 0 = off. With plate and mask: warn (never fail) when a frame differs from the plate by less than this inside the mask - the old face may still be there. 0.016 (4 of 255) is a start for a face or head. H3 Job Commit repeats the warning in its status. |
 
 **Optional inputs**
 
