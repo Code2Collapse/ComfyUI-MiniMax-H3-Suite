@@ -129,8 +129,11 @@ _REPLACEMENT_RULES = (
     "when teeth and tongue are visible, jaw, cheeks, eyes and head pose. "
     "5. <Picture N> gives anatomy and surface look only; its own still pose, expression and mouth opening are never "
     "copied. "
-    "6. Write positive, concrete statements, keep every fact of the brief, say each thing once per section and stay "
-    "compact: the 350-500 word range is for generation tasks, not for this edit. "
+    "6. Write positive, concrete statements, keep every fact of the brief that rule 7 allows, say each "
+    "thing once per section and stay compact: the 350-500 word range is for generation tasks, not for this edit. "
+    "7. <Video 1> is often a crop of a larger shot. Name the shot size, clothing, props and body parts of <Video 1> only "
+    "as its frames show them, and leave out what lies outside the frame even when the brief or a <Picture N> has it. State "
+    "that the subject keeps the size and position it has in <Video 1> on every frame, the first included. "
 )
 _ON_SCREEN_CHANGE = (
     "The brief asks for an on-screen change: describe when it starts and ends as the brief says, instead of rule 2. "
