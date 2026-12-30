@@ -35,7 +35,18 @@ function ensureStyles() {
 .mmx-pw-pill{padding:2px 6px;border-radius:4px;font:700 11px/1.1 ui-monospace,monospace;
   border:1px solid var(--cu-edge-strong);background:var(--cu-panel);color:var(--cu-ink-soft)}
 .mmx-pw-pill--clip{border-color:var(--cu-accent);background:rgba(225, 29, 72,.22);color:var(--cu-ink)}
+.mmx-pw-pill--ok{border-color:rgba(74,222,128,.55);background:rgba(74,222,128,.16);color:#86efac}
 .mmx-pw-pill--warn{border-color:var(--cu-danger);background:rgba(255,42,85,.18);color:var(--cu-series-4)}
+.mmx-pw-pill--amber{border-color:rgba(245,194,107,.65);background:rgba(245,194,107,.16);color:var(--cu-warn)}
+.mmx-pw-chips{display:flex;flex-wrap:wrap;gap:3px}
+.mmx-pw-chip{padding:1px 5px;border-radius:3px;font:600 10px/1.25 ui-monospace,monospace;
+  border:1px solid var(--cu-edge);background:var(--cu-panel);color:var(--cu-ink-soft)}
+.mmx-pw-chip--ok{border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.13);color:#86efac}
+.mmx-pw-chip--bad{border-color:rgba(255,42,85,.55);background:rgba(255,42,85,.16);color:var(--cu-series-4)}
+.mmx-pw-chip--mid{border-color:rgba(245,194,107,.55);background:rgba(245,194,107,.14);color:var(--cu-warn)}
+.mmx-pw-pre{margin:0;padding:5px 6px;border-radius:4px;background:var(--cu-panel);border:1px solid var(--cu-edge);
+  color:var(--cu-ink-soft);font:500 10px/1.35 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;
+  max-height:110px;overflow-y:auto}
 .mmx-pw-btn{padding:2px 7px;border-radius:4px;cursor:pointer;border:1px solid var(--cu-edge-strong);
   background:rgba(225, 29, 72,.18);color:var(--cu-ink);font:600 11px/1.2 ui-monospace,monospace}
 .mmx-pw-btn:hover{border-color:var(--cu-accent-hi);background:rgba(225, 29, 72,.32);color:var(--cu-ink)}
@@ -107,6 +118,63 @@ function tryParseBrief(raw) {
     return null;
 }
 
+function tryParseJson(raw) {
+    if (!raw) return null;
+    if (typeof raw === "object") return raw;
+    const s = String(raw).trim();
+    if (!s.startsWith("{")) return null;
+    try { return JSON.parse(s); } catch (_) { return null; }
+}
+
+const REF_SECTIONS = [
+    ["subject_definitions", "subjects"],
+    ["summary", "summary"],
+    ["retention_analysis", "retention"],
+    ["detailed_description", "detailed"],
+    ["overall_soundscape", "soundscape"],
+    ["non_diegetic_music", "music"],
+];
+const BASE_SECTIONS = [
+    ["integrated_multimodal_description", "description"],
+    ["overall_soundscape", "soundscape"],
+    ["non_diegetic_music", "music"],
+];
+
+function parseWriterMeta(reportText, promptText) {
+    const rep = String(reportText || "");
+    const pr = String(promptText || "");
+    let guideKind = null;
+    const gMatch = rep.match(/^guide:\s*(.+)$/im);
+    if (gMatch) {
+        const gVal = gMatch[1].toLowerCase();
+        guideKind = gVal.includes("official") ? "official" : (gVal.includes("built-in") ? "builtin" : gVal.slice(0, 18));
+    }
+    let auditPass = null;
+    const aMatch = rep.match(/^format audit:\s*(pass|fail)/im);
+    if (aMatch) auditPass = aMatch[1].toLowerCase() === "pass";
+
+    let sections = [];
+    if (pr.trim()) {
+        const isRef = /^\s*(subject_definitions|retention_analysis|detailed_description)\s*:/im.test(pr);
+        const defs = isRef ? REF_SECTIONS : BASE_SECTIONS;
+        sections = defs.map(([key, short]) => ({
+            key,
+            short,
+            present: new RegExp(`^\\s*${key}\\s*:`, "im").test(pr),
+        }));
+    }
+    const words = pr.trim() ? (pr.match(/[A-Za-z]+(?:[-'][A-Za-z]+)*/g) || []).length : 0;
+    return { guideKind, auditPass, sections, words };
+}
+
+function retentionLabel(score) {
+    const n = Number(score);
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n >= 0.9) return { label: "fully_preserved", cls: "mmx-pw-pill--ok" };
+    if (n >= 0.5) return { label: "partially_preserved", cls: "mmx-pw-pill--amber" };
+    return { label: "weak_reference", cls: "mmx-pw-pill--warn" };
+}
+
 function renderReportLines(box, text, opts = {}) {
     box.innerHTML = "";
     const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -153,11 +221,69 @@ function attachWriterUI(node) {
     topRow.className = "mmx-pw-row";
     const hdr = document.createElement("span");
     hdr.className = "mmx-pw-hdr";
-    hdr.textContent = "H3 Brief & Audit";
+    hdr.textContent = "H3 Prompt & Audit";
     const statusPill = document.createElement("span");
     statusPill.className = "mmx-pw-pill";
     statusPill.textContent = "direct";
     topRow.append(hdr, statusPill);
+
+    // Official guide + 6-section format audit strip
+    const auditWrap = document.createElement("div");
+    auditWrap.className = "mmx-pw-tl";
+    auditWrap.style.display = "none";
+    const auditHdr = document.createElement("div");
+    auditHdr.className = "mmx-pw-row";
+    const guidePill = document.createElement("span");
+    guidePill.className = "mmx-pw-pill";
+    const formatPill = document.createElement("span");
+    formatPill.className = "mmx-pw-pill";
+    auditHdr.append(guidePill, formatPill);
+    const secChips = document.createElement("div");
+    secChips.className = "mmx-pw-chips";
+    auditWrap.append(auditHdr, secChips);
+
+    // Collapsible generated prompt preview + 1-click Copy button
+    const promptWrap = document.createElement("div");
+    promptWrap.className = "mmx-pw-tl";
+    promptWrap.style.display = "none";
+    const promptHdr = document.createElement("div");
+    promptHdr.className = "mmx-pw-row";
+    const promptTitle = document.createElement("span");
+    promptTitle.className = "mmx-pw-hdr";
+    promptTitle.textContent = "Prompt";
+    const promptBtns = document.createElement("div");
+    promptBtns.style.display = "flex";
+    promptBtns.style.gap = "4px";
+    const togglePromptBtn = document.createElement("button");
+    togglePromptBtn.type = "button";
+    togglePromptBtn.className = "mmx-pw-btn";
+    togglePromptBtn.textContent = "Show";
+    const copyPromptBtn = document.createElement("button");
+    copyPromptBtn.type = "button";
+    copyPromptBtn.className = "mmx-pw-btn";
+    copyPromptBtn.textContent = "Copy Prompt";
+    promptBtns.append(togglePromptBtn, copyPromptBtn);
+    promptHdr.append(promptTitle, promptBtns);
+    const promptPre = document.createElement("pre");
+    promptPre.className = "mmx-pw-pre";
+    promptPre.style.display = "none";
+    promptWrap.append(promptHdr, promptPre);
+
+    // Judge Adherence scorecard (Char-Eval retention vocabulary)
+    const judgeWrap = document.createElement("div");
+    judgeWrap.className = "mmx-pw-tl";
+    judgeWrap.style.display = "none";
+    const judgeHdr = document.createElement("div");
+    judgeHdr.className = "mmx-pw-row";
+    const judgeTitle = document.createElement("span");
+    judgeTitle.className = "mmx-pw-hdr";
+    judgeTitle.textContent = "Judge Adherence";
+    const judgePill = document.createElement("span");
+    judgePill.className = "mmx-pw-pill";
+    judgeHdr.append(judgeTitle, judgePill);
+    const judgeChips = document.createElement("div");
+    judgeChips.className = "mmx-pw-chips";
+    judgeWrap.append(judgeHdr, judgeChips);
 
     const tlWrap = document.createElement("div");
     tlWrap.className = "mmx-pw-tl";
@@ -184,7 +310,107 @@ function attachWriterUI(node) {
     repBox.className = "mmx-pw-rep";
     repBox.style.display = "none";
 
-    root.append(topRow, tlWrap, repBox);
+    root.append(topRow, auditWrap, promptWrap, judgeWrap, tlWrap, repBox);
+
+    let lastPrompt = "";
+    togglePromptBtn.onclick = (e) => {
+        e.stopPropagation();
+        const open = promptPre.style.display !== "none";
+        promptPre.style.display = open ? "none" : "block";
+        togglePromptBtn.textContent = open ? "Show" : "Hide";
+        node.setDirtyCanvas?.(true, true);
+    };
+    copyPromptBtn.onclick = async (e) => {
+        e.stopPropagation();
+        if (!lastPrompt) return;
+        try {
+            await navigator.clipboard.writeText(lastPrompt);
+            copyPromptBtn.textContent = "Copied";
+            setTimeout(() => { copyPromptBtn.textContent = "Copy Prompt"; }, 1400);
+        } catch (_) {
+            copyPromptBtn.textContent = "Copy failed";
+            setTimeout(() => { copyPromptBtn.textContent = "Copy Prompt"; }, 1400);
+        }
+    };
+
+    const renderAuditAndPrompt = (repText, promptText) => {
+        const meta = parseWriterMeta(repText, promptText);
+        const hasAudit = meta.guideKind !== null || meta.auditPass !== null || meta.sections.length > 0;
+        auditWrap.style.display = hasAudit ? "flex" : "none";
+        if (hasAudit) {
+            if (meta.guideKind === "official") {
+                guidePill.textContent = "OFFICIAL GUIDE";
+                guidePill.className = "mmx-pw-pill mmx-pw-pill--ok";
+                guidePill.style.display = "inline-block";
+            } else if (meta.guideKind === "builtin") {
+                guidePill.textContent = "BUILT-IN GUIDE";
+                guidePill.className = "mmx-pw-pill mmx-pw-pill--amber";
+                guidePill.style.display = "inline-block";
+            } else {
+                guidePill.style.display = "none";
+            }
+            if (meta.auditPass === true) {
+                formatPill.textContent = "FORMAT PASS";
+                formatPill.className = "mmx-pw-pill mmx-pw-pill--ok";
+                formatPill.style.display = "inline-block";
+            } else if (meta.auditPass === false) {
+                formatPill.textContent = "FORMAT FAIL";
+                formatPill.className = "mmx-pw-pill mmx-pw-pill--warn";
+                formatPill.style.display = "inline-block";
+            } else {
+                formatPill.style.display = "none";
+            }
+            secChips.innerHTML = "";
+            for (const s of meta.sections) {
+                const c = document.createElement("span");
+                c.className = "mmx-pw-chip " + (s.present ? "mmx-pw-chip--ok" : "mmx-pw-chip--bad");
+                c.textContent = s.short;
+                c.title = `${s.key}: ${s.present ? "present" : "MISSING"}`;
+                secChips.appendChild(c);
+            }
+        }
+        lastPrompt = String(promptText || "").trim();
+        if (lastPrompt) {
+            promptWrap.style.display = "flex";
+            promptTitle.textContent = `Prompt (${meta.words}w)`;
+            promptPre.textContent = lastPrompt;
+        } else {
+            promptWrap.style.display = "none";
+            promptPre.style.display = "none";
+            togglePromptBtn.textContent = "Show";
+        }
+    };
+
+    const renderJudge = (judgeRaw, scoreRaw) => {
+        const obj = tryParseJson(judgeRaw);
+        const sc = scoreRaw != null && Number.isFinite(Number(scoreRaw)) ? Number(scoreRaw) : (obj?.score ?? -1);
+        const ret = retentionLabel(sc);
+        const clauses = Array.isArray(obj?.clauses) ? obj.clauses : [];
+        if (!ret && !clauses.length) {
+            judgeWrap.style.display = "none";
+            return;
+        }
+        judgeWrap.style.display = "flex";
+        const stab = Number.isFinite(Number(obj?.stability)) ? ` · stab ${(Number(obj.stability) * 100).toFixed(0)}%` : "";
+        judgeTitle.textContent = `Judge${stab}`;
+        if (ret) {
+            judgePill.textContent = `${(sc * 100).toFixed(0)}% · ${ret.label}`;
+            judgePill.className = "mmx-pw-pill " + ret.cls;
+        } else {
+            judgePill.textContent = String(obj?.status || "NOT RUN");
+            judgePill.className = "mmx-pw-pill";
+        }
+        judgeChips.innerHTML = "";
+        for (const cl of clauses.slice(0, 16)) {
+            const v = String(cl?.verdict || "unjudged").toLowerCase();
+            const c = document.createElement("span");
+            const cls = v === "present" ? "mmx-pw-chip--ok" : (v === "partial" ? "mmx-pw-chip--mid" : (v === "absent" || v === "unsure" ? "mmx-pw-chip--bad" : ""));
+            c.className = "mmx-pw-chip" + (cls ? " " + cls : "");
+            c.textContent = `${cl?.id || "?"}:${v}`;
+            c.title = `${cl?.text || ""}${cl?.reason ? " — " + cl.reason : ""}`;
+            judgeChips.appendChild(c);
+        }
+    };
 
     let lastNegpip = "";
     copyNegBtn.onclick = async (e) => {
@@ -283,7 +509,15 @@ function attachWriterUI(node) {
     const w = node.addDOMWidget("mmx_pw_brief_hud", "div", root, {
         serialize: false,
         hideOnZoom: false,
-        getMinHeight: () => (tlWrap.style.display === "none" && repBox.style.display === "none" ? 36 : 165),
+        getMinHeight: () => {
+            let h = 34;
+            if (auditWrap.style.display !== "none") h += 46;
+            if (promptWrap.style.display !== "none") h += promptPre.style.display !== "none" ? 142 : 34;
+            if (judgeWrap.style.display !== "none") h += 56;
+            if (tlWrap.style.display !== "none") h += 72;
+            if (repBox.style.display !== "none") h += 84;
+            return Math.min(h, 340);
+        },
     });
     if (w) w.serialize = false;
 
@@ -307,6 +541,9 @@ function attachWriterUI(node) {
             const parsed = tryParseBrief(bRaw) || tryParseBrief(getW(node, "brief")?.value);
             if (parsed) renderBrief(parsed);
             const rep = out?.report?.[0] ?? out?.text?.[0] ?? "";
+            const pr = out?.prompt?.[0] ?? "";
+            renderAuditAndPrompt(rep, pr);
+            renderJudge(out?.judge_json?.[0], out?.adherence_score?.[0]);
             const warns = renderReportLines(repBox, rep);
             if (warns > 0) {
                 statusPill.textContent = `${warns} WARNING${warns > 1 ? "S" : ""}`;
