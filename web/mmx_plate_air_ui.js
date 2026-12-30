@@ -256,10 +256,16 @@ function refitNode(node) {
     return;
   }
   try {
-    const width = Math.max(node.size?.[0] || 0, (node.computeSize?.()?.[0]) || 0);
+    const curW = node.size?.[0] || 0;
+    const curH = node.size?.[1] || 0;
+    const width = Math.max(curW, (node.computeSize?.()?.[0]) || 0);
     const min = node.computeSize?.([width, 0]) || node.computeSize?.();
     if (min) {
-      node.setSize?.([Math.max(width, min[0]), min[1]]);
+      const nextW = Math.max(width, min[0]);
+      const nextH = Math.max(curH, min[1]);
+      if (nextW > curW || nextH > curH) {
+        node.setSize?.([nextW, nextH]);
+      }
     }
   } catch (_e) {
     /* ignore layout errors on detached nodes */
