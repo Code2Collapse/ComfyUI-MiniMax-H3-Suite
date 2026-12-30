@@ -1005,7 +1005,8 @@ class MiniMaxH3_QCGate(io.ComfyNode):
         with J.exclusive(os.path.dirname(seg["job_path"])):
             j = J.Job.open(os.path.dirname(os.path.dirname(seg["job_path"])), seg["job"], create=False, recover=False)
             j.record_qc(int(seg["segment"]), rep)
-        return io.NodeOutput(json.dumps(rep), rep["verdict"] == "pass", images, ident)
+        text = json.dumps(rep)
+        return io.NodeOutput(text, rep["verdict"] == "pass", images, ident, ui={"text": [text]})
 
 
 # ── H3 Job Commit (+ auto-continue) ────────────────────────────────────────────────────────────────────────────────
