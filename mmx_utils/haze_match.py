@@ -27,6 +27,7 @@ RING = (0.10, 0.50)                # depth inside the mask, as a share of the ma
 TRANSMISSION = (0.6, 1.1)
 MAX_VEIL = 0.12
 MIN_PIXELS = 60
+SUBJECT_SCATTER = (0.02, 0.05)     # points this far off the line are a new subject, not haze: with contrast at its limit / always
 SCALE_FLOOR = 0.004                # robust scale never below the noise of the VAE
 CUT = 0.03                         # a jump of the plate's own mean this large starts a new shot
 TRANSMISSION_LINEAR = (0.3, 1.1)   # thick smoke takes more of the light than of the encoded picture
@@ -72,6 +73,10 @@ def _solve(g: torch.Tensor, p: torch.Tensor):
         t, veil = new, (mp - new * mg).clamp(-MAX_VEIL, MAX_VEIL)
         if done:
             break
+    # Real haze leaves the points within 0.003 of the line, an H3 beard in haze 0.035; a brown muzzle in place of a dark
+    # beard 0.08 with the contrast at its lower limit. That fit painted the muzzle grey-blue.
+    if scale > SUBJECT_SCATTER[1] or (scale > SUBJECT_SCATTER[0] and t <= TRANSMISSION[0]):
+        return None
     return t, veil, float((w > 0.05).double().mean())
 
 
