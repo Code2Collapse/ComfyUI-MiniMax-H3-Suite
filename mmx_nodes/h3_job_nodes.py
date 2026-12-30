@@ -898,6 +898,7 @@ class MiniMaxH3_QCGate(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_QCGate", display_name="H3 QC Gate", category="MiniMax H3/Job",
+            has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
             description="Judges the generated segment: frame count, finite values, no black frames, not frozen, "
                         "continues the accepted frames at the context, optionally the difference from the source (an "
                         "H3 Sequence Diff report). The verdict decides commit / retry / review in H3 Job Commit.",
