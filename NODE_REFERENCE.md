@@ -889,7 +889,7 @@ One node for a masked edit steered by a ControlNet. Inside the mask the ControlN
 | `hint` | choice: `auto`, `control video`, `inpaint from the plate`, `both` | default `"auto"` | What the ControlNet is given. auto: the control video if connected, else inpaint from the plate. both: structure and the inpaint channels. |
 | `boundary_softness` | `FLOAT` | default `1.0`, range 0.0…16.0, step 0.5 | Soften the ControlNet's edge at the mask border, in latent patches. |
 | `schedule` | choice: `constant`, `fade out`, `fade in`, `smooth fade out` | default `"constant"` | ControlNet strength over the steps: constant, fade out (layout early, detail to the model), fade in, smooth fade out. |
-| `audio_mode` | choice: `keep`, `regenerate`, `follow mask`, `regenerate_if_silent` | default `"keep"` | keep: keep the plate's sound. regenerate: regenerate all audio. follow mask: regenerate only masked 1/40 s ticks. regenerate_if_silent: unlock audio only when no audio track is wired. |
+| `audio_mode` | choice: `keep`, `regenerate`, `follow mask`, `regenerate_if_silent` | default `"keep"` | keep: keep the plate's sound. regenerate: regenerate all audio. follow mask: regenerate only masked 1/40 s ticks. regenerate_if_silent: new sound only when no audio is wired or the wired track is silent. |
 | `size_policy` | choice: `refuse`, `pad right/bottom (recorded)` | default `"refuse"` | A frame that is not a multiple of 16: refuse, or pad right / bottom. |
 
 **Optional inputs**
@@ -5482,7 +5482,7 @@ Encode the source frames and their sound into the joint picture + sound latent H
 |---|---|---|---|
 | `images` | `IMAGE` |  | Source frames (17k+5 of them, e.g. 121 or 124), at the size the model will generate - a multiple of 32 is best. |
 | `video_vae` | `VAE` |  | The MiniMax H3 video VAE. |
-| `audio_mode` | choice: `keep`, `regenerate`, `follow mask`, `regenerate_if_silent` | default `"keep"` | keep: the soundtrack survives untouched. regenerate: all of it is new. follow mask: only the 1/40 s ticks whose frames are masked are new. regenerate_if_silent: unlock audio only when no audio track is wired. |
+| `audio_mode` | choice: `keep`, `regenerate`, `follow mask`, `regenerate_if_silent` | default `"keep"` | keep: the soundtrack survives untouched. regenerate: all of it is new. follow mask: only the 1/40 s ticks whose frames are masked are new. regenerate_if_silent: new sound only when no audio is wired or the wired track is silent. |
 | `size_policy` | choice: `refuse`, `pad right/bottom (recorded)` | default `"refuse"` | A frame that is not a multiple of 16: refuse (say how to fix it), or pad the right/bottom edge (recorded in the latent; the composite removes it). |
 
 **Optional inputs**

@@ -120,6 +120,16 @@ def latent_video_mask(mask: torch.Tensor, video_vae) -> torch.Tensor:
     return (out.args[0] if hasattr(out, "args") else out[0]).float()
 
 
+def _is_silent(audio) -> bool:
+    """True without audio, or when no sample is louder than 1e-4 (-80 dBFS): a movie's empty soundtrack."""
+    if audio is None:
+        return True
+    wave = audio.get("waveform") if hasattr(audio, "get") else None
+    if wave is None or wave.numel() == 0:
+        return True
+    return bool(wave.abs().amax() <= 1e-4)
+
+
 def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=None, audio_mode="keep",
                            size_policy=SIZE_POLICIES[0]) -> tuple[dict, str]:
     if images.ndim != 4:
@@ -213,9 +223,10 @@ def build_source_av_latent(images, video_vae, audio_vae=None, audio=None, mask=N
     if audio_mode == "keep":
         audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
     elif audio_mode == "regenerate_if_silent":
-        if audio is None:
+        if _is_silent(audio):
             audio_mask = torch.ones((1, 1, 2, ticks), device=a.device)
-            notes.append("audio_mode='regenerate_if_silent' with no audio wired -> audio unlocked (noise_mask=1) so silence never fights lip-sync")
+            why = "no audio wired" if audio is None else "a silent soundtrack wired"
+            notes.append(f"audio_mode='regenerate_if_silent' with {why} -> audio unlocked (noise_mask=1) so silence never fights lip-sync")
         else:
             audio_mask = torch.zeros((1, 1, 2, ticks), device=a.device)
     elif audio_mode == "regenerate":
@@ -277,7 +288,7 @@ class MiniMaxH3_SourceAVLatent(io.ComfyNode):
                 io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="keep",
                                tooltip="keep: the soundtrack survives untouched. regenerate: all of it is new. "
                                        "follow mask: only the 1/40 s ticks whose frames are masked are new. "
-                                       "regenerate_if_silent: unlock audio only when no audio track is wired."),
+                                       "regenerate_if_silent: new sound only when no audio is wired or the wired track is silent."),
                 io.Combo.Input("size_policy", options=list(SIZE_POLICIES), default=SIZE_POLICIES[0],
                                tooltip="A frame that is not a multiple of 16: refuse (say how to fix it), or pad "
                                        "the right/bottom edge (recorded in the latent; the composite removes it)."),

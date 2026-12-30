@@ -132,7 +132,7 @@ class MiniMaxH3_RegionEdit(io.ComfyNode):
                 io.Combo.Input("audio_mode", options=list(AUDIO_MODES), default="keep",
                                tooltip="keep: keep the plate's sound. regenerate: regenerate all audio. "
                                        "follow mask: regenerate only masked 1/40 s ticks. "
-                                       "regenerate_if_silent: unlock audio only when no audio track is wired."),
+                                       "regenerate_if_silent: new sound only when no audio is wired or the wired track is silent."),
                 io.Combo.Input("size_policy", options=list(SIZE_POLICIES), default=SIZE_POLICIES[0],
                                tooltip="A frame that is not a multiple of 16: refuse, or pad right / bottom.",
                                extra_dict={"c2c_section": "Input"}),
