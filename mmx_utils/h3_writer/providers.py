@@ -13,6 +13,7 @@ The five HTTP providers reuse mmx_utils/llm_http for everything that touches a k
 from __future__ import annotations
 
 import base64
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -82,17 +83,54 @@ def _image_tokens(data: bytes) -> int:
     return min(IMAGE_TOKENS_MAX, max(IMAGE_TOKENS_MIN, -(-w * h // 784)))
 
 
+def message_tokens(messages: list[dict[str, Any]]) -> int:
+    """Upper estimate of the tokens of a conversation, without the reply."""
+    return sum(estimate_text_tokens(p["text"]) if p["type"] == "text" else _image_tokens(p.get("data") or b"")
+               for m in messages for p in m["parts"])
+
+
 def ollama_context(messages: list[dict[str, Any]], max_tokens: int, model_limit: int = 0) -> int:
     """num_ctx for one request: guide + text + pictures + the reply, rounded up to a step, never above the model."""
-    need = int(max_tokens) + CONTEXT_SAFETY_TOKENS + CHAT_TEMPLATE_OVERHEAD_TOKENS
-    for m in messages:
-        for p in m["parts"]:
-            need += estimate_text_tokens(p["text"]) if p["type"] == "text" else _image_tokens(p.get("data") or b"")
+    need = int(max_tokens) + CONTEXT_SAFETY_TOKENS + CHAT_TEMPLATE_OVERHEAD_TOKENS + message_tokens(messages)
     ctx = next((s for s in OLLAMA_CTX_STEPS if s >= need), OLLAMA_CTX_STEPS[-1])
     return min(ctx, int(model_limit)) if model_limit > 0 else ctx
 
 
+class OllamaStream:
+    """Collects the lines of a streamed /api/chat into the reply the same request gives without streaming."""
+
+    def __init__(self, on_text: Callable[[str], None]):
+        self.on_text, self.text, self.thinking, self.last, self.error = on_text, [], [], {}, ""
+
+    def line(self, raw: bytes) -> None:
+        if not raw.strip():
+            return
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = {}
+        if not isinstance(obj, dict) or not obj:
+            self.error = self.error or "the stream holds a line that is not JSON"
+            return
+        self.error = self.error or str(obj.get("error") or "")
+        message = obj.get("message") or {}
+        self.thinking.append(str(message.get("thinking") or ""))
+        piece = str(message.get("content") or "")
+        if piece:
+            self.text.append(piece)
+            self.on_text(piece)
+        self.last = obj
+
+    def reply(self) -> dict[str, Any]:
+        if self.error or not self.last.get("done"):
+            raise L.BackendError(f"Ollama stopped in the middle of its reply ({self.error or 'the stream ended early'})",
+                                 retry=True)
+        return {**self.last, "message": {"content": "".join(self.text), "thinking": "".join(self.thinking)}}
+
+
 class HttpProvider:
+    streams = True              # complete() takes on_text (live text from Ollama; the others answer in one piece)
+
     def __init__(self, settings: Settings, progress: Callable[[str], None], sleep: Callable[[float], None] = time.sleep):
         self.backend = settings.provider
         self.retries = max(0, int(settings.retries))
@@ -304,8 +342,13 @@ class HttpProvider:
 
     def complete(self, messages: list[dict[str, Any]], temperature: float = 1.0, top_p: float = 0.95,
                  max_tokens: int = 2048, seed: int | None = None,
-                 check_interrupt: Callable[[], None] | None = None) -> dict[str, Any]:
+                 check_interrupt: Callable[[], None] | None = None,
+                 on_text: Callable[[str | None], None] | None = None) -> dict[str, Any]:
+        """on_text gets the text of an Ollama reply as it is written, and None before each new attempt."""
         url, body = self._payload(messages, temperature, top_p, max_tokens, seed)
+        live = on_text is not None and self.backend == L.OLLAMA
+        if live:
+            body["stream"] = True
         has_media = any(p["type"] != "text" for m in messages for p in m["parts"])
         key = self.cfg.key
         timeout = max(float(self.cfg.timeout_s), 5.0)
@@ -318,7 +361,14 @@ class HttpProvider:
             if check_interrupt is not None:
                 check_interrupt()
             try:
-                raw = L.interruptible_request(check_interrupt, "POST", url, L._headers(self.cfg), body, timeout, key)
+                if live:
+                    on_text(None)
+                    stream = OllamaStream(on_text)
+                    L.interruptible_request(check_interrupt, "POST", url, L._headers(self.cfg), body, timeout, key,
+                                            on_line=stream.line)
+                    raw = stream.reply()
+                else:
+                    raw = L.interruptible_request(check_interrupt, "POST", url, L._headers(self.cfg), body, timeout, key)
                 out = self._parse(raw)
                 problem = self._ollama_problem(raw, out, max_tokens) if self.backend == L.OLLAMA else ""
                 if problem:

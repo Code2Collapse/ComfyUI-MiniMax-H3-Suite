@@ -141,8 +141,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -158,8 +158,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -175,8 +175,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -192,8 +192,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -209,8 +209,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -226,8 +226,8 @@
         "mmproj-BF16.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -243,8 +243,8 @@
         "mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "from the H3 Prompt Writer catalog (MIT); vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -260,8 +260,8 @@
         "mmproj-F32.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "community Qwen 3.8 fine-tune (Apache-2.0), repo verified 2026-11-23; vision needs a newer llama.cpp than llama-cpp-python 0.3.23: run llama-server and use 'openai-compatible server'"
@@ -318,8 +318,8 @@
         "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "repo id, revision, Apache-2.0 and size verified on the Hugging Face API 2026-12-28; not run here; vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
@@ -335,11 +335,30 @@
         "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"
       ],
       "capabilities": {
-        "images": true,
-        "video_frames": true,
+        "images": false,
+        "video_frames": false,
         "audio": false
       },
       "notes": "repo id, revision, Apache-2.0 and size verified on the Hugging Face API 2026-12-28; not run here; vision needs a llama-cpp-python chat handler for this architecture, else use llama-server + 'openai-compatible server'"
     }
+  ],
+  "ollama_checked": "2027-01-01: tag, bytes, picture part (projector) and minimum version read from registry.ollama.ai; kv_gb_16k is calculated",
+  "ollama": [
+    {"tag": "qwen3.5:2b-q4_K_M", "label": "Qwen 3.5 2B", "repo": "Qwen/Qwen3.5-2B", "size_bytes": 1945781181, "kv_gb_16k": 0.6, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "qwen3.5:4b", "label": "Qwen 3.5 4B", "repo": "Qwen/Qwen3.5-4B", "size_bytes": 3324173757, "kv_gb_16k": 0.6, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "qwen3.5:9b", "label": "Qwen 3.5 9B", "repo": "Qwen/Qwen3.5-9B", "size_bytes": 6550825373, "kv_gb_16k": 0.5, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "qwen3.5:9b-q8_0", "label": "Qwen 3.5 9B, 8-bit", "repo": "Qwen/Qwen3.5-9B", "size_bytes": 10449217949, "kv_gb_16k": 0.5, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "qwen3-vl:8b-instruct", "label": "Qwen3-VL 8B Instruct", "repo": "Qwen/Qwen3-VL-8B-Instruct", "size_bytes": 6190971589, "kv_gb_16k": 2.4, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "gemma4:e4b", "label": "Gemma 4 E4B", "repo": "google/gemma-4-E4B-it", "size_bytes": 6583656264, "kv_gb_16k": 0.4, "min_ollama": "0.30.9", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "gemma4:12b-it-qat", "label": "Gemma 4 12B QAT", "repo": "google/gemma-4-12B-it", "size_bytes": 7151003208, "kv_gb_16k": 0.7, "min_ollama": "0.30.5", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "gemma4:26b-a4b-it-qat", "label": "Gemma 4 26B-A4B QAT", "repo": "google/gemma-4-26B-A4B-it", "size_bytes": 15634199400, "kv_gb_16k": 0.7, "min_ollama": "0.30.5", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "gemma4:31b-it-qat", "label": "Gemma 4 31B QAT", "repo": "google/gemma-4-31B-it", "size_bytes": 18851735688, "kv_gb_16k": 2.6, "min_ollama": "0.30.5", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "gemma4:31b", "label": "Gemma 4 31B", "repo": "google/gemma-4-31B-it", "size_bytes": 20385457992, "kv_gb_16k": 2.6, "min_ollama": "0.30.9", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "gemma4:31b-it-q8_0", "label": "Gemma 4 31B, 8-bit", "repo": "google/gemma-4-31B-it", "size_bytes": 33836414664, "kv_gb_16k": 2.6, "min_ollama": "0.30.0", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {}},
+    {"tag": "qwen3.8:27b", "label": "Qwen 3.8 27B", "repo": "Qwen/Qwen3.8-27B", "size_bytes": 17741871939, "kv_gb_16k": 1.1, "min_ollama": "0.32.12", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "qwen3.8:27b-q8_0", "label": "Qwen 3.8 27B, 8-bit", "repo": "Qwen/Qwen3.8-27B", "size_bytes": 29978241837, "kv_gb_16k": 1.1, "min_ollama": "0.32.12", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}},
+    {"tag": "inkling-2-mini:26b-a5b-iq4_NL", "label": "Inkling 2 Mini", "repo": "thinkingmachines/Inkling-2-Mini", "size_bytes": 19019130070, "kv_gb_16k": 1.0, "min_ollama": "0.40.18", "vision": true, "licence": "Apache-2.0", "licence_note": "the maker may add a use policy: read its page", "sampling": {}},
+    {"tag": "muse-glimmer-1.5:30b-q4_K", "label": "Muse Glimmer 1.5 30B", "repo": "meta-models/Muse-Glimmer-1.5-30B", "size_bytes": 19234564456, "kv_gb_16k": 0.3, "min_ollama": "0.40.25", "vision": true, "licence": "Apache-2.0", "licence_note": "ships four licence texts: read them", "sampling": {}},
+    {"tag": "qwen4:35b-a3b", "label": "Qwen 4 35B-A3B", "repo": "Qwen/Qwen4-35B-A3B", "size_bytes": 36981025185, "kv_gb_16k": 0.3, "min_ollama": "0.40.21", "vision": true, "licence": "Apache-2.0", "licence_note": "", "sampling": {"temperature": 0.7}}
   ]
 }

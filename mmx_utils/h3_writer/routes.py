@@ -1,0 +1,434 @@
+"""HTTP routes of the floating H3 Prompt Writer window (ours). Prefix /mmx/h3_writer, JSON, every reply has "v": 1.
+
+The routes read, plan and report. Everything that costs GPU time is a small job the page puts into ComfyUI's own queue
+(capture.py, jobs.py). They answer only the ComfyUI page on this machine, take no file path, never return one, and never
+return a key. Nothing here downloads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import logging
+import secrets
+import socket
+from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
+
+from mmx_utils import llm_http as L
+
+from . import advice, jobs, lip_guide, ollama_life, pipeline, providers, service
+from . import capture as C
+from . import downloads as dl
+from .host import Host
+from .modes import ASPECT_RATIOS, WriterError, mode_for
+from .problems import Problem, from_writer
+
+_LOG = logging.getLogger(__name__)
+PREFIX = "/mmx/h3_writer"
+VERSION = 1
+EPOCH = secrets.token_hex(8)                    # new at every start: jobs and captures of an older one are gone
+MAX_BODY = 8 * 1024 ** 2
+REGISTERED: list[str] = []
+PROVIDERS = {"template": L.TEMPLATE, "ollama": L.OLLAMA, "openai_compatible": L.OPENAI_COMPAT, "openai": L.OPENAI,
+             "anthropic": L.ANTHROPIC, "gemini": L.GEMINI}
+MEDIA = {"send": pipeline.MEDIA_CHOICES[0], "no_audio": pipeline.MEDIA_CHOICES[1], "labels": pipeline.MEDIA_CHOICES[2]}
+ROLES = {"auto": lip_guide.AUTO, C.SOURCE_PLATE: lip_guide.SOURCE_PLATE, C.LIP_GUIDE: lip_guide.LIP_GUIDE}
+# option -> (type, least, most); the defaults are service.Request's own unless named here
+OPTIONS: dict[str, tuple] = {"temperature": (float, 0.0, 2.0), "max_tokens": (int, 256, 16384), "seed": (int, 0, 2 ** 31 - 1),
+                             "timeout_s": (float, 5, 1800), "retries": (int, 0, 3), "repair": (bool,),
+                             "unload_after": (bool,), "free_vram_first": (bool,)}
+
+
+# -- addresses ------------------------------------------------------------------------------------------------------
+def check_address(url: str, resolve: Callable[..., Any] = socket.getaddrinfo) -> str:
+    """The host of a model server's address, or a Problem. '' for a blank address (the provider's own)."""
+    url = str(url or "").strip()
+    if not url:
+        return ""
+
+    def no(why: str) -> Problem:
+        return Problem("address_blocked", f"This server address is refused: {why}.", "base_url", "none")
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        raise no("it cannot be read") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise no("it must start with http:// or https:// and name a host")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise no("it must hold only a host, a port and a path")
+    if host in L._LOOPBACK:
+        return host
+    try:
+        found = {str(i[4][0]) for i in resolve(host, port or 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        raise no(f"the name {host} is not known") from None
+    for address in found:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if L._refused_address(str(ip)) or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            raise no("it is a network-setup or metadata address, never a model server")
+        if parts.scheme == "http" and not (ip.is_loopback or ip.is_private):
+            raise no("plain http is allowed only inside your own network; use https")
+    return host
+
+
+def sends_to(provider: str, model: str, base_url: str) -> str:
+    """'local' or the host that gets the text and the pictures."""
+    if provider == L.TEMPLATE:
+        return "local"
+    if provider == L.OLLAMA and ollama_life.is_cloud(model):
+        return "ollama.com"
+    host = L._host(base_url or L.DEFAULTS[provider][0])
+    return "local" if host in L._LOOPBACK else host
+
+
+# -- the request body shared by /assemble and /job ------------------------------------------------------------------
+def _word(body: dict, key: str, default: str = "", most: int = 400) -> str:
+    v = body.get(key, default)
+    v = default if v is None else v
+    if not isinstance(v, str):
+        raise Problem("bad_request", f"{key} must be text.", key)
+    if len(v) > most:
+        raise Problem("too_large", f"{key} is longer than {most} characters.", key)
+    return v
+
+
+def _option(options: dict, key: str) -> Any:
+    kind, *limits = OPTIONS[key]
+    v = options[key]
+    if kind is bool:
+        if not isinstance(v, bool):
+            raise Problem("bad_request", f"options.{key} must be true or false.", key)
+        return v
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not limits[0] <= v <= limits[1]:
+        raise Problem("bad_request", f"options.{key} must be a number from {limits[0]} to {limits[1]}.", key)
+    return kind(v)
+
+
+def read_request(body: Any, host: Host, need_brief: bool = True) -> tuple[C.Capture, service.Request, list, str]:
+    """(capture, writing request, references, 'local' or the host that gets them)."""
+    if not isinstance(body, dict):
+        raise Problem("bad_request", "request must be an object.", "request")
+    cap = C.get(_word(body, "capture_id"))
+    refs = C.refs_of(cap)
+    provider = PROVIDERS.get(_word(body, "provider", "ollama"))
+    if provider is None:
+        raise Problem("bad_request", f"provider must be one of: {', '.join(PROVIDERS)}.", "provider", "pick_model",
+                      "Pick a model")
+    sent = MEDIA.get(_word(body, "media", "no_audio"))
+    role = _word(body, "video_role", "auto")
+    if sent is None or role not in ROLES:
+        raise Problem("bad_request", f"media must be one of {', '.join(MEDIA)}; video_role one of {', '.join(ROLES)}.",
+                      "media" if sent is None else "video_role")
+    try:
+        mode = mode_for(_word(body, "mode", "Reference"))
+    except WriterError as e:
+        raise Problem("bad_request", e.message, "mode") from None
+    role = _settle_role(cap, role, mode.key)
+    brief = _word(body, "brief", most=20_000)
+    if need_brief and not brief.strip():
+        raise Problem("empty_brief", "Write one line that says what should happen.", "brief")
+    size = C.view(cap, host)["target"]
+    seconds = body.get("seconds") if body.get("seconds") is not None else size["seconds"]
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= 20:
+        raise Problem("bad_request", f"The prompt covers 0 to 20 seconds; this is {seconds}. Give seconds.", "seconds")
+    ratio = _word(body, "ratio") or size["ratio"]
+    if ratio not in ASPECT_RATIOS:
+        raise Problem("bad_request", f"ratio must be one of {', '.join(ASPECT_RATIOS)}.", "ratio")
+    options = body.get("options") or {}
+    unknown = set(options) - set(OPTIONS) if isinstance(options, dict) else {"options"}
+    if unknown:
+        raise Problem("bad_request", f"Unknown option: {sorted(unknown)[0]}. Known: {', '.join(OPTIONS)}.", "options")
+    base_url = _word(body, "base_url").strip()
+    if provider in providers.HTTP_PROVIDERS:
+        check_address(base_url)
+    model = _word(body, "model").strip()
+    req = service.Request(
+        mode=mode.label, brief=brief, duration_seconds=float(seconds), aspect_ratio=ratio, provider=provider,
+        model_id=model, base_url=base_url, api_key_env=_word(body, "api_key_env").strip(), media_to_model=sent,
+        video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=200), downloads=dl.DOWNLOAD_CHOICES[1],
+        negative=_word(body, "negative", most=4000), **{k: _option(options, k) for k in options})
+    return cap, req, refs, sends_to(provider, model, base_url)
+
+
+def _settle_role(cap: C.Capture, role: str, mode_key: str) -> str:
+    """The role of <Video 1>. In an edit it changes the whole prompt, so an open question is asked, never guessed."""
+    if role != "auto":
+        C.remember_role(cap, role)
+        return role
+    known = C.role_of(cap)
+    if known in (C.LIP_GUIDE, C.SOURCE_PLATE):
+        return known
+    if known == C.UNKNOWN and mode_key in ("Replacement", "V2VEdit"):
+        why = next(s.role_why for s in cap.sockets if s.kind == "video")
+        raise Problem("role_needed", f"Is a mouth drawn on <Video 1>, or is it the plain plate? {why[0].upper()}{why[1:]}.",
+                      "<Video 1>", "pick_role", "Choose", choices=[C.LIP_GUIDE, C.SOURCE_PLATE])
+    return "auto"
+
+
+def _need_consent(body: dict, host: str, refs: list) -> None:
+    if host == "local" or body.get("consent_host") == host:
+        return
+    n = sum(1 for r in refs if r.kind != "audio") if body.get("media") != "labels" else 0
+    raise Problem("consent_needed", f"This sends the text and {n} picture(s) to {host}.", host, "consent",
+                  f"Send to {host}", host=host)
+
+
+# -- the calls (plain functions; they run off the event loop) -------------------------------------------------------
+def do_status(host: Host) -> dict:
+    running, waiting = host.queue_items()
+    job = jobs.current(host)
+    held = []
+    for base, tag in sorted(ollama_life.LOADED_BY_US):
+        if ollama_life.loaded(base, tag, {}):
+            held.append({"provider": "ollama", "model": tag, "base_url": base, "ours": True})
+        else:
+            ollama_life.LOADED_BY_US.discard((base, tag))
+    return {"epoch": EPOCH, "queue": {"running": len(running), "pending": len(waiting)},
+            "job": None if job is None else {"job_id": job.id, "state": job.state, "phase": job.phase}, "held": held}
+
+
+def do_models(query: Any) -> dict:
+    def number(key: str, least: float, most: float) -> float | None:
+        text = query.get(key) or ""
+        if not text:
+            return None
+        try:
+            v = float(text)
+        except ValueError:
+            v = -1.0
+        if not least <= v <= most:
+            raise Problem("bad_request", f"{key} must be a number from {least:g} to {most:g}.", key)
+        return v
+    base = (query.get("base_url") or "").strip()
+    check_address(base)
+    return advice.report(base, number("vram_gb", 0, 2000), int(number("context", 2048, 1048576) or advice.CONTEXT))
+
+
+def do_plan(body: dict, host: Host) -> dict:
+    samples = body.get("video_samples", C.VIDEO_SAMPLES)
+    if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 24:
+        raise Problem("bad_request", "video_samples must be a whole number from 2 to 24.", "video_samples")
+    out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host)
+    return {**out, "waiting_for": _ahead(host)}
+
+
+def _ahead(host: Host) -> dict:
+    """What a job put at the front of the queue waits for now."""
+    running, _ = host.queue_items()
+    return {"render": bool(running), "text": "Waiting for the render that is running now; this comes next." if running else ""}
+
+
+def do_assemble(body: dict, host: Host) -> dict:
+    cap, req, refs, to = read_request(body, host)
+    sees, hears, limit, guesses = True, False, 0, []
+    if req.provider == L.OLLAMA and to == "local" and not L.offline():
+        try:
+            prov = providers.HttpProvider(service.settings_for(
+                req.provider, req.model_preset, req.model_id, req.base_url, req.api_key_env, req.timeout_s, 0, req.device,
+                req.dtype, req.quantization, False, req.gguf_gpu_layers, req.context_tokens, req.downloads), lambda text: None)
+            prov.prefer_vision()
+            sees, limit = prov.capabilities()["images"], prov._model_ctx
+        except WriterError as e:
+            guesses.append(f"the model was not asked what it can see ({e.message})")
+    elif req.provider in (L.OPENAI_COMPAT, L.GEMINI):
+        hears = True
+    built, report = service.preview(req, refs, sees, hears)
+    tokens = providers.message_tokens(built["messages"])
+    assets = {r.ref: f"{PREFIX}/capture/{cap.id}/asset/{n}" for n, r in enumerate(refs)}
+    system = next((m for m in built["messages"] if m["role"] == "system"), {"parts": []})
+    user = next(m for m in built["messages"] if m["role"] == "user")
+    parts = [{"type": p["type"], "tag": p.get("ref", ""), "asset": assets.get(p.get("ref", ""), ""),
+              "text": p.get("text", "")} for p in user["parts"]]
+    official = built["messages"] and any(line.startswith("guide: official") for line in report)
+    return {"system": "\n\n".join(p["text"] for p in system["parts"]), "user": built["user_text"], "parts": parts,
+            "labels_only": [r.ref for r in refs if not r.sent], "tokens_estimate": tokens,
+            "context": providers.ollama_context(built["messages"], req.max_tokens, limit) if req.provider == L.OLLAMA else None,
+            "guide_source": "official" if official else "built-in", "sends_to": to, "mode": built["input"]["mode_key"],
+            "video_role": next(k for k, v in ROLES.items() if v == req.video_role),
+            "uses_model": req.provider != L.TEMPLATE, "warnings": guesses + report}
+
+
+def do_job(body: dict, host: Host) -> dict:
+    kind = body.get("kind", "write")
+    if kind not in ("write", "refine"):
+        raise Problem("bad_request", "kind must be write or refine.", "kind")
+    request = body.get("request")
+    cap, req, refs, to = read_request(request, host, need_brief=kind == "write")
+    graph = C.check_graph(body.get("graph"))
+    C.require_known_nodes(graph, host)
+    if body.get("allow_stale") is not True:
+        C.require_fresh(cap, graph, host)
+    _need_consent(request, to, refs)
+    prompt, instruction = _word(body, "prompt", most=20_000), _word(body, "instruction", most=2000)
+    if kind == "refine":
+        if not prompt.strip() or not instruction.strip():
+            raise Problem("bad_request", "Refine needs the current prompt and an instruction.",
+                          "instruction" if prompt.strip() else "prompt")
+        if req.provider == L.TEMPLATE:
+            raise Problem("bad_request", "The template (no LLM) cannot refine a prompt.", "provider", "pick_model",
+                          "Pick a model")
+        if not req.brief.strip():
+            req.brief = instruction
+    job = jobs.create(kind, req, refs, host, prompt, instruction)
+    return {"job_id": job.id, "queue": jobs.queue_of(job, host), "waiting_for": _ahead(host)}
+
+
+def _prompt_id(body: dict) -> str:
+    v = body.get("prompt_id")
+    if not isinstance(v, str) or not 1 <= len(v) <= 64:
+        raise Problem("bad_request", "prompt_id must be the id ComfyUI gave the queued prompt.", "prompt_id")
+    return v
+
+
+def do_capture_cancel(cap: C.Capture, host: Host) -> dict:
+    where, pid, _ = C.locate(host, cap.sinks, cap.prompt_id)
+    stopped = bool(pid) and (host.remove_waiting(pid) if where == "waiting" else
+                             host.interrupt(pid) if where == "running" else False)
+    if stopped:
+        cap.prompt_id = pid
+    return {"state": "cancelled" if stopped else C.state_of(cap, host)[0], "stopped": stopped}
+
+
+def do_unload(body: dict, host: Host) -> dict:
+    model, base = _word(body, "model").strip(), _word(body, "base_url").strip() or L.DEFAULTS[L.OLLAMA][0]
+    if body.get("provider", "ollama") != "ollama" or not model:
+        raise Problem("bad_request", "Name an Ollama model.", "model")
+    check_address(base)
+    base = base.rstrip("/")
+    if (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US:
+        return {"released": False, "reason": "This writer did not load it, so it is left alone."}
+    job = jobs.current(host)
+    if job is not None and job.state == "running":
+        raise Problem("queue_busy", "The model is writing a prompt now.", model, "cancel_job", "Stop it", job_id=job.id)
+    said = ollama_life.release(base, model, {})
+    return {"released": (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US, "reason": said}
+
+
+# -- aiohttp --------------------------------------------------------------------------------------------------------
+def _local(request: Any) -> None:
+    from mmx_utils.hdr_a29_jobs import local_request
+    if not local_request(request):
+        raise Problem("not_local", "The writer window answers only the ComfyUI page on this machine. From another one, open "
+                      "ComfyUI through an SSH tunnel (ssh -L).")
+
+
+async def _body(request: Any) -> dict:
+    if (request.content_length or 0) > MAX_BODY:
+        raise Problem("too_large", "The request is larger than 8 MB.")
+    if request.content_type != "application/json":      # a plain form can come from any web page without asking first
+        raise Problem("bad_request", "Send JSON (Content-Type: application/json).")
+    raw = bytearray()
+    async for piece in request.content.iter_chunked(1 << 16):
+        raw += piece
+        if len(raw) > MAX_BODY:
+            raise Problem("too_large", "The request is larger than 8 MB.")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Problem("bad_request", "The request is not valid JSON.") from None
+    if not isinstance(data, dict):
+        raise Problem("bad_request", "The request must be a JSON object.")
+    return data
+
+
+def add_routes(routes: Any, host: Host | None = None) -> None:
+    """Add every route to an aiohttp RouteTableDef-like object."""
+    from aiohttp import web
+    host = host or Host()
+
+    def reply(data: dict, status: int = 200) -> Any:
+        return web.json_response({"v": VERSION, **data}, status=status, headers={"Cache-Control": "no-store"})
+
+    def route(method: str, path: str, call: Callable[..., Awaitable[Any]]) -> None:
+        async def handler(request):
+            try:
+                _local(request)
+                out = await call(request)
+                return out if isinstance(out, web.StreamResponse) else reply({"ok": True, **out})
+            except Problem as p:
+                return reply({"ok": False, "error": p.as_dict()}, p.status)
+            except WriterError as e:
+                p = from_writer(e.message)
+                return reply({"ok": False, "error": p.as_dict()}, p.status)
+            except (asyncio.CancelledError, web.HTTPException):
+                raise
+            except Exception as e:  # noqa: BLE001 - the page gets a sentence, the log the details
+                _LOG.exception("H3 Prompt Writer window: %s %s failed", method, path)
+                p = Problem("internal", f"The writer failed ({type(e).__name__}). ComfyUI's log has the details.")
+                return reply({"ok": False, "error": p.as_dict()}, p.status)
+        getattr(routes, method)(PREFIX + path)(handler)
+        REGISTERED.append(f"{method.upper()} {PREFIX}{path}")
+
+    async def off(fn: Callable[..., Any], *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+    async def status(request):
+        return await off(do_status, host)
+
+    async def models(request):
+        return await off(do_models, dict(request.query))
+
+    async def plan(request):
+        return await off(do_plan, await _body(request), host)
+
+    async def capture(request):
+        cap = C.get(request.match_info["id"])
+        return {"capture_id": cap.id, **await off(C.view, cap, host)}
+
+    async def asset(request):
+        n = request.match_info["n"]
+        data, mime = C.asset(C.get(request.match_info["id"]), int(n) if n.isdecimal() and len(n) < 4 else -1)
+        return web.Response(body=data, content_type=mime, headers={"Cache-Control": "no-store",
+                                                                   "X-Content-Type-Options": "nosniff"})
+
+    async def capture_queued(request):
+        C.get(request.match_info["id"]).prompt_id = _prompt_id(await _body(request))
+        return {}
+
+    async def capture_cancel(request):
+        return await off(do_capture_cancel, C.get(request.match_info["id"]), host)
+
+    async def assemble(request):
+        return await off(do_assemble, await _body(request), host)
+
+    async def job(request):
+        return await off(do_job, await _body(request), host)
+
+    async def job_queued(request):
+        jobs.get(request.match_info["id"]).prompt_id = _prompt_id(await _body(request))
+        return {}
+
+    async def job_get(request):
+        return await off(jobs.view, jobs.get(request.match_info["id"]), host)
+
+    async def job_cancel(request):
+        return {"state": await off(jobs.cancel, jobs.get(request.match_info["id"]), host)}
+
+    async def unload(request):
+        return await off(do_unload, await _body(request), host)
+
+    for method, path, call in (
+            ("get", "/status", status), ("get", "/models", models), ("post", "/capture/plan", plan),
+            ("get", "/capture/{id}", capture), ("get", "/capture/{id}/asset/{n}", asset),
+            ("post", "/capture/{id}/queued", capture_queued), ("post", "/capture/{id}/cancel", capture_cancel),
+            ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),
+            ("get", "/job/{id}", job_get), ("post", "/job/{id}/cancel", job_cancel), ("post", "/unload", unload)):
+        route(method, path, call)
+
+
+def register_routes() -> bool:
+    """Register once, if the server is up (the Suite's guarded pattern: skip quietly otherwise)."""
+    if REGISTERED:
+        return True
+    try:
+        from server import PromptServer
+        routes = PromptServer.instance.routes
+        routes.get, routes.post  # noqa: B018
+    except Exception:  # noqa: BLE001 - tests, tools
+        return False
+    add_routes(routes)
+    return True

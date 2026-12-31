@@ -2,7 +2,8 @@
 writes H3 prompts should too, so that equal requests give equal text.
 
     write(request, refs, hooks) -> Result      # refs from media.collect_references
-    prepare(request, mode, refs, ...)          # the exact conversation a model would get, without asking it
+    refine(request, refs, prompt, instruction, hooks) -> Result
+    preview(request, refs, sees, hears)        # the exact conversation a model would get, without asking it
 """
 
 from __future__ import annotations
@@ -73,6 +74,8 @@ class Hooks:
     check_interrupt: Callable[[], None] | None = None           # raises on ComfyUI's Stop
     node_id: str | None = None                                  # where progress text goes
     open_provider: Callable[..., Any] = open_provider
+    phase: Callable[[str], None] = lambda name: None            # making_room, loading, reading, checking, ...
+    on_text: Callable[[str | None], None] | None = None         # live text; None = a new text starts
 
 
 @dataclass
@@ -82,13 +85,20 @@ class Result:
     report: str
     brief_json: str = ""
     audit: dict = field(default_factory=dict)
+    repaired: bool = False
+    usage: dict = field(default_factory=dict)
 
 
-def room_maker(enabled: bool, progress: Callable[[str], None], check_interrupt: Callable[[], None] | None):
+def room_maker(enabled: bool, progress: Callable[[str], None], check_interrupt: Callable[[], None] | None,
+               phase: Callable[[str], None] = lambda name: None):
     """Settings.make_room for one run."""
     if not enabled:
         return None
-    return lambda need, other_process: vram.make_room(need, progress, check_interrupt, other_process)
+
+    def make(need: int, other_process: bool) -> None:
+        phase("making_room")
+        vram.make_room(need, progress, check_interrupt, other_process)
+    return make
 
 
 def release(prov: Any, unload: bool) -> str | None:
@@ -130,11 +140,45 @@ def settle_references(req: Request, m: Mode, refs: list[media.Reference], notes:
     return assembly.validate(m, req.brief, float(req.duration_seconds), req.aspect_ratio, refs, notes)
 
 
-def prepare(req: Request, m: Mode, refs: list[media.Reference], guide_texts: dict, brief: str, lip_guide: bool = False,
-            send_visual: bool = False, send_audio: bool = False) -> dict[str, Any]:
-    return assembly.build(m, brief, float(req.duration_seconds), req.aspect_ratio, refs, guide_texts,
+def prepare(req: Request, m: Mode, refs: list[media.Reference], texts: dict, brief: str, lip_guide: bool = False,
+            send_visual: bool = False, send_audio: bool = False, revise: tuple[str, str] | None = None) -> dict[str, Any]:
+    return assembly.build(m, brief, float(req.duration_seconds), req.aspect_ratio, refs, texts,
                           req.system_prompt_override if req.provider != TEMPLATE else "", send_visual, send_audio,
-                          lip_guide)
+                          lip_guide, revise)
+
+
+def guide_texts(req: Request, m: Mode, report: list[str]) -> dict:
+    """The official guide(s) of the mode, or the built-in summary, as assembly.build wants them."""
+    gdir = dl.guide_dir()
+    allow_fetch = dl.downloads_allowed(req.downloads)
+    guide_notes: list[str] = []
+    base_text, base_src = guides.load_guide("base", gdir, allow_fetch, notes=guide_notes)
+    ref_text, ref_src = (guides.load_guide("reference", gdir, allow_fetch, notes=guide_notes)
+                         if m.guide == "reference" else ("", ""))
+    report.append(f"guide: {ref_src if m.guide == 'reference' else base_src}"
+                  + (f" (+ shared base rules: {base_src})" if m.guide == "reference" else ""))
+    report.extend("guide note: " + n for n in guide_notes)
+    return {"base": base_text, "reference": ref_text, "base_official": base_src.startswith("official")}
+
+
+def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears: bool = False,
+            revise: tuple[str, str] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """(the conversation write() would send, report lines). Asks no model and loads nothing. sees / hears: what the
+    model takes. Marks each reference as sent or not."""
+    notes: list[str] = []
+    report: list[str] = []
+    m, lips = resolve_mode(req, notes)
+    refs = settle_references(req, m, refs, notes)
+
+    class _Model:
+        model = req.model_id or req.provider
+
+        @staticmethod
+        def capabilities():
+            return {"images": sees, "audio": hears}
+    send_visual, send_audio, media_notes = pipeline.media_plan(_Model, refs, req.media_to_model)
+    texts = guide_texts(req, m, report)
+    return prepare(req, m, refs, texts, req.brief, lips, send_visual, send_audio, revise), report + notes + media_notes
 
 
 def _with_trigger(prompt: str, trigger_line: str, report: list[str]) -> str:
@@ -151,8 +195,24 @@ def _with_trigger(prompt: str, trigger_line: str, report: list[str]) -> str:
     return f"{line}\n\n{prompt}"
 
 
-def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
-          notes: list[str] | None = None) -> Result:
+def _without_trigger(prompt: str, trigger_line: str) -> str:
+    first, _, rest = prompt.strip().partition("\n")
+    line = " ".join((trigger_line or "").split())
+    return rest.strip() if line and first.strip() == line else prompt.strip()
+
+
+def refine(req: Request, refs: list[media.Reference], prompt: str, instruction: str, hooks: Hooks | None = None,
+           notes: list[str] | None = None) -> Result:
+    """The prompt changed as the instruction says; audited and repaired like a new one."""
+    if not (prompt or "").strip() or not (instruction or "").strip():
+        raise WriterError("Refine needs the current prompt and an instruction that says what to change.")
+    if req.provider == TEMPLATE:
+        raise WriterError("The template (no LLM) cannot refine a prompt. Pick a model.")
+    return write(req, refs, hooks, notes, (_without_trigger(prompt, req.trigger_line), instruction))
+
+
+def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None, notes: list[str] | None = None,
+          revise: tuple[str, str] | None = None) -> Result:
     """Raises WriterError (one plain sentence, keys removed)."""
     hooks = hooks or Hooks()
     notes = notes if notes is not None else []
@@ -174,8 +234,9 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
                                 req.timeout_s, req.retries, req.device, req.dtype, req.quantization,
                                 req.trust_remote_code, req.gguf_gpu_layers, req.context_tokens, req.downloads,
                                 clip=req.clip,
-                                make_room=room_maker(req.free_vram_first, progress, hooks.check_interrupt))
+                                make_room=room_maker(req.free_vram_first, progress, hooks.check_interrupt, hooks.phase))
         report.append(f"H3 Prompt Writer - {m.label} - {req.provider}")
+        hooks.phase("loading")
         prov = hooks.open_provider(settings, progress)
         secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
         visual = sum(1 for r in refs if r.kind in ("image", "video") and r.data)
@@ -190,23 +251,14 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
             brief_obj, brief_for, negative_out = _structure(prov, req.brief, m, req.duration_seconds, refs, negative_out,
                                                             notes, req.max_tokens, req.seed, hooks.check_interrupt)
 
-        gdir = dl.guide_dir()
-        allow_fetch = dl.downloads_allowed(req.downloads)
-        guide_notes: list[str] = []
-        base_text, base_src = guides.load_guide("base", gdir, allow_fetch, notes=guide_notes)
-        ref_text, ref_src = (guides.load_guide("reference", gdir, allow_fetch, notes=guide_notes)
-                             if m.guide == "reference" else ("", ""))
-        report.append(f"guide: {ref_src if m.guide == 'reference' else base_src}"
-                      + (f" (+ shared base rules: {base_src})" if m.guide == "reference" else ""))
-        report.extend("guide note: " + n for n in guide_notes)
-
-        assembled = prepare(req, m, refs, {"base": base_text, "reference": ref_text,
-                                           "base_official": base_src.startswith("official")},
-                            brief_for, lips, send_visual, send_audio)
+        assembled = prepare(req, m, refs, guide_texts(req, m, report), brief_for, lips, send_visual, send_audio, revise)
         progress(f"writing with {prov.name}")
+        # Ollama tells which: a model already in its memory only has to read; else it loads first
+        hooks.phase("reading" if getattr(prov, "_ours", None) is False else "loading")
         result = pipeline.run(prov, assembled, repair=bool(req.repair), seed=int(req.seed),
                               temperature=float(req.temperature), max_tokens=int(req.max_tokens),
-                              check_interrupt=hooks.check_interrupt)
+                              check_interrupt=hooks.check_interrupt, on_text=hooks.on_text, phase=hooks.phase)
+        hooks.phase("releasing")
         done, prov = prov, None                         # released before the report, so the report can say so
         released = release(done, req.unload_after)
         sent_imgs = sum(1 for r in refs if r.sent and r.kind == "image")
@@ -231,7 +283,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         prompt = _format(_with_trigger(result["prompt"], req.trigger_line, report), req.output_format, m,
                          req.duration_seconds, req.aspect_ratio, refs, negative_out, report)
         return Result(prompt, negative_out, "\n".join(scrub(line, secret) for line in report),
-                      scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else "", result["audit"])
+                      scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else "", result["audit"],
+                      result["repair_applied"], u)
     except WriterError as e:
         raise WriterError(scrub(e.message, secret)) from None
     finally:

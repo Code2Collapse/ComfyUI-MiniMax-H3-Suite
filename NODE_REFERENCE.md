@@ -7187,7 +7187,7 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `video_frames` | `IMAGE` |  | A video as an IMAGE sequence: the next <Video N>. |
 | `video_frames_fps` | `FLOAT` | default `24.0`, range 1.0…240.0 | Frame rate of video_frames, for the timestamps. |
 | `audio` | `AUDIO` |  | <Audio 1>. Mixed to mono, the first 30 s sent as 16 kHz WAV when media_to_model sends media and the model takes audio; otherwise only the label (its role comes from the brief). |
-| `task` | choice: `write prompt`, `judge adherence` | default `"write prompt"` | write prompt = the Writer as before. judge adherence = a vision model rates each clause of judge_prompt against judge_frames (present / partial / absent) and suggests a repaired prompt. Re-queue with the repair yourself (at most 2 rounds is a good limit); the node never loops. |
+| `task` | choice: `write prompt`, `judge adherence`, `window job` | default `"write prompt"` | write prompt = the Writer as before. judge adherence = a vision model rates each clause of judge_prompt against judge_frames (present / partial / absent) and suggests a repaired prompt. Re-queue with the repair yourself (at most 2 rounds is a good limit); the node never loops. window job = used only by the writer window. |
 | `judge_frames` | `IMAGE` |  | Judge adherence: the rendered clip as an IMAGE sequence. |
 | `judge_prompt` | `STRING` | default `""`, multiline | Judge adherence: the prompt that made the clip (blank = brief). |
 | `judge_samples` | `INT` | default `8`, range 1…24 | Judge adherence: frames sampled evenly from judge_frames. |
@@ -7200,6 +7200,7 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `video_role` | choice: `auto`, `source plate`, `lip guide on the plate` | default `"auto"` | What <Video 1> is. auto and source plate = the footage to edit, as before. lip guide on the plate = the footage with a shaped mouth drawn over it: the prompt takes lips and timing from <Video 1> and the look from the pictures, and never names the drawing. It is written as a Replacement. Use a picture with a closed mouth. Wording alone cannot make lips exact. |
 | `trigger_line` | `STRING` | default `""` | A LoRA trigger (for example FaceSwap), written as the first line of the prompt with an empty line after it. The prompt model never sees it, so it cannot be reworded. |
 | `free_vram_first` | `BOOLEAN` | default `True` | Before a local prompt model loads: unload ComfyUI's models when the free GPU memory is too small for it. With enough room nothing is unloaded. The next render loads them again. |
+| `window_job` | `STRING` | default `""` | Filled by the writer window when it queues a job. Leave it blank. |
 
 **Outputs**
 

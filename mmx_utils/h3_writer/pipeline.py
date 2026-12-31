@@ -63,7 +63,7 @@ def media_plan(provider: Any, refs: list[Reference], choice: str) -> tuple[bool,
 
 
 def _intent(assembled: dict[str, Any]) -> str:
-    return "\n".join(str(assembled["input"].get(k, "")) for k in ("creative_brief",) if assembled["input"].get(k))
+    return "\n".join(str(assembled["input"].get(k, "")) for k in ("creative_brief", "instruction") if assembled["input"].get(k))
 
 
 def audit(prompt: str, assembled: dict[str, Any]) -> dict[str, Any]:
@@ -95,11 +95,15 @@ def audit(prompt: str, assembled: dict[str, Any]) -> dict[str, Any]:
 
 def run(provider: Any, assembled: dict[str, Any], *, repair: bool = True, seed: int | None = None,
         temperature: float = 1.0, max_tokens: int = 2048,
-        check_interrupt: Callable[[], None] | None = None) -> dict[str, Any]:
+        check_interrupt: Callable[[], None] | None = None, on_text: Callable[[str | None], None] | None = None,
+        phase: Callable[[str], None] = lambda name: None) -> dict[str, Any]:
+    """on_text: live text, for a provider that has it. phase: checking / repairing."""
     messages = assembled["messages"]
     t0 = time.perf_counter()
+    live = {"on_text": on_text} if on_text is not None and getattr(provider, "streams", False) else {}
     response = provider.complete(messages, temperature=temperature, top_p=0.95, max_tokens=max_tokens, seed=seed,
-                                 check_interrupt=check_interrupt)
+                                 check_interrupt=check_interrupt, **live)
+    phase("checking")
     usage = dict(response.get("usage") or {})
     if response.get("problem"):
         raise WriterError(response["problem"])
@@ -130,8 +134,9 @@ def run(provider: Any, assembled: dict[str, Any], *, repair: bool = True, seed: 
                                                      inp.get("duration_seconds"), allowed)
         if check_interrupt is not None:
             check_interrupt()
+        phase("repairing")
         fixed = provider.complete(repair_messages, temperature=0.3, top_p=0.9, max_tokens=max_tokens, seed=seed,
-                                  check_interrupt=check_interrupt)
+                                  check_interrupt=check_interrupt, **live)
         repaired = strip_fences(fixed.get("text") or "")
         fixed_audit = audit(repaired, assembled) if repaired else {"repair_required": True}
         ru = fixed.get("usage") or {}

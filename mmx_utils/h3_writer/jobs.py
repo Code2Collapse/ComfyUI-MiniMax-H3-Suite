@@ -1,0 +1,262 @@
+"""Write and Refine for the writer window (ours): small jobs that run inside ComfyUI's queue, one after the other.
+
+    create(kind, request, refs, ...) -> Job     a route; nothing runs yet, queue_of(job) is what the page queues
+    run(window_job, ...)                        the Writer node, when the queue reaches the job
+
+The queue keeps writing and rendering apart: a job waits for the running render and the next render waits for the job.
+Stop sets a flag only this job looks at, so it can never stop a render. A failed job is reported to the window and does
+not raise, because the page has no node to show an error on.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import capture as C
+from . import media, service
+from .host import Host, ending, locate
+from .modes import WriterError
+from .problems import Problem, from_writer
+
+_LOG = logging.getLogger(__name__)
+EVENT = "mmx.h3_writer.job"
+MAX_JOBS = 20
+SEND_EVERY = 0.2                    # seconds between two messages of live text
+UNQUEUED_SECONDS = 60.0             # a job the page never queued stops blocking the next one after this time
+OPEN = ("waiting", "running")
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str                       # write | refine
+    request: service.Request
+    refs: list[media.Reference]
+    prompt: str = ""
+    instruction: str = ""
+    state: str = "waiting"          # waiting | running | done | failed | cancelled
+    phase: str = "queued"
+    text: str = ""
+    seq: int = 0
+    result: service.Result | None = None
+    error: Problem | None = None
+    prompt_id: str | None = None
+    was_queued: bool = False
+    created: float = field(default_factory=time.monotonic)
+    started: float | None = None
+    ended: float | None = None
+    stop: threading.Event = field(default_factory=threading.Event)
+    lock: Any = field(default_factory=threading.RLock)
+
+    @property
+    def outputs(self) -> list[str]:
+        return [f"mmxw_{self.id[:8]}_job_out"]
+
+    def finish(self, state: str, error: Problem | None = None) -> None:
+        with self.lock:
+            if self.state in OPEN:
+                self.state, self.error, self.ended = state, error, time.monotonic()
+
+
+_LOCK = threading.RLock()
+_JOBS: dict[str, Job] = {}
+
+
+def get(job_id: str) -> Job:
+    with _LOCK:
+        job = _JOBS.get(job_id) if re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")) else None
+    if job is None:
+        raise Problem("unknown_job", "This job is not known (ComfyUI was restarted, or it is long done).", "", "retry",
+                      "Write again")
+    return job
+
+
+def current(host: Host) -> Job | None:
+    """The job that is waiting or running, if any."""
+    with _LOCK:
+        jobs = list(_JOBS.values())
+    for job in jobs:
+        refresh(job, host)
+    return next((j for j in reversed(jobs) if j.state in OPEN), None)
+
+
+def create(kind: str, request: service.Request, refs: list[media.Reference], host: Host, prompt: str = "",
+           instruction: str = "") -> Job:
+    with _LOCK:
+        busy = current(host)
+        if busy is not None:
+            raise Problem("queue_busy", "A prompt is already being written.", "", "cancel_job", "Stop it", job_id=busy.id)
+        job = Job(secrets.token_hex(16), kind, request, refs, prompt, instruction)
+        _JOBS[job.id] = job
+        while len(_JOBS) > MAX_JOBS:
+            del _JOBS[next(iter(_JOBS))]
+    return job
+
+
+def queue_of(job: Job, host: Host) -> dict:
+    nodes: dict[str, dict] = {}
+    C.add_sink(nodes, job.id, "job", {**host.writer_defaults(), "task": C.WINDOW_TASK})
+    return C.queue_of(nodes)
+
+
+def refresh(job: Job, host: Host) -> int:
+    """Bring an open job in line with ComfyUI's queue. Returns how many prompts run before it."""
+    if job.state != "waiting":
+        return 0
+    where, job.prompt_id, before = locate(host, job.outputs, job.prompt_id)
+    if where != "gone":
+        job.was_queued = True
+        return before
+    if job.state != "waiting":                      # it started and ended while we looked
+        return 0
+    if job.prompt_id or job.was_queued:
+        how, message = ending(host, job.prompt_id)
+        job.finish("cancelled" if how == "cancelled" else "failed",
+                   Problem("cancelled" if how == "cancelled" else "graph_failed", message or "ComfyUI did not run it.", "",
+                           "retry", "Write again"))
+    elif time.monotonic() - job.created > UNQUEUED_SECONDS:
+        job.finish("cancelled", Problem("cancelled", "The page never put this job into ComfyUI's queue.", "", "retry",
+                                        "Write again"))
+    return 0
+
+
+def view(job: Job, host: Host) -> dict[str, Any]:
+    """The reply of GET /job/{id}."""
+    before = refresh(job, host)
+    with job.lock:
+        end = job.ended or time.monotonic()
+        out: dict[str, Any] = {
+            "job_id": job.id, "kind": job.kind, "state": job.state, "phase": job.phase, "seq": job.seq,
+            "seconds": round(end - (job.started or job.created), 1), "text": job.text, "prompt": "", "negative": "",
+            "report": "", "audit": None, "repaired": False, "usage": {},
+            "error": job.error.as_dict() if job.error else None}
+        if job.state == "waiting":
+            out["runs_after"] = before
+        if job.result is not None:
+            r = job.result
+            out.update(prompt=r.prompt, negative=r.negative, report=r.report, repaired=r.repaired, usage=r.usage,
+                       audit=audit_view(r.audit), **box_text(r.prompt))
+    return out
+
+
+def audit_view(audit: dict) -> dict:
+    from .repair import audit_failures
+    return {"pass": bool(audit.get("official_format_pass")), "failures": audit_failures(audit),
+            "warnings": [str(w) for w in audit.get("quality_warnings") or []]}
+
+
+def box_text(prompt: str) -> dict:
+    """ComfyUI's page rewrites text in a box with dynamic prompts before it queues: {a|b} becomes one of the two, and
+    everything after // or between /* */ is dropped. ``prompt_for_dynamic_box`` survives that unchanged, except that // and
+    /* get a space, because the page has no way to escape them."""
+    safe = re.sub(r"(?<!\\)([{}])", r"\\\1", prompt)
+    spaced = re.sub(r"/(?=[/*])", "/ ", safe)
+    changes = []
+    if safe != prompt:
+        changes.append("the braces are written as \\{ and \\}, else ComfyUI would read them as a choice")
+    if spaced != safe:
+        changes.append("// and /* got a space, else ComfyUI would drop the text after them")
+    return {"prompt_for_dynamic_box": spaced, "dynamic_box_note": "; ".join(changes)}
+
+
+def cancel(job: Job, host: Host) -> str:
+    """Stops this job only. A waiting one leaves the queue; a running one sees the flag within a quarter second."""
+    job.stop.set()
+    if job.state == "waiting":
+        where, pid, _ = locate(host, job.outputs, job.prompt_id)
+        if where == "waiting" and pid:
+            host.remove_waiting(pid)
+        # taken from the queue in this moment? then run() finds the flag and stops at once
+        job.finish("cancelled", Problem("cancelled", "You stopped it.", "", "retry", "Write again"))
+    return "cancelled" if job.state in OPEN else job.state
+
+
+# -- inside ComfyUI's queue -----------------------------------------------------------------------------------------
+class _Live:
+    """The text while it is written: kept for GET /job/{id} and sent to the page that queued the job."""
+
+    def __init__(self, job: Job, host: Host):
+        self.job, self.host, self.client = job, host, host.client()
+        self.pending, self.reset, self.sent_at = "", True, 0.0
+
+    def phase(self, name: str) -> None:
+        with self.job.lock:
+            if self.job.phase == name:
+                return
+            self.job.phase = name
+        self.send()
+
+    def text(self, piece: str | None) -> None:
+        with self.job.lock:
+            if piece is None:
+                self.job.text, self.pending, self.reset = "", "", True
+                return
+            self.job.text += piece
+            self.pending += piece
+            first = self.job.phase in ("loading", "reading", "making_room")
+        if first:
+            self.phase("writing")
+        elif time.monotonic() - self.sent_at >= SEND_EVERY:
+            self.send()
+
+    def send(self, done: bool = False) -> None:
+        with self.job.lock:
+            self.job.seq += 1
+            data = {"job_id": self.job.id, "seq": self.job.seq, "phase": self.job.phase, "delta": self.pending,
+                    "reset": self.reset, "done": done, "state": self.job.state}
+            self.pending, self.reset, self.sent_at = "", False, time.monotonic()
+        self.host.send(EVENT, data, self.client)
+
+
+def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_provider=None,
+        host: Host | None = None) -> str:
+    """Returns the line for the node's report. Raises only ComfyUI's Stop."""
+    host = host or Host()
+    job_id, _ = C.parse_job(window_job)
+    try:
+        job = get(job_id)
+    except Problem:
+        raise WriterError("This writing job is not known any more (ComfyUI was restarted). Press Write again in the "
+                          "window.") from None
+
+    def look() -> None:
+        if job.stop.is_set():
+            raise host.stop_exception()
+        if check_interrupt is not None:
+            check_interrupt()
+    with job.lock:
+        if job.state != "waiting":
+            return f"window job: {job.state}"
+        job.state, job.started = "running", time.monotonic()
+    live = _Live(job, host)
+    hooks = service.Hooks(look, node_id, open_provider or service.open_provider, live.phase, live.text)
+    try:
+        look()
+        if job.kind == "refine":
+            result = service.refine(job.request, job.refs, job.prompt, job.instruction, hooks)
+        else:
+            result = service.write(job.request, job.refs, hooks)
+        with job.lock:
+            job.result, job.phase = result, "done"
+        job.finish("done")
+        return "window job: done"
+    except WriterError as e:
+        job.finish("failed", from_writer(e.message, job.request.provider))
+        _LOG.warning("H3 Prompt Writer window: %s", e.message)
+        return "window job: " + e.message
+    except Exception as e:  # noqa: BLE001 - the window shows it; the log keeps the details
+        _LOG.exception("H3 Prompt Writer window: the job failed")
+        job.finish("failed", Problem("internal", f"The writer failed ({type(e).__name__}). ComfyUI's log has the details.",
+                                     "", "retry", "Try again"))
+        return "window job: failed"
+    except BaseException:                           # ComfyUI's Stop
+        job.finish("cancelled", Problem("cancelled", "You stopped it.", "", "retry", "Write again"))
+        raise
+    finally:
+        live.send(done=True)

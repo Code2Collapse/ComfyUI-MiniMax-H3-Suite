@@ -11,6 +11,16 @@
 - **H3 Identity Fusion:** the text of `enabled` says that off switches only the identity weighting; the report names what
   is still active and gives the token count with its cost per step. **Reference to Video HiRes** logs the same.
 
+### H3 Prompt Writer: back end of the writer window (2027-01-01)
+- 13 routes under `/mmx/h3_writer` for a floating writer window: read the references of an H3 Reference to Video node from
+  the graph, prepare them in ComfyUI's queue (only the nodes in front of the references run), write and refine a prompt as
+  a small queue job with live text and its own Stop, show which prompt model fits the graphics card. They answer only the
+  ComfyUI page on the same machine. Nothing downloads a model. The window itself is not part of this change.
+- H3 Prompt Writer: `task` has a new last choice `window job`, new last optional input `window_job`. Both belong to the
+  window; the node is unchanged without them.
+- `models.json` lists 16 Ollama models with size, licence and the Ollama version they need. The memory figures are
+  calculated, not measured.
+
 ### H3 Prompt Writer: memory, Stop, lip guide (2027-01-01)
 - `unload_after` works for Ollama: the model is released after success, an error or Stop, and the report says so. Only a
   model this node loaded is released. The prompt text is the same, but the next prompt loads the model again.

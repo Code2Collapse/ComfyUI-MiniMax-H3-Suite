@@ -413,12 +413,14 @@ The decisions for every pack in both reference folders are in the work area's
   (`repair.py`), the generate / audit / repair flow (`pipeline.py`), the per-reference binding texts and the final
   grounding contracts (`assembly.py`, `modes.py`), the contact-sheet layout and frame positions (`media.py`), the
   guide revision pins and shared-rule excerpt (`guides.py`), the GGUF entries of its model catalog (`models.json`).
+  2027-01-01: the refine request (`assembly.py` `_refine_text`), from its revision 0748cea.
   Every ported file starts with a `# PORTED FROM:` header. Node: `MiniMaxH3_H3PromptWriter` ("H3 Prompt Writer").
 - **Changed here:** a workflow node with IMAGE / VIDEO / IMAGE-sequence / AUDIO sockets instead of a floating window
   and a media session store; three added modes (V2V edit, Replacement, Continuation); a base-mode audit; local
   Hugging Face transformers (any repo id) beside GGUF (in a child process), Ollama, OpenAI-compatible and cloud APIs;
   keys through the Suite's existing `llm_http` rules.
-- **Not ported:** the floating window and every `web/` file, the HTTP routes, the media editor / composer, Sequence,
+- **Not ported:** the floating window and every `web/` file, its HTTP routes (the routes in
+  `mmx_utils/h3_writer/routes.py` are our own), the media editor / composer, Sequence,
   Music 3, the standalone app.
 - **Not shipped: the two official MiniMax prompt-writing guides.** They are MiniMax "Documentation" under the MiniMax
   H3 Community License (territory limits, NOTICE and agreement-copy duties). The node reads them from

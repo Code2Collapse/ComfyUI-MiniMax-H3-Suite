@@ -1,6 +1,8 @@
 # PORTED FROM: third_party/ComfyUI-MiniMaxH3-Prompt-Writer/backend/assembly.py (MIT, H3 Prompt Writer contributors)
 # PORTED FROM: third_party/ComfyUI-MiniMaxH3-Prompt-Writer/backend/h3_pipeline.py (MIT, H3 Prompt Writer contributors)
 #   (_messages: the per-reference binding texts)
+# PORTED FROM: ComfyUI-MiniMaxH3-Prompt-Writer 0748cea backend/assembly.py assemble_refinement (MIT, H3 Prompt Writer
+#   contributors): the refine request (_refine_text). Changed: the media stay attached, so "more like <Picture 1>" works.
 """Validate the request and build the model conversation in the node's neutral message format.
 
 Neutral parts: {"type": "text", "text"} | {"type": "image", "mime", "data", "ref"} | {"type": "audio", "mime",
@@ -73,10 +75,32 @@ def _binding(ref: Reference) -> str:
     return f"{ref.ref}: audio reference clip."
 
 
+def _refine_text(mode: Mode, brief: str, duration: float, aspect_ratio: str, references: str, prompt: str,
+                 instruction: str, plate_audio: bool, lip_guide: bool) -> str:
+    return (
+        "Rewrite the current H3 prompt according to the revision instruction. "
+        "Return only the complete revised H3 prompt. Do not discuss the changes.\n\n"
+        f"Original mode: {mode.key}\n"
+        f"Original duration: {duration:g} seconds\n"
+        f"Original aspect ratio: {aspect_ratio}\n"
+        f"Original Creative Brief:\n{brief}\n\n"
+        f"Reference manifest:\n{references}\n\n"
+        f"Current prompt:\n{prompt}\n\n"
+        f"Revision instruction:\n{instruction}\n\n"
+        "Change only what the instruction asks for and keep every other sentence. "
+        "Reference revision rule: preserve each existing <Audio N> that is absent from the Revision instruction. "
+        "Each <Audio N> present in the Revision instruction is mutable in this rewrite: follow the instruction's "
+        "meaning to decide whether that reference is present, absent, or changed in the revised prompt. Use only "
+        "canonical reference tags listed in the current Reference manifest.\n\n"
+        f"{final_contract(mode.key, brief + ' ' + instruction, plate_audio, lip_guide)}"
+    )
+
+
 def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list[Reference],
           guides: dict[str, str], system_override: str = "", send_visual: bool = True,
-          send_audio: bool = False, lip_guide: bool = False) -> dict[str, Any]:
-    """The conversation for one generation. ``guides`` = {"base": text, "reference": text, "*_official": bool}."""
+          send_audio: bool = False, lip_guide: bool = False, revise: tuple[str, str] | None = None) -> dict[str, Any]:
+    """The conversation for one generation. ``guides`` = {"base": text, "reference": text, "*_official": bool}.
+    ``revise`` = (current prompt, instruction): ask for a changed prompt instead of a new one."""
     brief = normalize_unicode_text(brief).strip()
     system_prompt, custom = resolve_system_prompt(mode.key, system_override)
     system_parts = [system_prompt] if system_prompt else []
@@ -106,6 +130,11 @@ def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list
         f"Creative brief:\n{brief}\n\n"
         f"{final_contract(mode.key, brief, plate_audio, lip_guide)}"
     )
+    revision: dict[str, str] = {}
+    if revise is not None:
+        revision = {"current_prompt": revise[0], "instruction": normalize_unicode_text(revise[1]).strip()}
+        user_text = _refine_text(mode, brief, duration, aspect_ratio, references, revise[0], revision["instruction"],
+                                 plate_audio, lip_guide)
     parts: list[dict[str, Any]] = []
     for r in sorted(refs, key=lambda x: {"image": 0, "video": 1, "audio": 2}[x.kind]):
         if not r.sent:
@@ -129,6 +158,7 @@ def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list
             "aspect_ratio": aspect_ratio,
             "creative_brief": brief,
             "lip_guide": bool(lip_guide),
+            **revision,
             "media_manifest": {"assets": [{"reference": r.ref, "type": r.kind} for r in refs]},
         },
     }

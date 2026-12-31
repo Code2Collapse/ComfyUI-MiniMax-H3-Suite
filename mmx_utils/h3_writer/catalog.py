@@ -15,14 +15,23 @@ from typing import Any
 CUSTOM = "custom (use model_id)"
 
 
-@lru_cache(maxsize=1)
-def models() -> tuple[dict[str, Any], ...]:
+@lru_cache(maxsize=2)
+def _list(name: str) -> tuple[dict[str, Any], ...]:
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.json")
     try:
         with open(path, encoding="utf-8") as fh:
-            return tuple(json.load(fh).get("models", []))
+            return tuple(json.load(fh).get(name, []))
     except Exception:  # noqa: BLE001 - a broken list must not cost the node; custom model_id still works
         return ()
+
+
+def models() -> tuple[dict[str, Any], ...]:
+    return _list("models")
+
+
+def ollama_models() -> tuple[dict[str, Any], ...]:
+    """Vision models of the Ollama library, for the writer window. Not in model_preset: its menu stays as it is."""
+    return _list("ollama")
 
 
 def preset_labels() -> tuple[str, ...]:

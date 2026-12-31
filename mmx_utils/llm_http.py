@@ -208,7 +208,9 @@ def scrub(text: str, *secrets: str) -> str:
     return text
 
 
-def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout: float, secret: str) -> Any:
+def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout: float, secret: str,
+             on_line: Callable[[bytes], None] | None = None) -> Any:
+    """One JSON reply. With ``on_line`` the reply is a stream: every line goes there as it arrives, returns None."""
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json",
                                                                           "Accept": "application/json"})
@@ -218,6 +220,10 @@ def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout:
         req.add_unredirected_header(k, v)
     try:
         with _open(req, url, timeout) as r:
+            if on_line is not None:
+                for line in r:
+                    on_line(line)
+                return None
             raw = r.read()
     except urllib.error.HTTPError as e:
         detail = ""
@@ -229,7 +235,7 @@ def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout:
         hint = {401: "the key was rejected", 403: "the key has no access", 404: "not found - check the URL / model"}
         raise BackendError(scrub(f"HTTP {e.code} from {url}: {hint.get(e.code, detail or e.reason)}", secret),
                            retry=transient) from None
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, http.client.HTTPException) as e:
         reason = getattr(e, "reason", e)
         raise BackendError(scrub(f"cannot reach {url} ({reason})", secret), retry=True) from None
     try:
@@ -242,26 +248,31 @@ STOP_POLL = 0.25                        # seconds between two looks at ComfyUI's
 
 
 def interruptible_request(check_interrupt: Callable[[], None] | None, method: str, url: str, headers: dict[str, str],
-                          body: Any, timeout: float, secret: str) -> Any:
+                          body: Any, timeout: float, secret: str,
+                          on_line: Callable[[bytes], None] | None = None) -> Any:
     """_request, but `check_interrupt` (raises on Stop) is asked while it waits. On Stop the connection is closed, so
-    the server sees the client leave, and the exception goes on."""
+    the server sees the client leave, and the exception goes on. A stream (``on_line``) also ends after ``timeout``."""
+    stream = {} if on_line is None else {"on_line": on_line}
     if check_interrupt is None:
-        return _request(method, url, headers, body, timeout, secret)
+        return _request(method, url, headers, body, timeout, secret, **stream)
     stop, done, box = _Stop(), threading.Event(), {}
 
     def work() -> None:
         _THREAD.stop = stop
         try:
-            box["reply"] = _request(method, url, headers, body, timeout, secret)
+            box["reply"] = _request(method, url, headers, body, timeout, secret, **stream)
         except BaseException as e:  # noqa: BLE001 - raised again in the caller's thread
             box["error"] = e
         finally:
             done.set()
 
     threading.Thread(target=work, name="mmx-llm-request", daemon=True).start()
+    end = time.monotonic() + timeout
     try:
         while not done.wait(STOP_POLL):
             check_interrupt()
+            if stream and time.monotonic() > end:
+                raise BackendError(f"{url} did not finish its reply within {timeout:g} s (timed out)", retry=True)
     except BaseException:                       # comfy's InterruptProcessingException is a BaseException
         stop.stop()
         raise

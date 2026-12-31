@@ -4,7 +4,8 @@ The H3 Prompt Writer's prompt logic (third_party/ComfyUI-MiniMaxH3-Prompt-Writer
 as a workflow node: pictures, a video or an image sequence and audio come in as sockets, the mode picks the official
 H3 prompt structure, the provider is any of a deterministic template, local Hugging Face transformers (any model id),
 local GGUF, Ollama, an OpenAI-compatible server, or the OpenAI / Anthropic / Gemini APIs. The written prompt is audited
-against the official format and repaired once when an objective check fails. No floating window.
+against the official format and repaired once when an objective check fails. The floating writer window is a second face of
+this node: its jobs run through it (task "window job"), and its routes are in mmx_utils/h3_writer/routes.py.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.h3_writer import catalog, guides, media, pipeline, service  # noqa: E402, F401
+from mmx_utils.h3_writer import capture as C  # noqa: E402
+from mmx_utils.h3_writer import catalog, guides, jobs, media, pipeline, service  # noqa: E402, F401
 from mmx_utils.h3_writer import brief_json as BJ  # noqa: E402
 from mmx_utils.h3_writer import downloads as dl  # noqa: E402
 from mmx_utils.h3_writer import judge as J  # noqa: E402
@@ -199,11 +201,12 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                        "label (its role comes from the brief)."),
                 # L9.468 judge mode: appended last AND optional - the frontend lays out required widgets before optional ones, so a
                 # required combo here would sit before video_frames_fps and take its saved value (live r3 bug).
-                io.Combo.Input("task", options=list(J.TASKS), default=J.WRITE, optional=True,
+                io.Combo.Input("task", options=[*J.TASKS, C.WINDOW_TASK], default=J.WRITE, optional=True,
                                tooltip="write prompt = the Writer as before. judge adherence = a vision model rates "
                                        "each clause of judge_prompt against judge_frames (present / partial / absent) "
                                        "and suggests a repaired prompt. Re-queue with the repair yourself (at most 2 "
-                                       "rounds is a good limit); the node never loops."),
+                                       "rounds is a good limit); the node never loops. window job = used only by the "
+                                       "writer window."),
                 io.Image.Input("judge_frames", optional=True,
                                tooltip="Judge adherence: the rendered clip as an IMAGE sequence."),
                 io.String.Input("judge_prompt", default="", multiline=True, optional=True,
@@ -261,6 +264,10 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                          "is too small for it. With enough room nothing is unloaded. The next render loads "
                                          "them again.",
                                  extra_dict=_show(HF_LOCAL, GGUF_LOCAL, OLLAMA)),
+                # the writer window's jobs: appended last AND optional; blank = the node as before
+                io.String.Input("window_job", default="", optional=True,
+                                tooltip="Filled by the writer window when it queues a job. Leave it blank.",
+                                extra_dict={"c2c_show_if": {"task": [C.WINDOW_TASK]}}),
             ],
             outputs=[
                 io.String.Output("prompt", display_name="PROMPT",
@@ -296,10 +303,17 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 judge_frames=None, judge_prompt="", judge_samples=8,
                 output_format=JP.TEXT, prompt_structure=BJ.DIRECT, clip=None,
                 audit_conditioning=None, judge_passes=J.ONE_PASS, judge_with_references=False,
-                video_role=LG.AUTO, trigger_line="", free_vram_first=True) -> io.NodeOutput:
+                video_role=LG.AUTO, trigger_line="", free_vram_first=True, window_job="") -> io.NodeOutput:
         t0 = time.perf_counter()
         notes: list[str] = []
         try:
+            if task == C.WINDOW_TASK:
+                if C.parse_job(window_job)[1] == "job":
+                    said = jobs.run(window_job, _interrupt_check(), _node_id(), open_provider)
+                else:                                   # seed, max_tokens, context_tokens carry a linked size here
+                    said = C.receive(window_job, images, video_frames, audio, int(video_samples), seed, max_tokens,
+                                     context_tokens)
+                return _ui(io.NodeOutput("", "", said, "", J.NOT_RUN_SCORE, ""))
             mode_for(mode)
             if task == J.JUDGE:
                 return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
@@ -460,3 +474,13 @@ def _judge_two_pass(ask, total: int, clauses: list) -> tuple[list[int], dict, di
     return used, {"status": "ok", "reason": "", "verdicts": verdicts, "suggestion": a["suggestion"] or b["suggestion"]}, \
         extra, [f"two-pass audit: stability {extra['stability']} ({third}); a score "
                 f"difference smaller than 1 - stability is judge noise"]
+
+
+try:
+    from mmx_utils.h3_writer import routes as _routes  # noqa: E402
+
+    _routes.register_routes()       # GET / POST /mmx/h3_writer/...; no-op without a server
+except Exception as _e:  # noqa: BLE001 - a route must never cost the node
+    import logging
+
+    logging.getLogger(__name__).warning("H3 Prompt Writer: the window's routes were not registered: %s", _e)
