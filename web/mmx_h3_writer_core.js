@@ -107,16 +107,20 @@ export function centerOnExecId(appObj, execId) {
 }
 
 /**
- * Verify both backend (GET /status) and frontend (api.queuePrompt) support partial_execution_targets.
+ * Verify both backend (GET /status) and frontend (api.queuePrompt or its prototype)
+ * support partial_execution_targets.
  */
-export function canQueuePartialExecution(statusData, queuePromptFn) {
+export function canQueuePartialExecution(statusData, apiOrFn) {
     if (statusData?.supports_partial_execution !== true) {
         return {
             ok: false,
             message: "This ComfyUI build does not support partial execution targets. Please update ComfyUI before using the H3 Prompt Writer window.",
         };
     }
-    if (typeof queuePromptFn !== "function" || !String(queuePromptFn).includes("partial_execution_targets")) {
+    const fn = typeof apiOrFn === "function"
+        ? apiOrFn
+        : (Object.getPrototypeOf(apiOrFn || {})?.queuePrompt || apiOrFn?.queuePrompt);
+    if (typeof fn !== "function" || !String(fn).includes("partial_execution_targets")) {
         return {
             ok: false,
             message: "This ComfyUI frontend does not pass partial_execution_targets. Please update ComfyUI before using the H3 Prompt Writer window.",
@@ -234,6 +238,9 @@ export function applyPromptToTarget(rootGraph, targetInfo, result) {
     const isDynamicTarget = Boolean(targetInfo.prompt?.dynamic);
     const promptPlain = String(result?.prompt || "");
     const promptDyn = String(result?.prompt_for_dynamic_box || promptPlain);
+    if (!promptPlain.trim() && !promptDyn.trim()) {
+        return { ok: false, reason: "empty", message: "Prompt is empty; nothing to apply." };
+    }
 
     if (!linked) {
         const w = widgetByName(targetHit.node, "prompt");

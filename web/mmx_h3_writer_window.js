@@ -14,6 +14,7 @@ import {
     WRITER_MEDIA_OPTIONS,
     WRITER_RATIOS,
     findExecIdForNode,
+    findNodeByExecId,
     centerOnExecId,
     canQueuePartialExecution,
     parseApiResponse,
@@ -28,6 +29,7 @@ import {
 
 const STYLE_ID = "mmx-h3-writer-win-css";
 const WIN_PREF_KEY = "mmx.h3_writer.window.v1";
+const MODEL_PREF_KEY = "mmx.h3_writer.modelPrefs.v1";
 const TARGET_CLASSES = new Set([
     "MiniMaxH3ReferenceToVideo",
     "MiniMaxH3_ImageAndReferenceToVideo",
@@ -316,6 +318,25 @@ function saveWinPrefs(rect) {
     try { localStorage.setItem(WIN_PREF_KEY, JSON.stringify(rect)); } catch (_e) { /* ignore */ }
 }
 
+function loadModelPrefs() {
+    try {
+        const raw = localStorage.getItem(MODEL_PREF_KEY);
+        if (!raw) return null;
+        const d = JSON.parse(raw);
+        return d && typeof d === "object" ? d : null;
+    } catch (_e) { return null; }
+}
+
+function saveModelPrefs(state) {
+    try {
+        localStorage.setItem(MODEL_PREF_KEY, JSON.stringify({
+            provider: String(state?.provider || "ollama"),
+            model: String(state?.model || ""),
+            base_url: String(state?.base_url || ""),
+        }));
+    } catch (_e) { /* ignore */ }
+}
+
 function clampRect(r) {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
@@ -418,6 +439,13 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         stopRequestedDuringQueue: false,
         rightTab: "models",
     };
+
+    const mPrefs = loadModelPrefs();
+    if (mPrefs) {
+        if (mPrefs.provider) state.provider = mPrefs.provider;
+        if (mPrefs.model) state.model = mPrefs.model;
+        if (mPrefs.base_url) state.base_url = mPrefs.base_url;
+    }
 
     const meta = loadWorkflowMeta(app.rootGraph || app.graph);
     if (meta) {
@@ -683,7 +711,12 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     promptTa.className = "mmx-hw__textarea mmx-hw__textarea--prompt";
     promptTa.placeholder = "Generated prompt streams here...";
     promptTa.value = state.last_prompt;
-    promptTa.oninput = () => { state.last_prompt = promptTa.value; persistMeta(); };
+    const syncApplyButtons = () => {
+        const empty = !promptTa.value.trim();
+        btnApply.disabled = empty;
+        btnCopyP.disabled = empty;
+    };
+    promptTa.oninput = () => { state.last_prompt = promptTa.value; syncApplyButtons(); persistMeta(); };
 
     const auditStrip = document.createElement("div");
     auditStrip.className = "mmx-hw__row";
@@ -727,6 +760,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     applyStatus.className = "mmx-hw__pill";
     applyStatus.style.display = "none";
     applyRow.append(btnApply, btnUndo, btnCopyP, btnCopyN, applyStatus);
+    syncApplyButtons();
 
     colMid.append(midTop, briefFld, negDetails, actionRow, promptTa, auditStrip, dynNote, refineRow, applyRow);
 
@@ -772,21 +806,21 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         provSel.appendChild(opt);
     }
     provSel.value = state.provider;
-    provSel.onchange = () => { state.provider = provSel.value; };
+    provSel.onchange = () => { state.provider = provSel.value; saveModelPrefs(state); };
 
     const modelInp = document.createElement("input");
     modelInp.type = "text";
     modelInp.className = "mmx-hw__input";
     modelInp.placeholder = "model (blank = server default)";
     modelInp.value = state.model;
-    modelInp.oninput = () => { state.model = modelInp.value.trim(); };
+    modelInp.oninput = () => { state.model = modelInp.value.trim(); saveModelPrefs(state); };
 
     const baseInp = document.createElement("input");
     baseInp.type = "text";
     baseInp.className = "mmx-hw__input";
     baseInp.placeholder = "base_url (blank = default)";
     baseInp.value = state.base_url;
-    baseInp.oninput = () => { state.base_url = baseInp.value.trim(); };
+    baseInp.oninput = () => { state.base_url = baseInp.value.trim(); saveModelPrefs(state); };
 
     const keyEnvInp = document.createElement("input");
     keyEnvInp.type = "text";
@@ -982,6 +1016,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
             o.value = "";
             o.textContent = "No Ref2VA target";
             targetSel.appendChild(o);
+            targetSel.value = "";
             return;
         }
         for (const t of state.targets) {
@@ -1065,12 +1100,26 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
                 bLip.type = "button";
                 bLip.className = "mmx-hw__btn";
                 bLip.textContent = "Lip guide (drawn)";
-                bLip.onclick = () => { state.video_role = "lip_guide"; persistMeta(); renderRefs(); };
+                bLip.onclick = () => {
+                    state.video_role = "lip_guide";
+                    for (const vr of state.refs) {
+                        if (vr.kind === "video") { vr.role = "lip_guide"; vr.role_needed = false; }
+                    }
+                    persistMeta();
+                    renderRefs();
+                };
                 const bPlate = document.createElement("button");
                 bPlate.type = "button";
                 bPlate.className = "mmx-hw__btn";
                 bPlate.textContent = "Plain source plate";
-                bPlate.onclick = () => { state.video_role = "source_plate"; persistMeta(); renderRefs(); };
+                bPlate.onclick = () => {
+                    state.video_role = "source_plate";
+                    for (const vr of state.refs) {
+                        if (vr.kind === "video") { vr.role = "source_plate"; vr.role_needed = false; }
+                    }
+                    persistMeta();
+                    renderRefs();
+                };
                 brow.append(bLip, bPlate);
                 card.append(ask, brow);
             }
@@ -1124,7 +1173,24 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
             const sc = document.createElement("div");
             sc.className = "mmx-hw__mcard";
             const blocked = s.blocked ? ` · ${s.blocked}` : "";
-            sc.textContent = `Suggested (not installed): ${s.label || s.id} · need ${s.need_gb} GB · dl ${s.download_gb} GB · ${s.licence}${blocked}`;
+            const txt = document.createElement("div");
+            txt.textContent = `Suggested (not installed): ${s.label || s.id} · need ${s.need_gb} GB · dl ${s.download_gb} GB · ${s.licence}${blocked}`;
+            sc.appendChild(txt);
+            if (s.id) {
+                const cpBtn = document.createElement("button");
+                cpBtn.type = "button";
+                cpBtn.className = "mmx-hw__btn";
+                cpBtn.style.alignSelf = "flex-start";
+                cpBtn.textContent = `Copy: ollama pull ${s.id}`;
+                cpBtn.onclick = async () => {
+                    try {
+                        await navigator.clipboard.writeText(`ollama pull ${s.id}`);
+                        cpBtn.textContent = "Copied!";
+                        setTimeout(() => { cpBtn.textContent = `Copy: ollama pull ${s.id}`; }, 1200);
+                    } catch (_e) { /* ignore */ }
+                };
+                sc.appendChild(cpBtn);
+            }
             modelsList.appendChild(sc);
         }
         if (d.disk_note) {
@@ -1254,7 +1320,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
 
     async function queuePartial(p, queue) {
         const st = await refreshStatus();
-        const chk = canQueuePartialExecution(st, api.queuePrompt);
+        const chk = canQueuePartialExecution(st, api);
         if (!chk.ok) throw new Error(chk.message);
         return api.queuePrompt(
             queue.number ?? -1,
@@ -1263,15 +1329,23 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         );
     }
 
-    async function pullFromWorkflow(force = false) {
+    async function pullFromWorkflow(force = false, retriedMissing = false) {
         setError(null);
         const p = await app.graphToPrompt();
         let targetId = state.target_id || "";
-        const targetHit = targetId ? (app.rootGraph || app.graph)?.getNodeById?.(targetId) : null;
+        const targetHit = targetId ? findNodeByExecId(app.rootGraph || app.graph, targetId)?.node : null;
         const body = { graph: p.output, target_id: targetId, video_samples: state.video_samples, force };
         if (targetHit && targetHit.mode !== undefined) body.target_mode = targetHit.mode;
         const plan = await apiCall("/capture/plan", { method: "POST", body });
-        if (!plan.ok) { setError(plan.error, () => pullFromWorkflow(force)); return; }
+        if (!plan.ok) {
+            if (plan.error?.code === "target_missing" && targetId && !retriedMissing) {
+                state.target_id = "";
+                persistMeta();
+                return pullFromWorkflow(force, true);
+            }
+            setError(plan.error, () => pullFromWorkflow(force));
+            return;
+        }
 
         state.targets = Array.isArray(plan.targets) ? plan.targets : [];
         if (plan.target) {
@@ -1401,6 +1475,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
                 state.dynamic_box_note = res.dynamic_box_note || "";
                 state.prompt_for_dynamic_box = res.prompt_for_dynamic_box || "";
                 promptTa.value = state.last_prompt;
+                syncApplyButtons();
                 if (state.last_negative && !negTa.value) {
                     state.negative = state.last_negative;
                     negTa.value = state.last_negative;
@@ -1428,6 +1503,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         const { matched, needsResync } = applyWsEvent(state.job, detail);
         if (!matched) return;
         promptTa.value = state.job.text;
+        syncApplyButtons();
         renderJobState();
         if (needsResync || state.job.done) {
             pollJob(state.job.job_id);
