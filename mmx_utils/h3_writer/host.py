@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import os
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 WRITER = "MiniMaxH3_H3PromptWriter"
 
@@ -129,9 +129,10 @@ class Host:
         q = self._queue()
         return (q.get_history(prompt_id=prompt_id).get(prompt_id) if q is not None else None)
 
-    def remove_waiting(self, prompt_id: str) -> bool:
+    def remove_waiting(self, prompt_id: str, ours: Callable[[Any], bool]) -> bool:
+        """Both tests count: a client chooses its prompt id, so a render can carry the same one."""
         q = self._queue()
-        return bool(q is not None and q.delete_queue_item(lambda item: item[1] == prompt_id))
+        return bool(q is not None and q.delete_queue_item(lambda item: item[1] == prompt_id and ours(item)))
 
     def interrupt(self, prompt_id: str) -> bool:
         """Stop this prompt if it is the running one. The test and the signal share the queue's lock, so the signal can
@@ -178,7 +179,7 @@ HOST = Host()
 
 
 # -- finding our own prompts in the queue ---------------------------------------------------------------------------
-def _is_ours(item: Any, outputs: set[str]) -> bool:
+def is_ours(item: Any, outputs: set[str]) -> bool:
     """Only a prompt that runs nothing but our nodes. A render that merely contains them is never touched."""
     try:
         return bool(item[4]) and set(item[4]) <= outputs
@@ -191,10 +192,10 @@ def locate(host: Host, outputs: Iterable[str], prompt_id: str | None) -> tuple[s
     outputs = set(outputs)
     running, waiting = host.queue_items()
     for item in running:
-        if _is_ours(item, outputs):
+        if is_ours(item, outputs):
             return "running", item[1], 0
     for n, item in enumerate(waiting):
-        if _is_ours(item, outputs):
+        if is_ours(item, outputs):
             return "waiting", item[1], len(running) + n
     return "gone", prompt_id, 0
 

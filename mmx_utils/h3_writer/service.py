@@ -141,6 +141,19 @@ def settle_references(req: Request, m: Mode, refs: list[media.Reference], notes:
     return assembly.validate(m, req.brief, float(req.duration_seconds), req.aspect_ratio, refs, notes)
 
 
+def what_leaves(req: Request, refs: list[media.Reference]) -> str:
+    """What a model on another machine gets, in words for the consent question: 'the text, 2 picture(s) and 1 sound(s)'.
+    Counted like write() sends it: a video is one picture (its sheet), and only references with data count."""
+    try:
+        refs = settle_references(req, resolve_mode(req, [])[0], list(refs), [])
+    except WriterError:                             # write() will stop on it; until then name everything
+        pass
+    pictures = sum(1 for r in refs if r.kind != "audio" and r.data) if req.media_to_model != pipeline.MEDIA_CHOICES[2] else 0
+    sounds = sum(1 for r in refs if r.kind == "audio" and r.data) if req.media_to_model == pipeline.MEDIA_CHOICES[0] else 0
+    parts = ["the text"] + [f"{n} {word}(s)" for n, word in ((pictures, "picture"), (sounds, "sound")) if n]
+    return " and ".join(filter(None, (", ".join(parts[:-1]), parts[-1])))
+
+
 def prepare(req: Request, m: Mode, refs: list[media.Reference], texts: dict, brief: str, lip_guide: bool = False,
             send_visual: bool = False, send_audio: bool = False, revise: tuple[str, str] | None = None) -> dict[str, Any]:
     return assembly.build(m, brief, float(req.duration_seconds), req.aspect_ratio, refs, texts,

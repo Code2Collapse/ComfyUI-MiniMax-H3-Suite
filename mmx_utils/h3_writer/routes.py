@@ -22,9 +22,10 @@ from mmx_utils import llm_http as L
 from . import advice, jobs, lip_guide, ollama_life, pipeline, providers, service
 from . import capture as C
 from . import downloads as dl
-from .host import Host
+from .host import Host, is_ours
 from .modes import ASPECT_RATIOS, WriterError, mode_for
 from .problems import Problem, from_writer
+from .providers import LOCAL
 
 _LOG = logging.getLogger(__name__)
 PREFIX = "/mmx/h3_writer"
@@ -77,19 +78,19 @@ def check_address(url: str, resolve: Callable[..., Any] = socket.getaddrinfo) ->
 
 
 def sends_to(provider: str, model: str, base_url: str) -> str:
-    """'local' or the host that gets the text and the pictures, as far as the names tell (settle_model asks the server)."""
+    """LOCAL or the host that gets the text and the pictures, as far as the names tell (settle_model asks the server)."""
     if provider == L.TEMPLATE:
-        return "local"
+        return LOCAL
     url = base_url or L.DEFAULTS[provider][0]
     host = L._host(url)
     if provider == L.OLLAMA or host in L._LOOPBACK or url.lower().startswith("http://"):
         if far := L.ollama_cloud(model):
             return far
-    return "local" if host in L._LOOPBACK else host
+    return LOCAL if host in L._LOOPBACK else host
 
 
 def settle_model(req: service.Request, pictures: bool, sure: bool) -> str:
-    """Fix the model before anybody is asked for consent, and say where it runs: 'local' or the host that gets everything.
+    """Fix the model before anybody is asked for consent, and say where it runs: LOCAL or the host that gets everything.
     An Ollama passes a cloud model on to another company, whichever API it is spoken to with, so its own list decides, not
     the address. A blank model becomes the first one that runs on the server (that sees, when pictures go along); the job
     then cannot pick another. The provider asks again right before it sends (providers._check_destination).
@@ -163,7 +164,7 @@ def _option(options: dict, key: str) -> Any:
 
 
 def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = False) -> tuple[C.Capture, service.Request, list, str]:
-    """(capture, writing request, references, 'local' or the host that gets them). sure: see settle_model."""
+    """(capture, writing request, references, LOCAL or the host that gets them). sure: see settle_model."""
     if not isinstance(body, dict):
         raise Problem("bad_request", "request must be an object.", "request")
     cap = C.get(_word(body, "capture_id"))
@@ -224,11 +225,10 @@ def _settle_role(cap: C.Capture, role: str, mode_key: str) -> str:
     return "auto"
 
 
-def _need_consent(body: dict, host: str, refs: list) -> None:
-    if host == "local" or body.get("consent_host") == host:
+def _need_consent(body: dict, host: str, req: service.Request, refs: list) -> None:
+    if host == LOCAL or body.get("consent_host") == host:
         return
-    n = sum(1 for r in refs if r.kind != "audio") if body.get("media") != "labels" else 0
-    raise Problem("consent_needed", f"This sends the text and {n} picture(s) to {host}.", host, "consent",
+    raise Problem("consent_needed", f"This sends {service.what_leaves(req, refs)} to {host}.", host, "consent",
                   f"Send to {host}", host=host)
 
 
@@ -239,7 +239,8 @@ def do_status(host: Host) -> dict:
     held = []
     for base, tag in sorted(ollama_life.LOADED_BY_US):
         if ollama_life.loaded(base, tag, {}):
-            held.append({"provider": "ollama", "model": tag, "base_url": base, "ours": True})
+            if (base, tag) in ollama_life.LOADED_BY_US:         # else another program used it since
+                held.append({"provider": "ollama", "model": tag, "base_url": base, "ours": True})
         else:
             ollama_life.LOADED_BY_US.discard((base, tag))
     return {"epoch": EPOCH, "queue": {"running": len(running), "pending": len(waiting)},
@@ -281,7 +282,7 @@ def _ahead(host: Host) -> dict:
 def do_assemble(body: dict, host: Host) -> dict:
     cap, req, refs, to = read_request(body, host)
     sees, hears, limit, guesses = True, False, 0, []
-    if req.provider == L.OLLAMA and to == "local" and not L.offline():
+    if req.provider == L.OLLAMA and to == LOCAL and not L.offline():
         try:
             prov = providers.HttpProvider(service.settings_for(
                 req.provider, req.model_preset, req.model_id, req.base_url, req.api_key_env, req.timeout_s, 0, req.device,
@@ -302,7 +303,8 @@ def do_assemble(body: dict, host: Host) -> dict:
     return {"system": "\n\n".join(p["text"] for p in system["parts"]), "user": built["user_text"], "parts": parts,
             "labels_only": [r.ref for r in refs if not r.sent], "tokens_estimate": tokens,
             "context": providers.ollama_context(built["messages"], req.max_tokens, limit) if req.provider == L.OLLAMA else None,
-            "guide_source": "official" if official else "built-in", "sends_to": to, "model": req.model_id, "mode": built["input"]["mode_key"],
+            "guide_source": "official" if official else "built-in", "sends_to": "local" if to == LOCAL else to,
+            "sends_outside": to != LOCAL, "model": req.model_id, "mode": built["input"]["mode_key"],
             "video_role": next(k for k, v in ROLES.items() if v == req.video_role),
             "uses_model": req.provider != L.TEMPLATE, "warnings": guesses + report}
 
@@ -317,7 +319,7 @@ def do_job(body: dict, host: Host) -> dict:
     C.require_known_nodes(graph, host)
     if body.get("allow_stale") is not True:
         C.require_fresh(cap, graph, host)
-    _need_consent(request, to, refs)
+    _need_consent(request, to, req, refs)
     prompt, instruction = _word(body, "prompt", most=20_000), _word(body, "instruction", most=2000)
     if kind == "refine":
         if not prompt.strip() or not instruction.strip():
@@ -341,7 +343,7 @@ def _prompt_id(body: dict) -> str:
 
 def do_capture_cancel(cap: C.Capture, host: Host) -> dict:
     where, pid, _ = C.locate(host, cap.sinks, cap.prompt_id)
-    stopped = bool(pid) and (host.remove_waiting(pid) if where == "waiting" else
+    stopped = bool(pid) and (host.remove_waiting(pid, lambda item: is_ours(item, set(cap.sinks))) if where == "waiting" else
                              host.interrupt(pid) if where == "running" else False)
     if stopped:
         cap.prompt_id = pid
@@ -354,6 +356,8 @@ def do_unload(body: dict, host: Host) -> dict:
         raise Problem("bad_request", "Name an Ollama model.", "model")
     check_address(base)
     base = base.rstrip("/")
+    if (base, ollama_life.full_name(model)) in ollama_life.LOADED_BY_US:
+        ollama_life.loaded(base, model, {})             # not ours any more when another program used it since
     if (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US:
         return {"released": False, "reason": "This writer did not load it, so it is left alone."}
     job = jobs.current(host)

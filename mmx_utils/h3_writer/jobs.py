@@ -20,9 +20,10 @@ from typing import Any
 
 from . import capture as C
 from . import media, service
-from .host import Host, ending, locate
+from .host import Host, ending, is_ours, locate
 from .modes import NotAllowedOutside, WriterError
 from .problems import Problem, from_writer
+from .providers import LOCAL
 
 _LOG = logging.getLogger(__name__)
 EVENT = "mmx.h3_writer.job"
@@ -40,7 +41,7 @@ class Job:
     refs: list[media.Reference]
     prompt: str = ""
     instruction: str = ""
-    may_send_to: str = "local"      # or the host the user said yes to
+    may_send_to: str = LOCAL        # or the host the user said yes to
     state: str = "waiting"          # waiting | running | done | failed | cancelled
     phase: str = "queued"
     text: str = ""
@@ -88,7 +89,7 @@ def current(host: Host) -> Job | None:
 
 
 def create(kind: str, request: service.Request, refs: list[media.Reference], host: Host, prompt: str = "",
-           instruction: str = "", may_send_to: str = "local") -> Job:
+           instruction: str = "", may_send_to: str = LOCAL) -> Job:
     with _LOCK:
         busy = current(host)
         if busy is not None:
@@ -182,11 +183,11 @@ def cancel(job: Job, host: Host, prompt_id: str | None = None) -> str:
     job.stop.set()
     if prompt_id and any(i[1] == prompt_id and _holds(i, job) for i in host.queue_items()[1]):
         job.prompt_id = prompt_id
-        host.remove_waiting(prompt_id)
+        host.remove_waiting(prompt_id, lambda item: _holds(item, job))
     if job.state == "waiting":
         where, pid, _ = locate(host, job.outputs, job.prompt_id)
         if where == "waiting" and pid:
-            host.remove_waiting(pid)
+            host.remove_waiting(pid, lambda item: is_ours(item, set(job.outputs)))
         # taken from the queue in this moment? then run() finds the flag and stops at once
         job.finish("cancelled", Problem("cancelled", "You stopped it.", "", "retry", "Write again"))
     return "cancelled" if job.state in OPEN else job.state
@@ -263,7 +264,8 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
         job.finish("done")
         return "window job: done"
     except NotAllowedOutside as e:
-        job.finish("failed", Problem("consent_needed", e.message, e.host, "consent", f"Send to {e.host}", host=e.host))
+        ask = f"{e.message} Sending it now sends {service.what_leaves(job.request, job.refs)} to {e.host}."
+        job.finish("failed", Problem("consent_needed", ask, e.host, "consent", f"Send to {e.host}", host=e.host))
         _LOG.warning("H3 Prompt Writer window: %s", e.message)
         return "window job: " + e.message
     except WriterError as e:

@@ -26,8 +26,9 @@ class WriterError(Exception):
 class NotAllowedOutside(WriterError):
     """The model would send everything to ``host``, and nobody said yes to that. Nothing was sent."""
 
-    def __init__(self, model: str, host: str, asked: bool = True):
-        super().__init__(f"Nothing was sent: {model} runs at {host}, not on the server itself, and "
+    def __init__(self, model: str, host: str, asked: bool = True, on_server: bool = False):
+        where = f"now runs on {host} itself" if on_server else f"runs at {host}, not on the server itself"
+        super().__init__(f"Nothing was sent: {model} {where}, and "
                          + ("nobody agreed to that. The server's model list changed while the job waited."
                             if asked else "model_id is blank. To use it, name it in model_id."))
         self.model, self.host = model, host

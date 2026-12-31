@@ -14,20 +14,56 @@ from mmx_utils import llm_http as L
 RELEASE_SECONDS = 20.0
 POLL_SECONDS = 0.25
 LOADED_BY_US: set[tuple[str, str]] = set()      # (base URL, tag): kept across runs while unload_after is off
+_OUR_EXPIRY: dict[tuple[str, str], str] = {}    # when Ollama drops it after OUR last request; another use moves the time
 
 
 def full_name(tag: str) -> str:
     return tag if ":" in tag.rsplit("/", 1)[-1] else tag + ":latest"
 
 
-def loaded(base_url: str, tag: str, headers: dict[str, str], secret: str = "") -> bool | None:
-    """Is the model in Ollama's memory? None = the server does not say."""
+def _in_memory(base_url: str, headers: dict[str, str], secret: str) -> dict[str, str] | None:
+    """{model: when Ollama drops it ('' = not told)}, or None when the server does not say."""
     try:
         reply = L._request("GET", f"{base_url}/api/ps", headers, None, L.PREFLIGHT_TIMEOUT, secret)
-        names = {full_name(str(m.get("model") or m.get("name") or "")) for m in reply["models"] or []}
+        return {full_name(str(m.get("model") or m.get("name") or "")): str(m.get("expires_at") or "")
+                for m in reply["models"] or []}
     except (L.BackendError, KeyError, TypeError, AttributeError):
         return None
-    return full_name(tag) in names
+
+
+def loaded(base_url: str, tag: str, headers: dict[str, str], secret: str = "") -> bool | None:
+    """Is the model in Ollama's memory? None = the server does not say. A model that another program used after us is
+    not ours any more."""
+    names, key = _in_memory(base_url, headers, secret), (base_url, full_name(tag))
+    if names is None:
+        return None
+    if key in _OUR_EXPIRY and names.get(key[1], _OUR_EXPIRY[key]) != _OUR_EXPIRY[key]:
+        LOADED_BY_US.discard(key)
+        _OUR_EXPIRY.pop(key, None)
+    return key[1] in names
+
+
+def take(base_url: str, tag: str) -> None:
+    """We load the model now, or use the one we loaded."""
+    key = (base_url, full_name(tag))
+    LOADED_BY_US.add(key)
+    _OUR_EXPIRY.pop(key, None)
+
+
+def remember_use(base_url: str, tag: str, headers: dict[str, str], secret: str = "",
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+    """After our last request, for a model that stays: note when Ollama will drop it. Read until it stands still, because
+    Ollama sets it a moment after the reply. Not told, or never still: ownership goes by the name alone."""
+    key, before = (base_url, full_name(tag)), ""
+    for _ in range(8):
+        now = (_in_memory(base_url, headers, secret) or {}).get(key[1], "")
+        if not now:
+            return
+        if now == before:
+            _OUR_EXPIRY[key] = now
+            return
+        before = now
+        sleep(0.1)
 
 
 def release(base_url: str, tag: str, headers: dict[str, str], secret: str = "",

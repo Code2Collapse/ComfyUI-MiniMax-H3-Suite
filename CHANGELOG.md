@@ -20,19 +20,24 @@
   window; the node is unchanged without them.
 - Nothing goes to a cloud model through a local address without a yes. Every provider (Ollama, OpenAI-compatible, OpenAI,
   Anthropic, Gemini) at an address in the own network is checked against Ollama's own model list, also for copied models, and
-  again right before each request is sent. If the model changed while the job waited, nothing is sent.
+  again right before each request is sent. If the model changed while the job waited, nothing is sent, also when it now runs
+  on the server itself and the yes was for another host. The question names what leaves: text, pictures and sounds. Not
+  covered: a program that passes requests on without telling (LiteLLM), and a gateway that hides Ollama's model list
+  (`/api/tags` answers 401, 403 or 404); both count as the server itself.
 - **Changed for the node:** a blank `model_id` skips cloud models, also at Ollama's `/v1` address (MiniMax H3 Prompt Writer
-  v2 as well), and stops when there is no other or when the server does not tell. A named model is used as before.
+  v2 as well), and stops when there is no other. It also stops with "name the model to use" when an OpenAI-compatible server
+  in the own network answers `/api/tags` with HTTP 5xx or 429, or not in time, because nobody can tell then which model is
+  local; an answer such as 404 means "not an Ollama" and works as before. A named model is used as before.
 - The routes answer only when the browser's address is `localhost`, a loopback address or the `--listen` address (DNS
   rebinding). `/status` tells `supports_partial_execution`; `/job/{id}/cancel` takes an optional `prompt_id` and stops only
-  its own job; nodes inside subgraphs (`42:18`) work as the target.
+  its own job, also when a render carries the same prompt id; nodes inside subgraphs (`42:18`) work as the target.
 - `models.json` lists 16 Ollama models with size, licence and the Ollama version they need. The memory figures are
   calculated, not measured.
 
 ### H3 Prompt Writer: memory, Stop, lip guide (L9.693, 2027-01-01)
 - `unload_after` works for Ollama: the model is released after success, an error or Stop, and the report says so. Only a
-  model this node loaded is released; when Ollama does not say who loaded it, it is left alone. The prompt text is the same,
-  but the next prompt loads the model again.
+  model this node loaded is released; when Ollama does not say who loaded it, or another program used it since, it is left
+  alone. The prompt text is the same, but the next prompt loads the model again.
 - Stop closes a running HTTP request. Cloud metadata addresses are refused as `base_url`.
 - New last inputs `video_role`, `trigger_line`, `free_vram_first` (on: ComfyUI's models are unloaded before a local prompt
   model loads, only when the free GPU memory is too small). A blank `model_id` with pictures picks an installed

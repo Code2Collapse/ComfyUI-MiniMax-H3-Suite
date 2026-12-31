@@ -325,7 +325,8 @@ Ask = Callable[..., Any]                # (method, url, headers, body, timeout, 
 
 def ollama_rows(cfg: BackendConfig, ask: Ask = _request) -> list[dict[str, Any]] | None:
     """The models an Ollama at this address lists (/api/tags), whichever API the address is used with. None: the server
-    is not an Ollama. Raises BackendError when it gives no clear answer (not reachable, busy, failing)."""
+    is not an Ollama. Raises BackendError when it gives no clear answer (not reachable, busy, failing).
+    Known limit: a gateway that hides /api/tags (401, 403, 404) looks like another kind of server."""
     import urllib.parse
     base = cfg.base_url.rstrip("/")
     root = base if cfg.backend == OLLAMA else base.removesuffix("/v1beta").removesuffix("/v1")

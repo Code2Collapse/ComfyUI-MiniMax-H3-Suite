@@ -34,6 +34,7 @@ PROVIDERS: tuple[str, ...] = (TEMPLATE, HF_LOCAL, GGUF_LOCAL, L.OLLAMA, L.OPENAI
                               L.GEMINI, CORE_CLIP)
 HTTP_PROVIDERS: tuple[str, ...] = (L.OLLAMA, L.OPENAI_COMPAT, L.OPENAI, L.ANTHROPIC, L.GEMINI)
 LOCAL_PROVIDERS: tuple[str, ...] = (HF_LOCAL, GGUF_LOCAL)
+LOCAL = "/local"            # "stays on this machine", where else a host stands: no host name can hold a slash
 
 
 # Ollama context sizes to ask for (fixed steps, so a small change of the prompt does not reload the model) and the
@@ -63,7 +64,7 @@ class Settings:
     # vram.make_room, bound by the caller: (bytes needed, runs in another process). None = never touch ComfyUI's models.
     make_room: Callable[[int, bool], None] | None = None
     # Who may get the text and the pictures besides base_url's own host: None = the node (a model named there is the
-    # user's own choice), else the host the window's user said yes to, or "local".
+    # user's own choice), else the host the window's user said yes to, or LOCAL.
     may_send_to: str | None = None
 
 
@@ -241,9 +242,12 @@ class HttpProvider:
         def ask(*args: Any) -> Any:
             return L.interruptible_request(check_interrupt, *args)
         self.cfg.model = self.model
-        far = L.runs_outside(self.cfg, ask)
-        if far and far != self._may_send_to:
-            raise NotAllowedOutside(self.model, far, self._may_send_to is not None)
+        far, server = L.runs_outside(self.cfg, ask), L._host(self.cfg.base_url)
+        if self._may_send_to is None:
+            if far:
+                raise NotAllowedOutside(self.model, far, asked=False)
+        elif far != self._may_send_to and (far or server not in L._LOOPBACK | {self._may_send_to}):
+            raise NotAllowedOutside(self.model, far or server, on_server=not far)
 
     # -- payloads ---------------------------------------------------------------------------------------------------
     def _payload(self, messages: list[dict[str, Any]], temperature: float, top_p: float, max_tokens: int,
@@ -385,7 +389,7 @@ class HttpProvider:
                 self._check_destination(check_interrupt)
                 if self._ours:
                     self._asked = True
-                    ollama_life.LOADED_BY_US.add((self.cfg.base_url, ollama_life.full_name(self.model)))
+                    ollama_life.take(self.cfg.base_url, self.model)
                 if live:
                     on_text(None)
                     stream = OllamaStream(on_text)
@@ -438,6 +442,7 @@ class HttpProvider:
         if not asked:
             return None
         if not unload:
+            ollama_life.remember_use(self.cfg.base_url, self.model, L._headers(self.cfg), self.cfg.key)
             return (f"unload_after is off: {self.model} stays in Ollama's memory for Ollama's own keep time, and H3 has "
                     f"less GPU memory until then")
         return ollama_life.release(self.cfg.base_url, self.model, L._headers(self.cfg), self.cfg.key)
