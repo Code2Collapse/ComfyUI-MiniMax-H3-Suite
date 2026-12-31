@@ -8617,6 +8617,7 @@ Patch ModelSamplingAV with a coherent video/audio shift pair. Unlike core MiniMa
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `step_signal` | choice: `as loaded`, `fp32 (exact)` | default `"as loaded"` | How exactly H3 is told the noise level of each step. The full bf16 checkpoint rounds it, by up to more than the change from one step to the next. fp32 (exact) removes that rounding for about 1 GB more memory per block while it runs. The pruned checkpoints are exact already. Experimental: not compared in a render yet. |
+| `picture_timing` | `FLOAT` | default `0.0`, range -4.0…4.0, step 0.05 | Moves the generated picture in time against the reference video, the keyframes and the sound, in frames. Above 0 = the action lands later, below 0 = earlier, 0 = off. For lips that run ahead of the plate; in our test shot H3 ran about 0.45 frame ahead. The number of frames does not change. Experimental: the effect on lips has not been compared in a render yet. |
 
 **Outputs**
 

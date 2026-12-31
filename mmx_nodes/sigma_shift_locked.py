@@ -66,6 +66,13 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
                                        "rounds it, by up to more than the change from one step to the next. fp32 (exact) "
                                        "removes that rounding for about 1 GB more memory per block while it runs. The "
                                        "pruned checkpoints are exact already. Experimental: not compared in a render yet."),
+                # L9.689, appended last
+                io.Float.Input("picture_timing", default=0.0, min=-4.0, max=4.0, step=0.05, optional=True,
+                               tooltip="Moves the generated picture in time against the reference video, the keyframes "
+                                       "and the sound, in frames. Above 0 = the action lands later, below 0 = earlier, "
+                                       "0 = off. For lips that run ahead of the plate; in our test shot H3 ran about "
+                                       "0.45 frame ahead. The number of frames does not change. Experimental: the "
+                                       "effect on lips has not been compared in a render yet."),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Clone of the model with the patched video/audio sigma shifts. "
@@ -84,6 +91,7 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
         ratio_lock=True,
         ratio=TRAINED_SHIFT_RATIO,
         step_signal="as loaded",
+        picture_timing=0.0,
     ) -> io.NodeOutput:
         sv, sa, note = apply_ratio_lock(
             shift_video,
@@ -115,4 +123,8 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
         if str(step_signal).startswith("fp32"):
             from mmx_utils.exact_modulation import apply_exact_modulation
             report += "\n" + apply_exact_modulation(m)
+        from mmx_utils.h3_picture_timing import apply as apply_picture_timing
+        moved = apply_picture_timing(m, picture_timing)
+        if moved:
+            report += "\n" + moved
         return io.NodeOutput(m, report)
