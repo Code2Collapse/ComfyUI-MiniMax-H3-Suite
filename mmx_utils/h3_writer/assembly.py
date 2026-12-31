@@ -48,7 +48,8 @@ def validate(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: l
     if not refs:
         raise WriterError(f"{mode.label} needs at least one reference: connect images, video, video_frames or audio.")
     if mode.needs_video and not videos:
-        raise WriterError(f"{mode.label} needs the source video as <Video 1>: connect video or video_frames.")
+        raise WriterError(f"{mode.label} needs the source video as <Video 1>: connect it to ref_video_0 of the "
+                          "H3 Reference to Video node (on the prompt writer node: video or video_frames).")
     if mode.needs_picture and not pictures:
         raise WriterError(f"{mode.label} needs at least one picture of the new subject: connect images.")
     available = {r.ref for r in refs}
