@@ -24,7 +24,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.color_space import is_scene_linear
-from mmx_utils.haze_match import match_haze
+from mmx_utils.haze_match import match_haze, match_haze_depth
 from mmx_utils.plate_air import HAZE_MODES, match_air
 from mmx_utils import hdr_aces as _HA, hdr_math as _HM
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, _dilate_2d, head_room, head_room_plan
@@ -842,7 +842,10 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "on every frame, for smoke that drifts in and out. It compares the dark tones of "
                                        "the old and the new part, so it fits a part of similar darkness (dark hair for "
                                        "dark hair). Use it with haze_match at 1. With colour_lock on, the lock works first and "
-                                       "the haze is learned from the corrected crop.",
+                                       "the haze is learned from the corrected crop. stronger towards the middle: for a large new "
+                                       "part whose middle comes out too dark and too contrasty while its edge fits (a new "
+                                       "face in a hazy beard). It learns the haze and how it grows from the mask edge "
+                                       "inwards, one curve per shot. Connect painted_masks for the best result.",
                                extra_dict={**_AIR, "c2c_show_if": {"haze_match": {"gt": 0}}}),
                 io.Float.Input("fire_in_front", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Keeps flames and fire-lit smoke of the original video in front of the new part. "
@@ -860,6 +863,11 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "clip is turned into the light of the plate before pasting; pixels outside the "
                                        "mask keep the EXR values exactly.",
                                extra_dict={"c2c_section": "Match the plate's air"}),
+                # L9.680, appended: only read by haze_mode "stronger towards the middle"
+                io.Mask.Input("painted_masks", optional=True,
+                              tooltip="Only for haze_mode 'stronger towards the middle': the mask the sampler painted in, "
+                                      "cropped like the crop (the one that goes to the latent mask). Use it when "
+                                      "cropped_masks is smaller than that mask. Not connected: cropped_masks is used."),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -878,7 +886,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
                 protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0,
                 haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0,
-                crop_colour=CROP_LIGHT[0]) -> io.NodeOutput:
+                crop_colour=CROP_LIGHT[0], painted_masks=None) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -923,6 +931,10 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             cropped_images = _crop_to_linear(cropped_images, crop_colour)
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
+        deep = haze > 0.0 and haze_mode == HAZE_MODES[2]
+        if deep and painted_masks is not None and painted_masks.shape[0] not in (1,) and painted_masks.shape[0] < n:
+            raise ValueError(f"painted_masks has {painted_masks.shape[0]} frames, the clip has {n}: give one mask per "
+                             "frame, or a single mask for all of them.")
         haze_note, skin_masks = "", cropped_masks
         air, margins = None, None
         if haze > 0.0 or fire > 0.0 or soft > 0.0:
@@ -941,7 +953,16 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                         plates.append(_resize_image(_plate_in_box(original_images[i], b), w, h).to(crops[0].device))
                         masks.append(_resize_mask(cropped_masks[i].float(), w, h))
                     use, done, notes = steady or masks, crops, []
-                    if haze > 0.0 and not follow:
+                    if deep:
+                        where = use
+                        if painted_masks is not None:
+                            where = [_resize_mask(painted_masks[min(i, painted_masks.shape[0] - 1)].float(), w, h)
+                                     .to(crops[0].device) for i in range(len(boxes))]
+                        done, note = run_with_cpu_fallback(
+                            lambda dev: match_haze_depth(done, plates, where, haze, device=dev, linear=plate_linear),
+                            device=device, label="H3 Subject Uncrop haze match")
+                        notes.append(note)
+                    elif haze > 0.0 and not follow:
                         done, note = run_with_cpu_fallback(
                             lambda dev: match_haze(done, plates, use, haze, device=dev, linear=plate_linear),
                             device=device, label="H3 Subject Uncrop haze match")

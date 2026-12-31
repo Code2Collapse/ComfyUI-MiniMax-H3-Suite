@@ -438,9 +438,10 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                        "for flow_edit_qk use 1.0-1.35.",
                                extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "guide_release_tara", "video_contrastive", "flow_edit_qk"]}}),
                 io.Float.Input("qk_motion_lock", default=0.60, min=0.0, max=1.0, step=0.05, optional=True,
-                               tooltip="Motion lock tightness: for tara_redistribute >= 0.75 enables strict zero-bleed "
-                                       "exact-frame diagonal (prevents 17-frame VAE boundary bleed at f00/f17/f34/f51/f68/f85; "
-                                       "recommended 0.85-0.90); for flow_edit_qk controls DiT Q/K lock (0.55-0.75).",
+                               tooltip="Motion lock tightness. For tara_redistribute it favours the video frames of the same moment, in "
+                                       "steps of 4 frames: up to 0.75 the neighbouring steps count almost as much as before, 0.90 "
+                                       "favours the same step clearly (start here for lips), 1.0 leaves only the same step. "
+                                       "For flow_edit_qk controls DiT Q/K lock (0.55-0.75).",
                                extra_dict={"c2c_section": "FlowSync 3D Edit (Non-Viggle)", "c2c_show_if": {"flow_sync_mode": ["tara_redistribute", "tara_rope_align", "guide_release_tara", "video_contrastive", "flow_edit_qk", "rf_inversion_qk"]}}),
                 io.Int.Input("qk_block_start", default=0, min=0, max=49, optional=True,
                              tooltip="First H3 DiT block receiving Q/K motion lock (0..49).",

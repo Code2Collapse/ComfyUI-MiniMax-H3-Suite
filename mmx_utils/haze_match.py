@@ -173,4 +173,147 @@ def match_haze(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[t
     return out, "haze match (strength %.2f): %s" % (strength, "; ".join(notes))
 
 
-__all__ = ["match_haze"]
+DEPTH_BINS = 8                     # steps of the curve "how much haze at which depth inside the mask"
+SAME_CHROMA = 0.05                 # old and new part of one kind (hair on hair, skin on skin): colour apart by less
+SAME_TONE = 0.15
+SAME_LINEAR = 2.5                  # the same limits for scene-linear light, where haze shifts a dark colour further
+DEPTH_VEIL = (-0.01, 0.20)
+MAX_SCATTER_DEPTH = 0.035          # points this far off the model are a new subject, not haze
+
+
+def _depth(m: torch.Tensor) -> torch.Tensor:
+    """Distance to the mask edge in pixels of m; the picture border is not a mask edge."""
+    inside = np.pad(m.cpu().numpy() > 0.5, 1, mode="edge")
+    if inside.all():
+        return torch.full(m.shape, float(max(m.shape)))
+    return torch.from_numpy(ndimage.distance_transform_edt(inside)[1:-1, 1:-1]).float()
+
+
+def _depth_points(gen, plate, mask, linear: bool):
+    """(generated [n, 3], plate [n, 3], depth [n]) where both pictures show the same kind of content, or None."""
+    h, w = gen.shape[:2]
+    k = max(1, round(min(h, w) / FIT_SHORT))
+    size = (max(1, h // k), max(1, w // k))
+    down = lambda x: F.interpolate(x.movedim(-1, 0)[None].float(), size=size, mode="area")[0].movedim(0, -1).cpu()  # noqa: E731
+    m = down(mask[..., None])[..., 0]
+    g, p = down(gen[..., :3]), down(plate[..., :3])
+    d = _depth(m)
+    a, b = g, p
+    if linear:                                                   # an EXR has any exposure: compare as on a grey card
+        level = float(p[m > 0.98].abs().mean(1).median()) if bool((m > 0.98).any()) else 0.0
+        a, b = (_view(x * (GREY / level if level > 0 else 1.0)) for x in (g, p))
+    la, lb = a.mean(-1, keepdim=True), b.mean(-1, keepdim=True)
+    wide = SAME_LINEAR if linear else 1.0
+    same = ((a - la) - (b - lb)).abs().amax(-1) < SAME_CHROMA * wide
+    ok = (m > 0.98) & same & ((la - lb).abs()[..., 0] < SAME_TONE * wide)
+    if int(ok.sum()) < MIN_PIXELS:
+        return None
+    return g[ok].double(), p[ok].double(), d[ok].double() * k
+
+
+def _solve_depth(g, p, d, linear: bool = False):
+    """plate = generated + s(depth) * ((t - 1) * generated + veil), s rising from the mask edge to 1 deep inside.
+    Returns (t, veil [3], depths [k], s [k], share of points used) or None when this is not haze."""
+    step = torch.ones(len(g), dtype=g.dtype)
+    k = 1.0
+    if linear:
+        level = float(p.abs().mean(1).median())
+        if not level > 0:
+            return None
+        k = GREY / level
+        g, p = g * k, p * k
+        step = 2.4 * (p.abs().mean(1) + 0.02).pow(1 - 1 / 2.4)
+    edges = torch.quantile(d[:: max(1, len(d) // 200000)], torch.linspace(0, 1, DEPTH_BINS + 1, dtype=d.dtype))
+    where = torch.bucketize(d, edges[1:-1])
+    centre = torch.stack([d[where == i].mean() if bool((where == i).any()) else edges[i] for i in range(DEPTH_BINS)])
+    s = torch.linspace(0.3, 1.0, DEPTH_BINS, dtype=g.dtype)
+    lo, hi = TRANSMISSION_LINEAR
+    t, veil, w = 1.0, torch.zeros(3, dtype=g.dtype), torch.ones(len(g), dtype=g.dtype)
+    diff = p - g
+    for _ in range(40):
+        q = s[where]
+        r = (diff - q[:, None] * ((t - 1) * g + veil)).norm(dim=1) / step
+        scale = max(1.4826 * float(r.median()), SCALE_FLOOR)
+        w = (1 - (r / (3.0 * scale)).clamp(max=1) ** 2) ** 2
+        u = w / step ** 2
+        # least squares for (t - 1) and the three veil values together
+        c = u * q * q
+        a = torch.zeros(4, 4, dtype=g.dtype)
+        a[0, 0] = (c[:, None] * g * g).sum()
+        a[0, 1:] = a[1:, 0] = (c[:, None] * g).sum(0)
+        a[1:, 1:] = torch.eye(3, dtype=g.dtype) * c.sum()
+        y = torch.cat([((u * q)[:, None] * g * diff).sum()[None], ((u * q)[:, None] * diff).sum(0)])
+        x = torch.linalg.solve(a + 1e-9 * a.diagonal().mean() * torch.eye(4, dtype=g.dtype), y)
+        new_t = min(max(1 + float(x[0]), lo), hi)
+        veil = (y[1:] - (new_t - 1) * a[0, 1:]) / c.sum().clamp_min(1e-12)
+        lift = (new_t - 1) * g + veil
+        top = torch.zeros(DEPTH_BINS, dtype=g.dtype).index_add_(0, where, u * (lift * diff).sum(1))
+        low = torch.zeros(DEPTH_BINS, dtype=g.dtype).index_add_(0, where, u * (lift * lift).sum(1))
+        s = torch.cummax((top / low.clamp_min(1e-12)).clamp(min=0), 0).values
+        peak = float(s[-1])
+        if peak <= 0:
+            return None
+        s, moved = s / peak, abs(new_t - t)
+        t, veil = 1 + (new_t - 1) * peak, veil * peak
+        if moved < 1e-5:
+            break
+    share = float((w > 0.05).double().mean())
+    if (scale > (MAX_SCATTER if linear else MAX_SCATTER_DEPTH) or not lo < t < hi or share < MIN_AGREE
+            or float(veil.min()) < DEPTH_VEIL[0] or float(veil.max()) > DEPTH_VEIL[1]):
+        return None
+    return t, veil / k, centre, s, share
+
+
+def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], strength: float,
+                     device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str]:
+    """match_haze for a part H3 painted clear in its middle: near the mask edge H3 still copies the haze it sees, deep
+    inside it has forgotten it. Measured on a hazy beard: a sixth of the haze missing at the edge, all of it 130 px in.
+    ``masks``: where H3 painted (the mask of the sampler), not the smaller paste mask. One curve per shot: no flicker."""
+    device = device or gen[0].device
+    linear = is_scene_linear(*plate) if linear is None else linear
+    tone = _view if linear else (lambda x: x)
+    points = []
+    for i in range(len(gen)):
+        _c2c_check_interrupt()
+        points.append(_depth_points(gen[i].to(device), plate[i].to(device), masks[i].to(device), linear))
+    known = [i for i in range(len(gen)) if points[i] is not None]
+    if not known:
+        return list(gen), ("haze match: not applied - the old and the new part have no hair or skin of the same kind inside "
+                           "the mask, so haze cannot be told from a real change.")
+    cuts = [j for i, j in zip(known, known[1:])
+            if float((tone(points[j][1].mean(0)) - tone(points[i][1].mean(0))).abs().max()) > CUT]
+    out, notes, a = list(gen), [], 0
+    for b in cuts + [len(gen)]:
+        have = [points[i] for i in known if a <= i < b]
+        got = _solve_depth(*(torch.cat([x[j] for x in have]) for j in range(3)), linear) if have else None
+        if got is None:
+            notes.append("frames %d-%d: not applied, what changed there is not haze" % (a, b - 1))
+            a = b
+            continue
+        t, veil, centre, s, share = got
+        xs, ys = centre.numpy(), s.numpy()
+        edge = ys[0] - xs[0] * (ys[1] - ys[0]) / max(xs[1] - xs[0], 1e-6)     # even haze stays even up to the edge
+        xs, ys = np.r_[0.0, xs], np.r_[min(max(edge, 0.0), ys[0]), ys]
+        for i in range(a, b):
+            _c2c_check_interrupt()
+            x = gen[i][..., :3].to(device).float()
+            m = masks[i].to(device).float()
+            k = max(1, min(m.shape) // 300)                      # the curve is smooth: a smaller copy is enough
+            small = F.interpolate(m[None, None], size=(max(1, m.shape[0] // k), max(1, m.shape[1] // k)), mode="area")[0, 0]
+            deep = np.interp(_depth(small).numpy() * k, xs, ys).astype(np.float32)
+            deep = torch.from_numpy(ndimage.gaussian_filter(deep, max(1.0, float(xs[1]) / 3 / k))).to(device)
+            q = F.interpolate(deep[None, None], size=m.shape, mode="bilinear", align_corners=False)[0, 0]
+            q = (q * (m > 0))[..., None] * float(strength)
+            new = (x + q * (x * (t - 1) + veil.to(x))).to(gen[i].device)
+            out[i] = new if gen[i].shape[-1] == 3 else torch.cat([new, gen[i][..., 3:].float()], dim=-1)
+        half = float(np.interp(0.5, ys, xs))
+        values = (veil if linear else veil * 255).tolist()
+        notes.append(("frames %d-%d: contrast x%.2f, haze R %+.*f G %+.*f B %+.*f%s deep inside, half of it %.0f px from the "
+                      "mask edge (%d %% of the compared points agree)")
+                     % (a, b - 1, t, *(z for v in values for z in ((4 if linear else 1), v)), "" if linear else " of 255",
+                        half, round(share * 100)))
+        a = b
+    return out, "haze match, stronger towards the middle (strength %.2f): %s" % (strength, "; ".join(notes))
+
+
+__all__ = ["match_haze", "match_haze_depth"]
