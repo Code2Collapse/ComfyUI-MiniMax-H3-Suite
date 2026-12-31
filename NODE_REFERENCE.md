@@ -675,7 +675,7 @@ Where, when and how the character's identity enters H3: identity attention only 
 | `model` | `MODEL` |  | The H3 model, after Mask-Aware ControlNet if you use one. |
 | `positive` | `CONDITIONING` |  | The positive from Reference to Video: it tells which references are the identity pictures and which is the plate video. |
 | `replacement_mask` | `MASK` |  | Latent-space mask of the region to replace - H3 Mask To Latent Space of head_room_masks, the same one Masked Replace uses. |
-| `enabled` | `BOOLEAN` | default `True` | Off: the model passes through unchanged (no attention override, nothing checked). On: installs the identity-attention weighting on a model clone. reference_guidance works either way. |
+| `enabled` | `BOOLEAN` | default `True` | Switches only the identity weighting (identity_inside, plate_on_expression and the other weights). Off does not switch the whole node off: flow_sync_mode (TARA and the others), reference_guidance and the lip steering keep working when they are set. For a full bypass also set flow_sync_mode to off, or bypass the node. |
 
 **Optional inputs**
 
@@ -725,8 +725,8 @@ Where, when and how the character's identity enters H3: identity attention only 
 
 | # | Name | Type | What it is |
 |---|---|---|---|
-| 0 | `model` | `MODEL` | Clone of the MODEL with the identity-attention override installed (the input model unchanged when disabled). Wire to the sampler. |
-| 1 | `report` | `STRING` | Text summary: identity/plate reference counts, masked latent-pixel counts, the weights, schedule and blocks used, and whether another attention override runs inside this one. |
+| 0 | `model` | `MODEL` | Clone of the MODEL with the identity-attention override installed (the input model unchanged when enabled is off and flow_sync_mode, reference_guidance and the lip steering are off too). Wire to the sampler. |
+| 1 | `report` | `STRING` | Text summary: identity/plate reference counts, masked latent-pixel counts, the weights, schedule and blocks used, and whether another attention override runs inside this one, what still works when enabled is off, the token count and its cost per step. |
 
 
 ---
@@ -7863,14 +7863,14 @@ Fail loud before sampling if incompatible H3 accelerators are stacked (EasyCache
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
-| `model` | `MODEL` |  | H3 MODEL after all acceleration nodes. Its model_options are checked for conflicting stacks (Block Cache with Spectrum or EasyCache, EasyCache with LazyCache, First-Block Cache with another cache, a node that overwrote Block Cache's blocks); a conflict raises an error. |
+| `model` | `MODEL` |  | H3 MODEL after all acceleration nodes. Its model_options are checked for conflicting stacks (Block Cache with Spectrum or EasyCache, EasyCache with LazyCache, First-Block Cache with another cache, a node that overwrote Block Cache's blocks); a conflict raises an error. Warns, without stopping, when Model Sparse Attention or a later Model Attention Backend switches off H3 Identity Fusion, TARA, NegPiP or TST. |
 
 **Outputs**
 
 | # | Name | Type | What it is |
 |---|---|---|---|
 | 0 | `model` | `MODEL` | The input MODEL, unchanged (same object), when no conflict was found. Continue the chain from here. |
-| 1 | `report` | `STRING` | One line confirming that no conflicting cache or dit-patch stack was detected. |
+| 1 | `report` | `STRING` | One line confirming that no conflicting cache or dit-patch stack was detected, plus notes. Starts with WARNING when another node switches a Suite attention node off. |
 
 
 ---
@@ -10160,7 +10160,7 @@ MiniMax H3 Reference to Video with one extra setting, ref_video_size. native = e
 | `height` | `INT` | default `768`, range 32…16384, step 32 | Generation height in px (32 px grid). |
 | `length` | `INT` | default `124`, range 5…3600, step 17 | Frame count at 24 fps, (124 = ~5s, trained range is ~124-362) |
 | `ref_image_size` | choice: `match`, `max` | default `"match"` | Reference image sizing. 'match' scales each ref (down only, keeping aspect) to the generation's pixel area; 'max' uses the reference pipeline's 2048px short edge for best identity fidelity. Reference tokens ride through every sampling step, so 'max' can be several times slower. |
-| `ref_video_size` | choice: `native`, `match`, `exact` | default `"native"` | native: reference videos at the native ~1 MP canvas (768 short edge), as in MiniMax H3 Reference to Video. match: when the generation is larger, each reference video is given to the model at the generation's pixel area instead (keeping its aspect, never upscaled beyond the source). More detail to follow at 2 MP and up, but more reference tokens (slower, more memory) and larger than the size H3's reference pipeline uses. exact: each reference video is given to the model at the generation's own canvas (when its aspect is within 2.5 %), so its patches sit exactly where the target's do (0 px RoPE offset; native is ~10.7 px off for 1920x1080 on 1920x1088, 37 px at 4K); otherwise the 32-px size with the smallest offset, logged. Float resize (HDR safe). Needs vae. |
+| `ref_video_size` | choice: `native`, `match`, `exact` | default `"native"` | native: reference videos at the native ~1 MP canvas (768 short edge), as in MiniMax H3 Reference to Video. match: when the generation is larger, each reference video is given to the model at the generation's pixel area instead (keeping its aspect, never upscaled beyond the source). More detail to follow at 2 MP and up, but more reference tokens (slower, more memory) and larger than the size H3's reference pipeline uses. exact: each reference video is given to the model at the generation's own canvas (when its aspect is within 2.5 %), so its patches sit exactly where the target's do (0 px RoPE offset; native is ~10.7 px off for 1920x1080 on 1920x1088, 37 px at 4K); otherwise the 32-px size with the smallest offset, logged. Float resize (HDR safe). Needs vae. Cost: exact measured 44 % more time per step than native (141 frames at 768x928, one reference video); the log gives the token count and an estimate for your sizes. |
 
 **Optional inputs**
 

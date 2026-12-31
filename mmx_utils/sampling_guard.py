@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .attention_chain import is_core_backend
+
 CACHE_KEY = "minimax_h3_block_cache_t8"
 # The first-block cache patches EVERY block, which is legitimate for it and a
 # conflict for anything else. Named here so the guard can tell the two apart.
@@ -141,6 +143,19 @@ DUCKYSHELL_FBC_PATCH_QUALNAME = "make_block_patch.<locals>.patch"
 SOL_COMPOSE_KEY = "sol_compose"
 SOL_OVERRIDE_QUALNAME = "make_override.<locals>.override"
 CACHE_DIT_TURBO_KEY = "cache_dit_turbo"
+# Core comfy_extras/nodes_sparse_attention.py (node BlockSparseAttention, "Model Sparse Attention"; read 2027-01-01 in
+# core 0.46.3 and on a newer build): on H3 it puts make_h3_block_patch(...) on EVERY double_block. A block that runs
+# sparse gets its own attention function, which never reaches optimized_attention and so never calls an override.
+CORE_SPARSE_PATCH_QUALNAME = "make_h3_block_patch.<locals>.block_patch"
+# Suite nodes that work through the attention override, by the key each leaves in transformer_options.
+TARA_KEY = "mmx_tara_attention"
+ATTENTION_HOOK_NODES = (
+    ("mmx_identity_fusion", "H3 Identity Fusion (identity weighting)"),
+    (TARA_KEY, "H3 Identity Fusion (TARA lip timing)"),
+    ("minimax_h3_negpip", "H3 NegPiP"),
+    ("h3_tst_tau", "H3 TST attention"),
+)
+FLOW_EDIT_WRAPPER_KEY = "mmx_flow_sync_edit"      # Q/K lock: installs its override while sampling
 
 
 def _merged_wrappers(to: dict, patcher_wrappers: dict | None) -> dict:
@@ -278,6 +293,38 @@ def _check_slg_same_index(model_options: dict, to: dict, total_blocks: int | Non
             "owns — the SLG pass replaces the cache hook on that block and the cache "
             "state goes wrong. Move SLG to other block indices or drop one."
         )
+
+
+def attention_hook_warnings(model_options: dict, *, wrappers: dict | None = None) -> list[str]:
+    """Suite attention nodes that another node on this model silently switches off. Order of the nodes does not matter
+    for sparse attention: core puts it back on top at every step."""
+    to = model_options.get("transformer_options") or {}
+    if not isinstance(to, dict):
+        return []
+    hooked = [name for key, name in ATTENTION_HOOK_NODES if to.get(key) is not None]
+    out = []
+    # the backend node has one slot and does not chain: placed later, it removes the override that was there
+    if hooked and is_core_backend(to.get(ATTENTION_OVERRIDE_KEY)):
+        out.append(f"WARNING: Model Attention Backend was placed after {', '.join(hooked)} and replaced the attention "
+                   "hook, so that does nothing now. Put Model Attention Backend before it.")
+    if FLOW_EDIT_WRAPPER_KEY in (_merged_wrappers(to, wrappers).get("sampler_sample") or {}):
+        hooked.append("H3 Identity Fusion (Q/K motion lock)")
+    sparse = [fn for fn in _dit_replacements(to).values()
+              if str(getattr(fn, "__qualname__", "")) == CORE_SPARSE_PATCH_QUALNAME]
+    if hooked and sparse:
+        patch = _closure_value(sparse[0], "patch")
+        where = ""
+        try:
+            where = f" (sigma {float(patch.sigma_start):.3g} down to {float(patch.sigma_end):.3g}"
+            if patch.dense_blocks:
+                where += f", except blocks {', '.join(str(b) for b in sorted(patch.dense_blocks))}"
+            where += ")"
+        except (AttributeError, TypeError, ValueError):
+            where = ""
+        out.append(f"WARNING: Model Sparse Attention switches off {', '.join(hooked)} on every step and block that runs "
+                   f"sparse{where}: the sparse kernel never calls the attention hook. Remove Model Sparse Attention for "
+                   "lip or identity work.")
+    return out
 
 
 def accelerator_notes(model_options: dict, *, wrappers: dict | None = None) -> list[str]:

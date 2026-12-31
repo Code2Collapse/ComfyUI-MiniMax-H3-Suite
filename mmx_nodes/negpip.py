@@ -48,6 +48,8 @@ from mmx_utils.negpip import (  # noqa: E402
     spans_from_lengths,
 )
 
+from mmx_utils.sampling_guard import attention_hook_warnings  # noqa: E402
+
 _LOG = logging.getLogger(__name__)
 
 # H3's own text tag. `comfy/text_encoders/minimax.py:78` fills the tag vector
@@ -394,4 +396,7 @@ class MiniMaxH3_NegPiP(io.ComfyNode):
             "Not flipped: the token refiner (it builds the prompt, it does not "
             "apply it) and the CFG negative pass."
         )
+        for warning in attention_hook_warnings(model.model_options, wrappers=getattr(model, "wrappers", None)):
+            _LOG.warning("MiniMax H3 NegPiP: %s", warning)
+            report.append(warning)
         return io.NodeOutput(model, out_conditioning, "\n".join(report))

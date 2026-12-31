@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -11,7 +12,12 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.sampling_guard import accelerator_notes, check_accelerator_conflicts, infer_total_blocks
+from mmx_utils.sampling_guard import (  # noqa: E402
+    accelerator_notes,
+    attention_hook_warnings,
+    check_accelerator_conflicts,
+    infer_total_blocks,
+)
 
 
 class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
@@ -30,12 +36,16 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
             inputs=[io.Model.Input("model", tooltip="H3 MODEL after all acceleration nodes. Its model_options are "
                                                     "checked for conflicting stacks (Block Cache with Spectrum or "
                                                     "EasyCache, EasyCache with LazyCache, First-Block Cache with "
-                                                    "another cache, a node that overwrote Block Cache's blocks); a conflict raises an error.")],
+                                                    "another cache, a node that overwrote Block Cache's blocks); a conflict raises an error. "
+                                                    "Warns, without stopping, when Model Sparse Attention or a later "
+                                                    "Model Attention Backend switches off H3 Identity Fusion, TARA, "
+                                                    "NegPiP or TST.")],
             outputs=[
                 io.Model.Output("model", tooltip="The input MODEL, unchanged (same object), when no conflict was "
                                                  "found. Continue the chain from here."),
                 io.String.Output("report", tooltip="One line confirming that no conflicting cache or dit-patch stack "
-                                                   "was detected."),
+                                                   "was detected, plus notes. Starts with WARNING when another "
+                                                   "node switches a Suite attention node off."),
             ],
         )
 
@@ -49,4 +59,9 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
         notes = accelerator_notes(opts, wrappers=wrappers)
         if notes:
             report += " Notes: " + " ".join(notes)
+        warnings = attention_hook_warnings(opts, wrappers=wrappers)
+        if warnings:
+            for w in warnings:
+                logging.getLogger(__name__).warning("MiniMax H3: %s", w)
+            report = "\n".join(warnings + [report])
         return io.NodeOutput(model, report)

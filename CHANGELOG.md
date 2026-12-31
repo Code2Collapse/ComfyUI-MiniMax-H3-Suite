@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Attention nodes: honest reports (2027-01-01)
+- **H3 Accelerator Conflict Guard, H3 Identity Fusion, H3 NegPiP:** warn when core's Model Sparse Attention, or a Model
+  Attention Backend placed last, switches Identity Fusion, TARA, NegPiP, TST or the Q/K lock off. Nothing is stopped.
+- **H3 Identity Fusion, TARA modes with Model Attention Backend:** no longer runs one full attention pass per block that
+  was thrown away. The picture is the same. With NegPiP or TST between the two, their change was lost; it now
+  reaches TARA, so that combination does change the picture.
+- **H3 Identity Fusion:** the text of `enabled` says that off switches only the identity weighting; the report names what
+  is still active and gives the token count with its cost per step. **Reference to Video HiRes** logs the same.
+
 ### HDR and ACES plates (L9.683)
 - **H3 HDR Save EXR Sequence:** new last inputs `colour_space` (linear Rec.709, ACEScg, ACES2065-1; converts and tags the
   file) and `undo_aces_view`. An SDR clip that Nuke wrote with ACES "Output - Rec.709" was read as sRGB, which left the HDR

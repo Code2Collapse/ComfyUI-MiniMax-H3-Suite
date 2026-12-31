@@ -6,6 +6,7 @@
 # Modified by Code2Collapse, 2026-12-03 (H3 zero-offset plan S1-S6 + audit D4): appended inputs start_fit, plate_fit,
 # allow_plate_offset, ref_tail, av_exact_windows; ref_video_size option "exact"; plate_scale / start tooltips corrected.
 # Modified by Code2Collapse, 2026-12-14 (L9.434 S12): appended guide_resample (latent / pixels) on the V2V node.
+# Modified by Code2Collapse, 2027-01-01: Reference to Video HiRes logs the token count and the estimated step time.
 # Modified by Code2Collapse, 2026-12-05 (S6b, L9.434): appended ref_rope_phase (experimental, default off) on V2V
 # Windows and Long Generation.
 """MiniMax H3 temporal windows / spatial tiles, prefix carry, Multi Guide, Reference to Video HiRes (mo-akkakk)."""
@@ -429,6 +430,22 @@ class MiniMaxH3_V2VWindows(io.ComfyNode):
                              recording_clip(clip) if clip is not None else None)
 
 
+def _log_tokens(cond, latent, native_cond=None):
+    """Token count and estimated step time in the log. Never stops the node."""
+    from mmx_utils.token_count import describe_tokens, reference_tokens, target_tokens, time_ratio
+    try:
+        video, *audio = latent["samples"].unbind()
+        target = target_tokens(*video.shape[-3:], audio_t=int(audio[0].shape[-1]) if audio else 0)
+        line = describe_tokens(cond, target)
+        if native_cond is not None:
+            now, nat = (target + sum(reference_tokens(c).values()) for c in (cond, native_cond))
+            line += " Against ref_video_size native ({:,} tokens): about {:.2f}x the time per step.".format(
+                nat, time_ratio(now, nat))
+        logging.info("Minimax H3 Reference to Video HiRes: %s", line)
+    except Exception as e:  # noqa: BLE001 - a log line only
+        logging.debug("Minimax H3 Reference to Video HiRes: token count skipped: %s", e)
+
+
 class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
     """The native MiniMax H3 Reference to Video, plus ref_video_size: 'match' gives the DiT the reference
     videos at the generation's size instead of the native ~1 MP canvas."""
@@ -454,7 +471,9 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
                     "H3's reference pipeline uses. exact: each reference video is given to the model at the generation's "
                     "own canvas (when its aspect is within 2.5 %), so its patches sit exactly where the target's do "
                     "(0 px RoPE offset; native is ~10.7 px off for 1920x1080 on 1920x1088, 37 px at 4K); otherwise the "
-                    "32-px size with the smallest offset, logged. Float resize (HDR safe). Needs vae."))
+                    "32-px size with the smallest offset, logged. Float resize (HDR safe). Needs vae. Cost: exact measured "
+                    "44 % more time per step than native (141 frames at 768x928, one reference video); the log gives the "
+                    "token count and an estimate for your sizes."))
         return schema
 
     @classmethod
@@ -464,11 +483,14 @@ class MiniMaxH3_ReferenceToVideoHiRes(io.ComfyNode):
         with float_core_references():  # full precision, core range (L9.671)
             videos = [v for v in (kwargs.get("ref_videos") or {}).values() if v is not None]
             if ref_video_size not in ("match", "exact") or kwargs.get("vae") is None or not videos:
-                return io.NodeOutput(*MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2])
+                cond, latent = MiniMaxH3ReferenceToVideo.execute(**kwargs).args[:2]
+                _log_tokens(cond, latent)
+                return io.NodeOutput(cond, latent)
             # one encode per video, straight at the larger size: the native node encodes through a stand-in VAE
             stand_in = BigVideoVAE(kwargs["vae"], videos, kwargs["width"], kwargs["height"], mode=ref_video_size)
             cond, latent = MiniMaxH3ReferenceToVideo.execute(**dict(kwargs, vae=stand_in)).args[:2]
-            cond = set_video_block_sizes(cond, stand_in.sizes)
+            native_cond, cond = cond, set_video_block_sizes(cond, stand_in.sizes)
+            _log_tokens(cond, latent, native_cond)
             for k, (w, h) in enumerate(stand_in.sizes):
                 off = stand_in.offsets[k] if k < len(stand_in.offsets) else None
                 logging.info("Minimax H3 Reference to Video HiRes: reference video {} given to the model at {}x{}{}".format(

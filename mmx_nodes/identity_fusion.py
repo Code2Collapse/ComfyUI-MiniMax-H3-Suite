@@ -42,7 +42,10 @@ from mmx_utils.identity_fusion import (  # noqa: E402
     token_mask,
     yaw_from_pose_keypoint,
 )
+from mmx_utils.attention_chain import without_core_backend  # noqa: E402
 from mmx_utils.negpip import in_sigma_window  # noqa: E402
+from mmx_utils.sampling_guard import TARA_KEY, attention_hook_warnings  # noqa: E402
+from mmx_utils.token_count import describe_tokens, latent_grid_of_mask, target_tokens  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 PLAN_KEY = "mmx_identity_fusion"
@@ -286,9 +289,11 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                               tooltip="Latent-space mask of things in front of the face (hands, hair, props): no "
                                       "identity there."),
                 io.Boolean.Input("enabled", default=True,
-                                 tooltip="Off: the model passes through unchanged (no attention override, nothing "
-                                         "checked). On: installs the identity-attention weighting on a model clone. "
-                                         "reference_guidance works either way."),
+                                 tooltip="Switches only the identity weighting (identity_inside, plate_on_expression and "
+                                         "the other weights). Off does not switch the whole node off: flow_sync_mode "
+                                         "(TARA and the others), reference_guidance and the lip steering keep working "
+                                         "when they are set. For a full bypass also set flow_sync_mode to off, or "
+                                         "bypass the node."),
                 io.Float.Input("identity_inside", default=1.0, min=0.0, max=4.0, step=0.05, optional=True,
                                tooltip="Multiplier on the attention to the identity pictures inside the region.",
                                extra_dict={"c2c_show_if": {"enabled": [True]}}),
@@ -487,11 +492,13 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
-                                             "(the input model unchanged when disabled). Wire to the sampler."),
+                                             "(the input model unchanged when enabled is off and flow_sync_mode, "
+                                             "reference_guidance and the lip steering are off too). Wire to the sampler."),
                      io.String.Output(display_name="report",
                                       tooltip="Text summary: identity/plate reference counts, masked latent-pixel "
                                               "counts, the weights, schedule and blocks used, and whether another "
-                                              "attention override runs inside this one.")],
+                                              "attention override runs inside this one, what still works when enabled is "
+                                              "off, the token count and its cost per step.")],
             hidden=[io.Hidden.unique_id],
         )
 
@@ -515,6 +522,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                     long_clip_boost=long_clip_boost, performance_video=performance_video,
                                     other_videos_on_expression=other_videos_on_expression)
         cloned = bool(enabled)
+        fusion_line = report
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
             from mmx_utils.ref_guidance import install
@@ -617,7 +625,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 f"\nFlowSync GuideRelease (1x-speed 0-lag lip lock): holds AddGuide(frame_idx=0) while "
                 f"sigma >= {rel_s:.4f}, then releases for pure ref_image_1/LoRA detail."
             )
-            return io.NodeOutput(model, report)
+            return cls._finish(model, report, fusion_line, positive, replacement_mask, enabled, cloned, fs_mode)
 
         if fs_mode in ("tara_redistribute", "tara_rope_align", "guide_release_tara"):
             from mmx_utils.tara_temporal import build_temporal_plan, tara_redistribute_attention
@@ -689,19 +697,22 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             prev_attn = opts.get("optimized_attention_override")
             # Avoid double-wrapping our own _FusionAttention (tara_redistribute composes spatial id_logw in one pass!)
             inner_attn = prev_attn.inner if isinstance(prev_attn, _FusionAttention) else prev_attn
+            # TARA runs its own kernel. Core's Model Attention Backend at the end of the chain would only add a full pass
+            # that is thrown away, and would hide what NegPiP / TST changed, so the capture runs without it.
+            capture_attn = without_core_backend(inner_attn)
             plan_cache: dict = {}
             perf_index = max(0, int(performance_video) - 1)
             p_other = float(other_videos_on_expression)
 
             def _run_tara_with_inner(q_in, k_in, v_in, a_tail, kw_in, tplan, m_log, id_lw_tgt, pose_lw_map, asym_spans):
-                if inner_attn is not None:
+                if capture_attn is not None:
                     # Compose inner_attn (e.g. NegPiP V-sign-flip, TST Q-scale) by capturing its transformed q/k/v
                     captured = []
                     def _cap(qc, kc, vc, *ca, **ckw):
                         captured.append((qc, kc, vc))
                         return qc
                     try:
-                        inner_attn(_cap, q_in, k_in, v_in, *a_tail, **kw_in)
+                        capture_attn(_cap, q_in, k_in, v_in, *a_tail, **kw_in)
                     except Exception:  # noqa: BLE001
                         captured.clear()
                     if captured:
@@ -866,6 +877,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 return out.transpose(1, 2).reshape(b, s_n, h_n * d_n)
 
             opts["optimized_attention_override"] = _tara_override
+            opts[TARA_KEY] = fs_mode
             model.model_options["transformer_options"] = opts
             if hasattr(model, "add_callback_with_key"):
                 import comfy.patcher_extension as _pe_cb
@@ -879,6 +891,12 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             )
             if not use_spatial_id:
                 report += " (Spatial identity/expression/occluder masks inactive in TARA-only mode.)"
+                report += (f"\nStill used with enabled off: blocks {b_lo}..{b_hi if b_hi < 10**6 else 'last'}, steps "
+                           f"{float(start_percent):g}-{float(end_percent):g}, performance_video {int(performance_video)}, "
+                           f"asymmetric_flow {'on' if asymmetric_flow else 'off'}.")
+            if capture_attn is not inner_attn:
+                report += ("\nModel Attention Backend is on this model. TARA blocks use TARA's own attention, so the backend "
+                           "speeds up only the other blocks and steps.")
         elif fs_mode == "rope_align_only":
             import comfy.patcher_extension as pe
             from mmx_utils.flow_sync_edit import make_aligned_guide_wrapper
@@ -984,6 +1002,25 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             )
             if source_positive is None:
                 report += " (Warning: source_positive unwired — reusing positive text prompt; wire a clean plate-description source_positive for stronger contrastive separation.)"
+        return cls._finish(model, report, fusion_line, positive, replacement_mask, enabled, cloned, fs_mode)
+
+    @staticmethod
+    def _finish(model, report, fusion_line, positive, replacement_mask, enabled, cloned, fs_mode):
+        """The closing report lines. Text only: the model is not touched."""
+        if not enabled and cloned:
+            still = f"flow_sync_mode {fs_mode} is still active" if fs_mode != "off" else "other parts of this node are still active"
+            report = (f"H3 Identity Fusion: the identity weighting is off, but {still}, so the model is changed. For a full "
+                      "bypass set flow_sync_mode to off, reference_guidance and the lip steering to 0, or bypass the "
+                      "node." + report[len(fusion_line):])
+        if enabled or cloned:
+            try:
+                grid = latent_grid_of_mask(replacement_mask)
+                report += "\n" + describe_tokens(positive, target_tokens(*grid) if grid else None)
+            except (KeyError, TypeError, ValueError, AttributeError) as e:      # a report line must not stop a render
+                _LOG.debug("H3 Identity Fusion: token count skipped: %s", e)
+            for warning in attention_hook_warnings(getattr(model, "model_options", None) or {}, wrappers=getattr(model, "wrappers", None)):
+                _LOG.warning("H3 Identity Fusion: %s", warning)
+                report += "\n" + warning
         return io.NodeOutput(model, report)
 
     @classmethod

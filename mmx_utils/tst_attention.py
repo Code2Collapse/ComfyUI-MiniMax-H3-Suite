@@ -108,6 +108,8 @@ def attention_override(state: dict, inner=None):
         st["tsum"] += float(tension.detach().float().mean())
         return dispatch(func, q_scaled if state["tau"] != 0.0 else q, k, v, heads, mask, **kwargs)
 
+    override.inner = inner                                  # read by attention_chain.without_core_backend
+    override.with_inner = partial(attention_override, state)
     return override
 
 
