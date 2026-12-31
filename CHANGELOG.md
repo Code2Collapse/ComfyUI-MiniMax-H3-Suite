@@ -11,6 +11,15 @@
 - **H3 Identity Fusion:** the text of `enabled` says that off switches only the identity weighting; the report names what
   is still active and gives the token count with its cost per step. **Reference to Video HiRes** logs the same.
 
+### H3 Prompt Writer: memory, Stop, lip guide (2027-01-01)
+- `unload_after` works for Ollama: the model is released after success, an error or Stop, and the report says so. Only a
+  model this node loaded is released. The prompt text is the same, but the next prompt loads the model again.
+- Stop closes a running HTTP request. Cloud metadata addresses are refused as `base_url`.
+- New last inputs `video_role`, `trigger_line`, `free_vram_first`. A blank `model_id` with pictures picks an installed
+  vision model when Ollama's first model cannot see.
+- Three wordings of "replace only this part" are recognised, and "becomes" no longer fails the template's own audit.
+- The writing code moved from the node to `mmx_utils/h3_writer/service.py`.
+
 ### HDR and ACES plates (L9.683)
 - **H3 HDR Save EXR Sequence:** new last inputs `colour_space` (linear Rec.709, ACEScg, ACES2065-1; converts and tags the
   file) and `undo_aces_view`. An SDR clip that Nuke wrote with ACES "Output - Rec.709" was read as sRGB, which left the HDR

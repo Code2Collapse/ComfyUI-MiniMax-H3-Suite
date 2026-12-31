@@ -10,8 +10,11 @@ Rules this module keeps (design: C2C docs/research/l824_prompt_writer_v2.md):
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -61,10 +64,81 @@ def direct_proxies(url: str) -> dict[str, None] | None:
     return {"http": None, "https": None, "all": None} if _host(url) in _LOOPBACK else None
 
 
+# Cloud metadata services hand out credentials to anyone who asks from inside the machine. base_url comes from the
+# workflow, so these addresses are refused by name and again by the address the connection really reached.
+_METADATA_HOSTS = {"100.100.100.200", "fd00:ec2::254"}
+_REFUSED = "this address belongs to a cloud machine's metadata service or its network setup, never to a model server"
+
+
+def _refused_address(address: str) -> bool:
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return str(ip) in _METADATA_HOSTS or (ip.version == 4 and ip.is_link_local)
+
+
+class _Stop:
+    """Closes one running request from another thread: a blocked read ends at once and the server sees the client leave."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self.stopped = False
+
+    def attach(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sock, stopped = sock, self.stopped
+        if stopped:
+            self.stop()
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped, sock, self._sock = True, self._sock, None
+        if sock is not None:
+            for end in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
+                try:
+                    end()
+                except OSError:
+                    pass
+
+
+_THREAD = threading.local()             # .stop: the _Stop of the request this thread runs (interruptible_request)
+
+
+def _connection(base: type, direct: bool):
+    """base (HTTPConnection / HTTPSConnection) that checks the reached address and can be closed by the thread's _Stop."""
+    stop = getattr(_THREAD, "stop", None)
+
+    class _Connection(base):
+        def connect(self):
+            super().connect()
+            if direct and _refused_address(self.sock.getpeername()[0]):
+                self.sock.close()
+                raise OSError(_REFUSED)
+            if stop is not None:
+                stop.attach(self.sock)
+    return _Connection
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_connection(http.client.HTTPConnection, not req.has_proxy()), req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        direct = not req.has_proxy() and not getattr(req, "_tunnel_host", None)
+        return self.do_open(_connection(http.client.HTTPSConnection, direct), req, context=self._context)
+
+
 def _open(req: urllib.request.Request, url: str, timeout: float):
-    if _host(url) in _LOOPBACK:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
+    if _refused_address(_host(url)):
+        raise OSError(_REFUSED)
+    proxy = [urllib.request.ProxyHandler({})] if _host(url) in _LOOPBACK else []
+    return urllib.request.build_opener(*proxy, _HTTPHandler(), _HTTPSHandler()).open(req, timeout=timeout)
 
 
 def key_allowed(var: str, base_url: str) -> bool:
@@ -162,6 +236,38 @@ def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout:
         return json.loads(raw.decode("utf-8"))
     except ValueError:
         raise BackendError(f"{url} did not answer with JSON") from None
+
+
+STOP_POLL = 0.25                        # seconds between two looks at ComfyUI's Stop while a request runs
+
+
+def interruptible_request(check_interrupt: Callable[[], None] | None, method: str, url: str, headers: dict[str, str],
+                          body: Any, timeout: float, secret: str) -> Any:
+    """_request, but `check_interrupt` (raises on Stop) is asked while it waits. On Stop the connection is closed, so
+    the server sees the client leave, and the exception goes on."""
+    if check_interrupt is None:
+        return _request(method, url, headers, body, timeout, secret)
+    stop, done, box = _Stop(), threading.Event(), {}
+
+    def work() -> None:
+        _THREAD.stop = stop
+        try:
+            box["reply"] = _request(method, url, headers, body, timeout, secret)
+        except BaseException as e:  # noqa: BLE001 - raised again in the caller's thread
+            box["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=work, name="mmx-llm-request", daemon=True).start()
+    try:
+        while not done.wait(STOP_POLL):
+            check_interrupt()
+    except BaseException:                       # comfy's InterruptProcessingException is a BaseException
+        stop.stop()
+        raise
+    if "error" in box:
+        raise box["error"]
+    return box["reply"]
 
 
 def _headers(cfg: BackendConfig) -> dict[str, str]:

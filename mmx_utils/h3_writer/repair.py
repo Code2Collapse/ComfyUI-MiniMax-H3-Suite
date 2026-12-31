@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lip_guide as LG
 from .audit import AUDIO_MARKERS, VISIBLE_MARKERS, morph_wording
 from .change_words import quotes
 
@@ -110,6 +111,7 @@ def audit_failures(audit: dict[str, Any]) -> list[str]:
     if audit.get("missing_first_frame_lock"):
         failures.append("the summary and [Shot 1] do not say that the replacement is already fully in place from the "
                         "very first frame")
+    failures.extend(LG.failures(audit))
     if audit.get("missing_reference_tags"):
         failures.append("generated draft is missing required reference tags: " + ", ".join(audit["missing_reference_tags"]))
     if audit.get("unexpected_reference_tags"):

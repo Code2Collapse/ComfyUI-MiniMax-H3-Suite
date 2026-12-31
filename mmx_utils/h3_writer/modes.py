@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import lip_guide as LG
 from .change_words import on_screen_change
 
 
@@ -140,8 +141,9 @@ _ON_SCREEN_CHANGE = (
 )
 
 
-def final_contract(mode_key: str, task_text: str, plate_has_audio: bool = False) -> str:
-    """The closing grounding check appended to the user message (ported; three classifications added)."""
+def final_contract(mode_key: str, task_text: str, plate_has_audio: bool = False, lip_guide: bool = False) -> str:
+    """The closing grounding check appended to the user message (ported; three classifications added). lip_guide:
+    <Video 1> carries a drawn mouth (Replacement only)."""
     if mode_key in _BASE_RULES:
         return (
             f"Final grounding check: {_BASE_RULES[mode_key]} "
@@ -173,6 +175,7 @@ def final_contract(mode_key: str, task_text: str, plate_has_audio: bool = False)
             "<Video 1>.'. Task label: " + task_label(mode_key, plate_has_audio) + ". "
             + _REPLACEMENT_RULES.strip().rstrip(".")
             + (". " + _ON_SCREEN_CHANGE.strip().rstrip(".") if on_screen_change(task_text) else "")
+            + (". " + LG.RULES.strip().rstrip(".") if lip_guide else "")
         )
     elif mode_key == "Continuation":
         classification = (

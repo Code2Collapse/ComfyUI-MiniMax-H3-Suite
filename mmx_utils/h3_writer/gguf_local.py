@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import downloads as D
 from .modes import WriterError
 from .text import strip_thinking
+from .vram import model_need
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gguf_worker.py")
 PROBE_TIMEOUT = 60.0
@@ -217,6 +218,9 @@ class GGUFProvider:
                 msgs.append({"role": m["role"], "content": "\n\n".join(p["text"] for p in m["parts"]
                                                                        if p["type"] == "text")})
         s = self.settings
+        if s.make_room is not None and int(s.gguf_gpu_layers) != 0:         # every request loads the model afresh
+            files = [f for f in (self.path, self.mmproj if self.handler else None) if f]
+            s.make_room(model_need(sum(os.path.getsize(f) for f in files), int(s.context_tokens)), True)
         reply = self.runner({"action": "chat", "model_path": self.path, "mmproj": self.mmproj, "handler": self.handler,
                              "n_ctx": int(s.context_tokens), "n_gpu_layers": int(s.gguf_gpu_layers),
                              "messages": msgs, "temperature": float(temperature), "top_p": float(top_p),

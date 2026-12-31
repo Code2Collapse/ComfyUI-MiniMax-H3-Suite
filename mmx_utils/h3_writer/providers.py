@@ -19,9 +19,11 @@ from typing import Any, Callable
 
 from mmx_utils import llm_http as L
 
+from . import ollama_life
 from .core_clip import CORE_CLIP
 from .modes import WriterError
 from .text import CHAT_TEMPLATE_OVERHEAD_TOKENS, CONTEXT_SAFETY_TOKENS, estimate_text_tokens, strip_thinking
+from .vram import model_need
 
 TEMPLATE = "template (no LLM)"
 HF_LOCAL = "huggingface transformers (local)"
@@ -57,6 +59,8 @@ class Settings:
     context_tokens: int = 16384
     downloads: str = "download if missing"
     clip: Any = None                # L9.468 core_clip: the CLIP object from the node's socket (never serialized)
+    # vram.make_room, bound by the caller: (bytes needed, runs in another process). None = never touch ComfyUI's models.
+    make_room: Callable[[int, bool], None] | None = None
 
 
 def _b64(data: bytes) -> str:
@@ -105,6 +109,10 @@ class HttpProvider:
         self._model_ctx = 0         # Ollama: the model's own context limit (/api/show), 0 = unknown
         self._num_ctx = 0           # Ollama: the largest context asked for so far (a repair pass must not reload)
         self._send_think = True     # Ollama: False after a server that refuses the "think" field for this model
+        self._make_room = settings.make_room
+        self._named = bool(settings.model_id.strip())
+        self._ours: bool | None = None      # Ollama: did this Writer load the model? None = prepare() did not run
+        self._asked = False                 # Ollama: a request went out, so the model is (being) loaded
         progress(f"server: {self.name}")
         if self.cfg.api_key_env:
             progress(f"key: from ${self.cfg.api_key_env} ({'set' if self.cfg.key else 'not set'})")
@@ -139,6 +147,41 @@ class HttpProvider:
             caps = {"images": True, "audio": True}
         self._caps = caps
         return caps
+
+    # -- Ollama: which model, room for it, and its release -----------------------------------------------------------
+    def prefer_vision(self) -> None:
+        """model_id is blank and pictures go along: if the server's first model cannot see, take its first that can."""
+        if self.backend != L.OLLAMA or self._named or self.capabilities()["images"]:
+            return
+        first, limit = self.model, self._model_ctx
+        for entry in ollama_life.installed(self.cfg.base_url, L._headers(self.cfg), self.cfg.key):
+            tag = str(entry.get("name") or "")
+            if not tag or tag == first or ollama_life.is_cloud(tag):
+                continue
+            self.model, self._caps, self._model_ctx = tag, None, 0
+            if self.capabilities()["images"]:
+                self.cfg.model = tag
+                self.name = f"{self.backend} ({tag} @ {L._host(self.cfg.base_url) or self.cfg.base_url})"
+                self.cfg.log.append(f"model_id is blank and {first} cannot see pictures: {tag} was used")
+                return
+        self.model, self._caps, self._model_ctx = first, {"images": False, "audio": False}, limit
+
+    def prepare(self, pictures: int = 0, max_tokens: int = 2048) -> None:
+        """Before the first request: note whether the model is already in memory, and make room for it if not."""
+        if self.backend != L.OLLAMA or ollama_life.is_cloud(self.model):
+            return
+        base, headers, key = self.cfg.base_url, L._headers(self.cfg), self.cfg.key
+        if ollama_life.loaded(base, self.model, headers, key):
+            self._ours = (base, ollama_life.full_name(self.model)) in ollama_life.LOADED_BY_US
+            return
+        self._ours = True
+        if self._make_room is None or L._host(base) not in L._LOOPBACK:
+            return                          # another machine's Ollama does not use this GPU
+        size = next((int(m.get("size") or 0) for m in ollama_life.installed(base, headers, key)
+                     if ollama_life.full_name(str(m.get("name") or "")) == ollama_life.full_name(self.model)), 0)
+        expected = 8192 + int(max_tokens) + int(pictures) * IMAGE_TOKENS_MAX        # guide, rules and brief: ~8k tokens
+        context = next((s for s in OLLAMA_CTX_STEPS if s >= expected), OLLAMA_CTX_STEPS[-1])
+        self._make_room(model_need(size, min(context, self._model_ctx or context)), True)
 
     # -- payloads ---------------------------------------------------------------------------------------------------
     def _payload(self, messages: list[dict[str, Any]], temperature: float, top_p: float, max_tokens: int,
@@ -268,11 +311,14 @@ class HttpProvider:
         timeout = max(float(self.cfg.timeout_s), 5.0)
         last: L.BackendError | None = None
         attempt = 0
+        if self._ours:
+            self._asked = True
+            ollama_life.LOADED_BY_US.add((self.cfg.base_url, ollama_life.full_name(self.model)))
         while attempt <= self.retries:
             if check_interrupt is not None:
                 check_interrupt()
             try:
-                raw = L._request("POST", url, L._headers(self.cfg), body, timeout, key)
+                raw = L.interruptible_request(check_interrupt, "POST", url, L._headers(self.cfg), body, timeout, key)
                 out = self._parse(raw)
                 problem = self._ollama_problem(raw, out, max_tokens) if self.backend == L.OLLAMA else ""
                 if problem:
@@ -288,7 +334,7 @@ class HttpProvider:
                 self.cfg.log.append(f"attempt {attempt + 1}: {e.message}")
                 if not e.retry or attempt == self.retries:
                     break
-                self.sleep(float(attempt + 1))
+                self._pause(float(attempt + 1), check_interrupt)
                 attempt += 1
         msg = L.scrub(last.message if last else "no reply", key)
         if has_media and msg.startswith("HTTP 4"):
@@ -296,8 +342,27 @@ class HttpProvider:
                     f"audio. Pick a vision model, or set media_to_model to 'labels only (send no media)'")
         raise WriterError(f"{self.backend}: {msg}")
 
-    def close(self, unload: bool = True) -> None:
-        return None
+    def _pause(self, seconds: float, check_interrupt: Callable[[], None] | None) -> None:
+        while seconds > 0:
+            self.sleep(min(L.STOP_POLL, seconds))
+            seconds -= L.STOP_POLL
+            if check_interrupt is not None:
+                check_interrupt()
+
+    def close(self, unload: bool = True) -> str | None:
+        """Release the Ollama model (also after an error or Stop). A sentence for the report, or None."""
+        if self.backend != L.OLLAMA or self._ours is None:
+            return None
+        ours, asked, self._ours = self._ours, self._asked, None
+        if not ours:
+            return (f"{self.model} was in Ollama's memory before this run, so it was left there; H3 has less GPU memory. "
+                    f"Free it with: ollama stop {self.model}")
+        if not asked:
+            return None
+        if not unload:
+            return (f"unload_after is off: {self.model} stays in Ollama's memory for Ollama's own keep time, and H3 has "
+                    f"less GPU memory until then")
+        return ollama_life.release(self.cfg.base_url, self.model, L._headers(self.cfg), self.cfg.key)
 
 
 def open_provider(settings: Settings, progress: Callable[[str], None]):

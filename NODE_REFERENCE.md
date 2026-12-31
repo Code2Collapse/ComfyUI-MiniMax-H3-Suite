@@ -7162,7 +7162,7 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `trust_remote_code` | `BOOLEAN` |  | Run the model repo's own Python code. Only for repos you trust. |
 | `gguf_gpu_layers` | `INT` | default `-1`, range -1…999 | Layers on the GPU (-1 = all, 0 = CPU only). |
 | `context_tokens` | `INT` | default `16384`, range 2048…131072, step 1024 | llama.cpp context size. |
-| `unload_after` | `BOOLEAN` | default `True` | Free the local model after the run. |
+| `unload_after` | `BOOLEAN` | default `True` | Free the prompt model after the run (also after an error or Stop), so H3 has the GPU memory. Ollama: only a model this node loaded is released; one that was already in Ollama's memory stays. |
 | `downloads` | choice: `download if missing`, `never download` | default `"download if missing"` | Download a missing local model (and the two official H3 guides, 40 KB) into models/LLM when the node runs. The C2C setting 'Never download models' always wins. |
 | `media_to_model` | choice: `send connected media (error if the model cannot take it)`, `images and video only (audio as a label)`, `labels only (send no media)` | default `"send connected media (error if the model cannot take it)"` | What the model receives besides the reference labels. |
 | `video_samples` | `INT` | default `6`, range 2…24 | Frames on each video's contact sheet. |
@@ -7197,6 +7197,9 @@ Writes a MiniMax H3 prompt in the official format for the chosen mode, looking a
 | `audit_conditioning` | `CONDITIONING` |  | Optional check: the Reference to Video conditioning. The report warns when the prompt names pictures / videos but no reference latent is attached (no VAE connected). Nothing is changed. |
 | `judge_passes` | `COMBO` | default `1 pass (as before)`, options `1 pass (as before)`, `2 passes + tie-break` | Judge adherence: 1 pass = as before. 2 passes + tie-break = the clip is judged twice on different frames (5 each, judge_samples is not used); clauses on which the two differ are judged a third time and the majority wins. Reports a stability score; a clause that stays unsure counts as not shown. |
 | `judge_with_references` | `BOOLEAN` | default `False` | Judge adherence: also show the judge the connected pictures (images, images_2, images_3) as <Picture N>, so it can compare the clip with them. |
+| `video_role` | choice: `auto`, `source plate`, `lip guide on the plate` | default `"auto"` | What <Video 1> is. auto and source plate = the footage to edit, as before. lip guide on the plate = the footage with a shaped mouth drawn over it: the prompt takes lips and timing from <Video 1> and the look from the pictures, and never names the drawing. It is written as a Replacement. Use a picture with a closed mouth. Wording alone cannot make lips exact. |
+| `trigger_line` | `STRING` | default `""` | A LoRA trigger (for example FaceSwap), written as the first line of the prompt with an empty line after it. The prompt model never sees it, so it cannot be reworded. |
+| `free_vram_first` | `BOOLEAN` | default `True` | Before a local prompt model loads: unload ComfyUI's models when the free GPU memory is too small for it. With enough room nothing is unloaded. The next render loads them again. |
 
 **Outputs**
 

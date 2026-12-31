@@ -75,7 +75,7 @@ def _binding(ref: Reference) -> str:
 
 def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list[Reference],
           guides: dict[str, str], system_override: str = "", send_visual: bool = True,
-          send_audio: bool = False) -> dict[str, Any]:
+          send_audio: bool = False, lip_guide: bool = False) -> dict[str, Any]:
     """The conversation for one generation. ``guides`` = {"base": text, "reference": text, "*_official": bool}."""
     brief = normalize_unicode_text(brief).strip()
     system_prompt, custom = resolve_system_prompt(mode.key, system_override)
@@ -104,7 +104,7 @@ def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list
         "Reference manifest (audio that is not attached is not analyzed by the model; derive its copy/reference role only from the user's words and do not invent its content):\n"
         f"{references}\n\n"
         f"Creative brief:\n{brief}\n\n"
-        f"{final_contract(mode.key, brief, plate_audio)}"
+        f"{final_contract(mode.key, brief, plate_audio, lip_guide)}"
     )
     parts: list[dict[str, Any]] = []
     for r in sorted(refs, key=lambda x: {"image": 0, "video": 1, "audio": 2}[x.kind]):
@@ -128,6 +128,7 @@ def build(mode: Mode, brief: str, duration: float, aspect_ratio: str, refs: list
             "duration_seconds": duration,
             "aspect_ratio": aspect_ratio,
             "creative_brief": brief,
+            "lip_guide": bool(lip_guide),
             "media_manifest": {"assets": [{"reference": r.ref, "type": r.kind} for r in refs]},
         },
     }

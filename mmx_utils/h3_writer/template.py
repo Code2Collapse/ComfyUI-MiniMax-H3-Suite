@@ -10,7 +10,8 @@ import re
 
 from .guides import FL2VA_INSTRUCTION, I2VA_INSTRUCTION, L2VA_INSTRUCTION
 from .media import PLATE_AUDIO_SOURCE, Reference
-from .change_words import on_screen_change
+from . import lip_guide as LG
+from .change_words import change_wording, on_screen_change
 from .modes import Mode, mode_for, task_label
 from .references import canonical_reference_tags
 
@@ -76,10 +77,54 @@ _PART_HELD = re.compile(r"(?i)\b(?:" + _HOLDS + r")\s+(?:[\w'-]+\s+){0,3}$")
 _NEGATED = re.compile(r"(?i)\b(?:no|not|never|without|\w+n't)\s+(?:\w+\s+)?$")
 
 
+# "the actor's mouth becomes the ape mouth": a part on both sides ("his face becomes sad" is no replacement)
+_PART_BECOMES = re.compile(
+    r"(?i)\b" + _PARTS + r"(?:\s+(?:of|in)\s+(?:[\w'-]+\s+|<Video \d+>\s*){1,3})?\s*\b(?:becomes?|(?:turns?|changes?|"
+    r"transforms?|morphs?)\s+into)\s+(?:(?!(?:" + _HOLDS + r")\b)[\w'-]+\s+){0,6}?(?:" + _PARTS + r"|<Picture \d+>)")
+# "give the man the simian mouth of <Picture 1>"
+_PART_GIVEN = re.compile(
+    r"(?i)\b(?:give|gives|put|puts|add|apply|transfer|use|copy|paste|place|gets?|has|have)\s+(?:(?!(?:" + _HOLDS
+    + r")\b)[\w'-]+\s+){0,7}?" + _PARTS + r"(?:\s+and\s+(?:[\w'-]+\s+){0,2}" + _PARTS + r")?\s+(?:(?:shown|seen)\s+)?"
+    r"(?:of|from|in)\s+(?:[\w'-]+\s+){0,4}<Picture \d+>")
+# "lips come from <Video 1>, look comes from <Picture 1>"
+_LIPS_FROM_VIDEO = re.compile(r"(?i)\b(?:lips?|mouths?|jaws?|muzzles?)\b[^.;\n<]{0,40}\bfrom\s+<Video \d+>")
+_LOOK_FROM_PICTURE = re.compile(r"(?i)\b(?:looks?|appearance|surface|skin|anatomy|texture)\b[^.;\n<]{0,40}\bfrom\s+"
+                                r"<Picture \d+>")
+# a whole person or creature is replaced: the two wordings above then only describe how
+_WHOLE_REPLACED = re.compile(
+    r"(?i)\b(?:replac\w*|swap|exchange|substitute|turn|transform)\s+(?:[\w-]+\s+){0,4}?(?:him|her|them|m[ae]n|wom[ae]n|"
+    r"persons?|people|boys?|girls?|child(?:ren)?|actors?|actress(?:es)?|performers?|characters?|humans?|singers?|dancers?|"
+    r"speakers?|subjects?|animals?|creatures?|dogs?|cats?|horses?)\b(?!'|\s+(?:head|face)\b)")
+
+
 def _replaces_a_part(brief: str) -> bool:
     text = brief.replace("\u2019", "'")
-    return any(not _PART_HELD.search(text[:m.start()]) and not _NEGATED.search(text[:m.start()])
-               for m in _PART_REPLACED.finditer(text))
+
+    def said(pattern: re.Pattern[str]) -> bool:
+        return any(not _PART_HELD.search(text[:m.start()]) and not _NEGATED.search(text[:m.start()])
+                   for m in pattern.finditer(text))
+    if said(_PART_REPLACED) or said(_PART_BECOMES):
+        return True
+    return not _WHOLE_REPLACED.search(text) and (
+        said(_PART_GIVEN) or bool(_LIPS_FROM_VIDEO.search(text) and _LOOK_FROM_PICTURE.search(text)))
+
+
+_EVENT = re.compile(r"(?i)\b(?:becomes|(?:turns|changes|transforms|morphs)\s+into)\b")
+_BARE_EVENT = re.compile(r"(?i)\b(?:become|(?:turn|change|transform|morph)\s+into)\b")
+
+
+def _as_a_state(text: str) -> str:
+    """'His mouth becomes the ape mouth' -> 'His mouth is already the ape mouth': the replacement is there from the first
+    frame, and the format audit fails wording that shows it happening. Other wording stays as the brief has it."""
+    if not any(not negated for _, negated in change_wording(text)):
+        return text
+    parts = re.split(r'(?is)(<d>.*?</d>|"[^"\n]*")', text)
+    for i in range(0, len(parts), 2):
+        s = _EVENT.sub("is already", parts[i])
+        parts[i] = _BARE_EVENT.sub(
+            lambda m: "be" if re.search(r"(?i)\b(?:make|let|have|must|should|will|shall|can|to)\b[^.;\n]*$", s[:m.start()])
+            else "are already", s)
+    return "".join(parts)
 
 
 _SWAPS = re.compile(r"(?i)\b(?:with|by|into|to)\s+(?:[\w',-]+\s+){0,8}(<Picture \d+>)")
@@ -153,6 +198,9 @@ def _write_replacement(brief: str, body: str, refs: list[Reference]) -> tuple[li
     pictures = [p for _, ps in subjects for p in ps]
     part = _replaces_a_part(brief)
     definitions = [f"{s} is the replacement shown in {_and(ps)}: its anatomy, shape and surface look." for s, ps in subjects]
+    first = _sentence(_sentences(brief)[0])
+    if not on_screen_change(brief):
+        body, first = _as_a_state(body), _as_a_state(first)
     marker = ("attribute_transfer - its look goes onto the subject in <Video 1>" if part else
               "fully_preserved - its look replaces the original subject")
     retention = [f"{s} (every frame of [Shot 1]): {marker}, complete from the first frame to the last." for s, _ in subjects]
@@ -164,14 +212,41 @@ def _write_replacement(brief: str, body: str, refs: list[Reference]) -> tuple[li
     else:
         lock = f" From the very first frame {names} {be} already fully in place."
         opening = f"On the first frame {names} {be} already fully in place, and {'stays' if one else 'stay'} so to the last frame. "
-    first = _sentence(_sentences(brief)[0])
     summary = lock + (" " + first if "<d>" not in first.lower() else "")
     shot = (f"{opening}{body} On every frame {names} {'performs' if one else 'perform'} exactly what <Video 1> shows at the "
             f"same moment, in its light and haze; {_and(pictures)} {'gives' if len(pictures) == 1 else 'give'} only the look.")
     return definitions, summary, retention, shot
 
 
-def write(mode: Mode, brief: str, duration: float, refs: list[Reference]) -> str:
+def _write_lip_guide(brief: str, body: str, refs: list[Reference]) -> tuple[list[str], str, list[str], str]:
+    """_write_replacement for a <Video 1> whose mouth is a drawn guide: shape, opening and timing from the video, the look
+    from the pictures. The drawing is never named."""
+    pictures = _and([r.ref for r in refs if r.kind == "image"])
+    parts = LG.replaced_parts(brief)
+    kept = _as_a_state(body)
+    definitions = [
+        f"<Subject 1> is the person in the frame of <Video 1>, whose {parts} have the look of {pictures} and whose complete "
+        f"facial performance and lip movement come from <Video 1>.",
+        "<Video 1> is the source video being edited. It provides the framing, camera, light, timing and head movement, and "
+        "the exact shape and opening of the mouth on every frame."]
+    retention = [
+        f"<Subject 1> (every frame of [Shot 1]): attribute_transfer - the surface look of the {parts} in {pictures} goes onto "
+        f"the person in <Video 1>, complete from the first frame to the last.",
+        f"<Video 1> (source video): partially_preserved - framing, camera, light, background, eyes, head movement and mouth "
+        f"shape are kept; the {parts} have the surface look of {pictures} on every frame."]
+    summary = (f" From the very first frame <Subject 1> already has the {parts} of {pictures}, and the performance is the one "
+               f"in <Video 1>.")
+    shot = (f"From the very first frame <Subject 1> already has the {parts} of {pictures}, joined to the skin and hair around "
+            f"them.{' ' + kept if kept else ''} Every opening, narrowing, pressing together and closing of the lips follows "
+            f"<Video 1> frame by frame, with the same width, height and timing, and the teeth show on exactly the frames where "
+            f"they show in <Video 1>. The skin, hair, wetness and tooth surface come from {pictures} and are lit by the light "
+            f"of <Video 1>. <Subject 1> keeps the size and position it has in <Video 1> on every frame.")
+    return definitions, summary, retention, shot
+
+
+def write(mode: Mode, brief: str, duration: float, refs: list[Reference], lip_guide: bool = False) -> str:
+    if lip_guide:
+        brief = LG.without_guide_words(brief)
     body = _speaker_ids(_sentence(brief))
     sound = _soundscape(brief)
     music = _music(brief)
@@ -199,7 +274,11 @@ def write(mode: Mode, brief: str, duration: float, refs: list[Reference]) -> str
     subjects = _subjects(mode, brief, refs)
     in_subject = {p for _, pictures in subjects for p in pictures}
     others = [r for r in refs if r.ref not in in_subject]
-    if mode.key == "Replacement":
+    if mode.key == "Replacement" and lip_guide:
+        subject_defs, summary_body, subject_keep, shot = _write_lip_guide(brief, body, refs)
+        others = [r for r in others if r.kind != "image" and r.ref != "<Video 1>"]
+        others_keep = others
+    elif mode.key == "Replacement":
         subject_defs, summary_body, subject_keep, shot = _write_replacement(brief, body, refs)
         others_keep = [r for r in others if r.ref != "<Video 1>"]
     else:

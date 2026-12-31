@@ -71,7 +71,7 @@ def audit(prompt: str, assembled: dict[str, Any]) -> dict[str, Any]:
     mode_key = inp["mode_key"]
     intent_text = _intent(assembled)
     result = audit_prompt(prompt, mode_key, inp.get("duration_seconds"), camera_structure_requested(intent_text),
-                          brief=intent_text)
+                          brief=intent_text, lip_guide=bool(inp.get("lip_guide")))
     if is_reference_mode(mode_key):
         policy = reference_policy(inp)
         actual = reference_tags(prompt)

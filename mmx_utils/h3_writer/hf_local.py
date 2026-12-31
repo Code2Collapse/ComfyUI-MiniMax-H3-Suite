@@ -20,6 +20,7 @@ from typing import Any, Callable
 from . import downloads as D
 from .modes import WriterError
 from .text import strip_thinking
+from .vram import model_need
 
 _CACHE: dict[tuple, tuple[Any, Any, bool]] = {}      # key -> (model, processor-or-tokenizer, is_processor)
 REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
@@ -111,6 +112,11 @@ def download(repo: str, revision: str | None, target: str, trust_remote_code: bo
     progress(f"downloaded {repo} in {time.perf_counter() - t0:.1f} s")
 
 
+def _weight_bytes(folder: str, quantization: str = "none") -> int:
+    total = sum(os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder) if f.endswith(".safetensors"))
+    return int(total * (0.55 if quantization.startswith("8") else 0.3 if quantization.startswith("4") else 1.0))
+
+
 def _interrupt():
     try:
         import comfy.model_management as mm
@@ -185,6 +191,8 @@ class HFProvider:
             kwargs["quantization_config"] = tf.BitsAndBytesConfig(load_in_8bit=s.quantization.startswith("8"),
                                                                   load_in_4bit=s.quantization.startswith("4"))
             kwargs["device_map"] = "auto"
+        if device == "cuda" and s.make_room is not None:
+            s.make_room(model_need(_weight_bytes(self.folder, s.quantization)), False)
         t0 = time.perf_counter()
         proc, is_processor = None, False
         try:

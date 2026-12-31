@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lip_guide as LG
 from .change_words import change_wording, on_screen_change
 from .modes import is_reference_mode
 
@@ -149,6 +150,7 @@ def audit_prompt(
     duration_seconds: float | None = None,
     camera_structure_allowed: bool = True,
     brief: str = "",
+    lip_guide: bool = False,
 ) -> dict[str, Any]:
     if not is_reference_mode(mode):
         return audit_base_prompt(prompt, mode, duration_seconds)
@@ -215,6 +217,11 @@ def audit_prompt(
         quality_warnings.append("a negation still names the change (" + ", ".join(contract["negated_morph_wording"])
                                 + "): say what is there from the first frame instead")
     contract_failed = any(contract[k] for k in contract if k != "negated_morph_wording")
+    if lip_guide:
+        lips = LG.check(sections, prompt)
+        contract_failed = contract_failed or bool(LG.failures(lips))
+        quality_warnings.extend(LG.warnings(lips))
+        contract.update(lips)
     repair_required = (
         not structure_pass
         or bool(invalid_timestamp_values)
