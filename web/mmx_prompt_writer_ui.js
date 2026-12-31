@@ -14,6 +14,7 @@
  * License: Apache-2.0
  */
 import { app } from "../../scripts/app.js";
+import { openH3WriterWindow } from "./mmx_h3_writer_window.js";
 
 const WRITER = "MiniMaxH3_H3PromptWriter";
 const TAGGED = "MiniMaxH3_TaggedReferenceToVideo";
@@ -225,7 +226,20 @@ function attachWriterUI(node) {
     const statusPill = document.createElement("span");
     statusPill.className = "mmx-pw-pill";
     statusPill.textContent = "direct";
-    topRow.append(hdr, statusPill);
+    const openWinBtn = document.createElement("button");
+    openWinBtn.type = "button";
+    openWinBtn.className = "mmx-pw-btn";
+    openWinBtn.textContent = "Open Window";
+    openWinBtn.onclick = (e) => {
+        e.stopPropagation();
+        openH3WriterWindow({ writerNode: node });
+    };
+    const topRight = document.createElement("div");
+    topRight.style.display = "flex";
+    topRight.style.alignItems = "center";
+    topRight.style.gap = "5px";
+    topRight.append(statusPill, openWinBtn);
+    topRow.append(hdr, topRight);
 
     // Official guide + 6-section format audit strip
     const auditWrap = document.createElement("div");
@@ -484,6 +498,11 @@ function attachWriterUI(node) {
             setHidden(getW(node, "downloads"), false);
         } else if (prov && !/^template/i.test(prov)) {
             setHidden(getW(node, "model_id"), false);
+        }
+        const taskVal = String(getW(node, "task")?.value || "");
+        setHidden(getW(node, "window_job"), taskVal !== "window job");
+        if (prov === "ollama") {
+            setHidden(getW(node, "unload_after"), false);
         }
 
         // Toggle clip input socket label/visibility cleanly without mutating slot indices
