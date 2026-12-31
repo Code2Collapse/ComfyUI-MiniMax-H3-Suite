@@ -150,6 +150,7 @@ class HttpProvider:
         self._make_room = settings.make_room
         self._named = bool(settings.model_id.strip())
         self._ours: bool | None = None      # Ollama: did this Writer load the model? None = prepare() did not run
+        self._unsure = False                # Ollama: the server did not say whether the model was loaded
         self._asked = False                 # Ollama: a request went out, so the model is (being) loaded
         progress(f"server: {self.name}")
         if self.cfg.api_key_env:
@@ -194,7 +195,7 @@ class HttpProvider:
         first, limit = self.model, self._model_ctx
         for entry in ollama_life.installed(self.cfg.base_url, L._headers(self.cfg), self.cfg.key):
             tag = str(entry.get("name") or "")
-            if not tag or tag == first or ollama_life.is_cloud(tag):
+            if not tag or tag == first or ollama_life.is_cloud(entry):
                 continue
             self.model, self._caps, self._model_ctx = tag, None, 0
             if self.capabilities()["images"]:
@@ -206,20 +207,25 @@ class HttpProvider:
 
     def prepare(self, pictures: int = 0, max_tokens: int = 2048) -> None:
         """Before the first request: note whether the model is already in memory, and make room for it if not."""
-        if self.backend != L.OLLAMA or ollama_life.is_cloud(self.model):
+        if self.backend != L.OLLAMA:
             return
         base, headers, key = self.cfg.base_url, L._headers(self.cfg), self.cfg.key
-        if ollama_life.loaded(base, self.model, headers, key):
-            self._ours = (base, ollama_life.full_name(self.model)) in ollama_life.LOADED_BY_US
+        entry = next((m for m in ollama_life.installed(base, headers, key)
+                      if ollama_life.full_name(str(m.get("name") or "")) == ollama_life.full_name(self.model)), {})
+        if ollama_life.is_cloud(self.model) or ollama_life.is_cloud(entry):
             return
-        self._ours = True
+        there = ollama_life.loaded(base, self.model, headers, key)
+        if there is None:
+            there = ollama_life.loaded(base, self.model, headers, key)      # one lost answer must not decide it
+        self._ours = there is False or (base, ollama_life.full_name(self.model)) in ollama_life.LOADED_BY_US
+        self._unsure = there is None
+        if there:
+            return
         if self._make_room is None or L._host(base) not in L._LOOPBACK:
             return                          # another machine's Ollama does not use this GPU
-        size = next((int(m.get("size") or 0) for m in ollama_life.installed(base, headers, key)
-                     if ollama_life.full_name(str(m.get("name") or "")) == ollama_life.full_name(self.model)), 0)
         expected = 8192 + int(max_tokens) + int(pictures) * IMAGE_TOKENS_MAX        # guide, rules and brief: ~8k tokens
         context = next((s for s in OLLAMA_CTX_STEPS if s >= expected), OLLAMA_CTX_STEPS[-1])
-        self._make_room(model_need(size, min(context, self._model_ctx or context)), True)
+        self._make_room(model_need(int(entry.get("size") or 0), min(context, self._model_ctx or context)), True)
 
     # -- payloads ---------------------------------------------------------------------------------------------------
     def _payload(self, messages: list[dict[str, Any]], temperature: float, top_p: float, max_tokens: int,
@@ -404,6 +410,9 @@ class HttpProvider:
         if self.backend != L.OLLAMA or self._ours is None:
             return None
         ours, asked, self._ours = self._ours, self._asked, None
+        if not ours and self._unsure:
+            return (f"Ollama did not say whether {self.model} was in its memory before this run, so it was left there; H3 "
+                    f"may have less GPU memory. Free it with: ollama stop {self.model}")
         if not ours:
             return (f"{self.model} was in Ollama's memory before this run, so it was left there; H3 has less GPU memory. "
                     f"Free it with: ollama stop {self.model}")

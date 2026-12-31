@@ -103,8 +103,7 @@ def ollama(base: str) -> tuple[dict, list[dict]]:
     except L.BackendError:
         active = {}
     entries = [{**m, "ps": active.get(ollama_life.full_name(str(m["name"])))} for m in tags
-               if isinstance(m, dict) and m.get("name") and not ollama_life.is_cloud(str(m["name"]))
-               and not m.get("remote_host") and not m.get("remote_model")]
+               if isinstance(m, dict) and m.get("name") and not ollama_life.is_cloud(m)]
     return {"reachable": True, "version": version, "error": ""}, entries
 
 

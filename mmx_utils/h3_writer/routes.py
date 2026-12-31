@@ -76,13 +76,66 @@ def check_address(url: str, resolve: Callable[..., Any] = socket.getaddrinfo) ->
 
 
 def sends_to(provider: str, model: str, base_url: str) -> str:
-    """'local' or the host that gets the text and the pictures."""
+    """'local' or the host that gets the text and the pictures, as far as the names tell (settle_model asks the server)."""
     if provider == L.TEMPLATE:
         return "local"
     if provider == L.OLLAMA and ollama_life.is_cloud(model):
-        return "ollama.com"
+        return L.ollama_cloud(model)
     host = L._host(base_url or L.DEFAULTS[provider][0])
     return "local" if host in L._LOOPBACK else host
+
+
+def settle_model(req: service.Request, pictures: bool, sure: bool) -> str:
+    """Fix the model before anybody is asked for consent, and say where it runs: 'local' or the host that gets everything.
+    An Ollama server passes a cloud model on to another company, so its own list decides, not the address. A blank model
+    becomes the first one that runs on the server (that sees, when pictures go along); the job then cannot pick another.
+    sure: a job. A server that does not tell is an error; the preview goes on with what the names say."""
+    known = sends_to(req.provider, req.model_id, req.base_url)
+    if req.provider not in (L.OLLAMA, L.OPENAI_COMPAT) or L.offline():
+        return known
+    cfg = L.BackendConfig(req.provider, req.base_url, api_key_env=req.api_key_env).resolved()
+    headers, secret, native = L._headers(cfg), cfg.key, req.provider == L.OLLAMA
+    # an Ollama can also answer at an "OpenAI-compatible" address: asked on this machine and over http (= your own network)
+    if not native and known != "local" and urlsplit(cfg.base_url).scheme != "http":
+        return known
+    root = cfg.base_url if native else cfg.base_url.removesuffix("/v1")
+
+    def ask(url: str, key: str) -> list[dict]:
+        reply = L._request("GET", url, headers, None, L.PREFLIGHT_TIMEOUT, secret)
+        rows = reply.get(key) if isinstance(reply, dict) else None
+        return [m for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+    try:
+        try:
+            rows = ask(f"{root}/api/tags", "models")
+        except L.BackendError as e:
+            if native or e.message.startswith("cannot reach"):
+                raise
+            rows = []                                               # another kind of server
+        away = {ollama_life.full_name(str(m.get("name") or "")): L.ollama_cloud(m) for m in rows}
+        names = [str(m.get("name") or "") for m in rows] if native or req.model_id else \
+            [str(m.get("id") or "") for m in ask(f"{cfg.base_url}/models", "data")]
+    except L.BackendError as e:
+        if sure:
+            raise from_writer(f"{req.provider}: {L.scrub(e.message, secret)}", req.provider) from None
+        return known
+
+    def runs_at(name: str) -> str:
+        return away.get(ollama_life.full_name(name)) or L.ollama_cloud(name)
+    if req.model_id:
+        if native and sure and ollama_life.full_name(req.model_id) not in away:
+            raise Problem("provider_error", f"Ollama has no model {req.model_id}.", req.model_id, "pick_model", "Pick a model")
+        return runs_at(req.model_id) or known
+    here = [n for n in names if n and not runs_at(n)]
+    if not here:
+        if names or sure:
+            raise Problem("provider_error", "This server has only cloud models, which send everything to another company. "
+                          "Pick one by name, or install a local model." if names else "This server has no models.", "model",
+                          "pick_model", "Pick a model")
+        return known
+    req.model_id = here[0]
+    if native and pictures:
+        req.model_id = next((m["name"] for m in rows if m.get("name") in here and advice._capabilities(root, m)[0]), here[0])
+    return known
 
 
 # -- the request body shared by /assemble and /job ------------------------------------------------------------------
@@ -108,8 +161,8 @@ def _option(options: dict, key: str) -> Any:
     return kind(v)
 
 
-def read_request(body: Any, host: Host, need_brief: bool = True) -> tuple[C.Capture, service.Request, list, str]:
-    """(capture, writing request, references, 'local' or the host that gets them)."""
+def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = False) -> tuple[C.Capture, service.Request, list, str]:
+    """(capture, writing request, references, 'local' or the host that gets them). sure: see settle_model."""
     if not isinstance(body, dict):
         raise Problem("bad_request", "request must be an object.", "request")
     cap = C.get(_word(body, "capture_id"))
@@ -151,7 +204,8 @@ def read_request(body: Any, host: Host, need_brief: bool = True) -> tuple[C.Capt
         model_id=model, base_url=base_url, api_key_env=_word(body, "api_key_env").strip(), media_to_model=sent,
         video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=200), downloads=dl.DOWNLOAD_CHOICES[1],
         negative=_word(body, "negative", most=4000), **{k: _option(options, k) for k in options})
-    return cap, req, refs, sends_to(provider, model, base_url)
+    pictures = sent != MEDIA["labels"] and any(r.kind != "audio" for r in refs)
+    return cap, req, refs, settle_model(req, pictures, sure)
 
 
 def _settle_role(cap: C.Capture, role: str, mode_key: str) -> str:
@@ -230,7 +284,6 @@ def do_assemble(body: dict, host: Host) -> dict:
             prov = providers.HttpProvider(service.settings_for(
                 req.provider, req.model_preset, req.model_id, req.base_url, req.api_key_env, req.timeout_s, 0, req.device,
                 req.dtype, req.quantization, False, req.gguf_gpu_layers, req.context_tokens, req.downloads), lambda text: None)
-            prov.prefer_vision()
             sees, limit = prov.capabilities()["images"], prov._model_ctx
         except WriterError as e:
             guesses.append(f"the model was not asked what it can see ({e.message})")
@@ -247,7 +300,7 @@ def do_assemble(body: dict, host: Host) -> dict:
     return {"system": "\n\n".join(p["text"] for p in system["parts"]), "user": built["user_text"], "parts": parts,
             "labels_only": [r.ref for r in refs if not r.sent], "tokens_estimate": tokens,
             "context": providers.ollama_context(built["messages"], req.max_tokens, limit) if req.provider == L.OLLAMA else None,
-            "guide_source": "official" if official else "built-in", "sends_to": to, "mode": built["input"]["mode_key"],
+            "guide_source": "official" if official else "built-in", "sends_to": to, "model": req.model_id, "mode": built["input"]["mode_key"],
             "video_role": next(k for k, v in ROLES.items() if v == req.video_role),
             "uses_model": req.provider != L.TEMPLATE, "warnings": guesses + report}
 
@@ -257,7 +310,7 @@ def do_job(body: dict, host: Host) -> dict:
     if kind not in ("write", "refine"):
         raise Problem("bad_request", "kind must be write or refine.", "kind")
     request = body.get("request")
-    cap, req, refs, to = read_request(request, host, need_brief=kind == "write")
+    cap, req, refs, to = read_request(request, host, need_brief=kind == "write", sure=True)
     graph = C.check_graph(body.get("graph"))
     C.require_known_nodes(graph, host)
     if body.get("allow_stale") is not True:

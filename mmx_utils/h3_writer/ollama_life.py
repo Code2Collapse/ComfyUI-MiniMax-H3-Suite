@@ -61,6 +61,7 @@ def installed(base_url: str, headers: dict[str, str], secret: str = "") -> list[
         return []
 
 
-def is_cloud(tag: str) -> bool:
-    """Ollama tags that run on Ollama's own servers (gpt-oss:120b-cloud): never picked without the user naming them."""
-    return full_name(tag).rsplit(":", 1)[-1].endswith("cloud")
+def is_cloud(entry: dict[str, Any] | str) -> bool:
+    """Models (tag or /api/tags row) that run on another company's servers (gpt-oss:120b-cloud): never picked without the
+    user naming them."""
+    return bool(L.ollama_cloud(entry))

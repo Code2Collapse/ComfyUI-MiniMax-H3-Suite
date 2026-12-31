@@ -69,8 +69,8 @@ class Host:
     # -- files ------------------------------------------------------------------------------------------------------
     def file_of(self, value: str) -> str | None:
         """The file or folder an input value names: inside ComfyUI's folders or as a full path. Never a network path,
-        because only looking at one makes Windows log in to that machine."""
-        if not value or len(value) > 1024 or "\n" in value or value[:2].replace("\\", "/") == "//":
+        because only looking at one makes Windows log in to that machine (\\\\host\\share, \\??\\UNC\\host\\share)."""
+        if not value or len(value) > 1024 or "\n" in value or value[:2].replace("\\", "/") in ("//", "/?"):
             return None
         if os.path.isabs(value):
             return value if os.path.exists(value) else None

@@ -31,6 +31,7 @@ from .problems import Problem
 
 FPS = 24.0
 MAX_NODES = 5000
+MAX_DEPTH = 100
 MAX_CAPTURES = 8
 MAX_BYTES = 64 * 1024 ** 2
 MAX_AGE = 24 * 3600.0
@@ -126,7 +127,25 @@ def check_graph(graph: Any) -> dict[str, dict]:
     for i, n in graph.items():
         if not isinstance(n, dict) or not isinstance(n.get("class_type"), str) or not isinstance(n.get("inputs"), dict):
             raise Problem("bad_request", f"Node {i!r} of the graph has no class_type or inputs.", str(i))
+        _check_values(str(i), n)
     return graph
+
+
+def _check_values(node_id: str, node: dict) -> None:
+    """Values no ComfyUI page sends, but Python's JSON reader lets through: NaN, Infinity, endless nesting."""
+    level: list = [node]
+    for _ in range(MAX_DEPTH):
+        inner: list = []
+        for v in level:
+            if isinstance(v, (dict, list)):
+                inner.extend(v.values() if isinstance(v, dict) else v)
+            elif isinstance(v, (int, float)) and not abs(v) <= 1e300:       # also true for NaN
+                raise Problem("bad_request", f"Node {node_id} of the graph holds a number that is not finite or far too "
+                              f"large.", node_id)
+        if not inner:
+            return
+        level = inner
+    raise Problem("bad_request", f"Node {node_id} of the graph is nested more than {MAX_DEPTH} levels deep.", node_id)
 
 
 def is_link(value: Any) -> bool:
@@ -220,7 +239,7 @@ def frames_used(total: int, length: int | None) -> int:
 
 
 def nearest_ratio(width: int | None, height: int | None) -> str | None:
-    if not width or not height:
+    if (width or 0) <= 0 or (height or 0) <= 0:
         return None
 
     def off(label: str) -> float:

@@ -18,12 +18,15 @@
   ComfyUI page on the same machine. Nothing downloads a model. The window itself is not part of this change.
 - H3 Prompt Writer: `task` has a new last choice `window job`, new last optional input `window_job`. Both belong to the
   window; the node is unchanged without them.
+- A cloud model of a local Ollama is never picked for a blank model, and the window asks before it sends anything to one,
+  also when the model was copied to another name or is reached through Ollama's `/v1` address. The node with a blank
+  `model_id` skips cloud models too (Promptor as well); name one to use it.
 - `models.json` lists 16 Ollama models with size, licence and the Ollama version they need. The memory figures are
   calculated, not measured.
 
 ### H3 Prompt Writer: memory, Stop, lip guide (2027-01-01)
 - `unload_after` works for Ollama: the model is released after success, an error or Stop, and the report says so. Only a
-  model this node loaded is released. The prompt text is the same, but the next prompt loads the model again.
+  model this node loaded is released; when Ollama does not say who loaded it, it is left alone. The prompt text is the same, but the next prompt loads the model again.
 - Stop closes a running HTTP request. Cloud metadata addresses are refused as `base_url`.
 - New last inputs `video_role`, `trigger_line`, `free_vram_first`. A blank `model_id` with pictures picks an installed
   vision model when Ollama's first model cannot see.

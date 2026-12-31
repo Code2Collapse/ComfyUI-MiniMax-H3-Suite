@@ -290,6 +290,16 @@ def _headers(cfg: BackendConfig) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+def ollama_cloud(entry: dict[str, Any] | str) -> str:
+    """The host a model of an Ollama server really runs on, or '' for the server itself. ``entry``: its name, or its row
+    of /api/tags. A row names the remote host even when the model was copied to a harmless name."""
+    entry = {"name": entry} if isinstance(entry, str) else entry
+    if entry.get("remote_host") or entry.get("remote_model"):
+        return _host(entry.get("remote_host") or "") or "ollama.com"
+    last = str(entry.get("name") or "").lower().rsplit("/", 1)[-1]
+    return "ollama.com" if ":" in last and last.endswith("cloud") else ""
+
+
 def preflight(cfg: BackendConfig) -> BackendConfig:
     """Fast checks before a long request. Returns the config with the model filled in; raises BackendError."""
     cfg = cfg.resolved()
@@ -307,11 +317,16 @@ def preflight(cfg: BackendConfig) -> BackendConfig:
             raise BackendError(f"name the {cfg.backend} model to use (model)")
     if cfg.backend == OLLAMA:
         tags = _request("GET", f"{cfg.base_url}/api/tags", {}, None, PREFLIGHT_TIMEOUT, secret)
-        names = [m.get("name", "") for m in (tags or {}).get("models", [])]
+        models = (tags or {}).get("models") or []
+        names = [m.get("name", "") for m in models]
         if not names:
             raise BackendError(f"Ollama at {cfg.base_url} has no models - `ollama pull <model>` first")
         if not cfg.model:
-            cfg.model = names[0]
+            here = [m.get("name", "") for m in models if not ollama_cloud(m)]     # never pick one that runs elsewhere
+            if not here:
+                raise BackendError(f"Ollama at {cfg.base_url} has only cloud models, which send everything to another "
+                                   f"company's servers - name the model to use (model)")
+            cfg.model = here[0]
         elif cfg.model not in names and f"{cfg.model}:latest" not in names:
             raise BackendError(f"Ollama has no model {cfg.model!r}; it has: {', '.join(names[:8])}")
     elif cfg.backend in (OPENAI_COMPAT, OPENAI):
@@ -320,7 +335,10 @@ def preflight(cfg: BackendConfig) -> BackendConfig:
         if not cfg.model:
             if not ids:
                 raise BackendError(f"{cfg.base_url} lists no models - name one (model)")
-            cfg.model = ids[0]
+            here = [i for i in ids if cfg.backend != OPENAI_COMPAT or not ollama_cloud(i)]    # Ollama's /v1 address
+            if not here:
+                raise BackendError(f"{cfg.base_url} lists only cloud models - name the model to use (model)")
+            cfg.model = here[0]
         elif cfg.backend == OPENAI_COMPAT and ids and cfg.model not in ids:
             raise BackendError(f"the server has no model {cfg.model!r}; it has: {', '.join(ids[:8])}")
     elif cfg.backend == ANTHROPIC:
