@@ -22,7 +22,7 @@ from mmx_utils import llm_http as L
 
 from . import ollama_life
 from .core_clip import CORE_CLIP
-from .modes import WriterError
+from .modes import NotAllowedOutside, WriterError
 from .text import CHAT_TEMPLATE_OVERHEAD_TOKENS, CONTEXT_SAFETY_TOKENS, estimate_text_tokens, strip_thinking
 from .vram import model_need
 
@@ -62,6 +62,9 @@ class Settings:
     clip: Any = None                # L9.468 core_clip: the CLIP object from the node's socket (never serialized)
     # vram.make_room, bound by the caller: (bytes needed, runs in another process). None = never touch ComfyUI's models.
     make_room: Callable[[int, bool], None] | None = None
+    # Who may get the text and the pictures besides base_url's own host: None = the node (a model named there is the
+    # user's own choice), else the host the window's user said yes to, or "local".
+    may_send_to: str | None = None
 
 
 def _b64(data: bytes) -> str:
@@ -149,6 +152,7 @@ class HttpProvider:
         self._send_think = True     # Ollama: False after a server that refuses the "think" field for this model
         self._make_room = settings.make_room
         self._named = bool(settings.model_id.strip())
+        self._may_send_to = settings.may_send_to
         self._ours: bool | None = None      # Ollama: did this Writer load the model? None = prepare() did not run
         self._unsure = False                # Ollama: the server did not say whether the model was loaded
         self._asked = False                 # Ollama: a request went out, so the model is (being) loaded
@@ -226,6 +230,20 @@ class HttpProvider:
         expected = 8192 + int(max_tokens) + int(pictures) * IMAGE_TOKENS_MAX        # guide, rules and brief: ~8k tokens
         context = next((s for s in OLLAMA_CTX_STEPS if s >= expected), OLLAMA_CTX_STEPS[-1])
         self._make_room(model_need(int(entry.get("size") or 0), min(context, self._model_ctx or context)), True)
+
+    # -- where it goes ----------------------------------------------------------------------------------------------
+    def _check_destination(self, check_interrupt: Callable[[], None] | None) -> None:
+        """The one gate every conversation passes right before it is sent, each time: a model of a local Ollama can run on
+        another company's servers, and its list can change while a job waits."""
+        if self._may_send_to is None and self._named:
+            return
+
+        def ask(*args: Any) -> Any:
+            return L.interruptible_request(check_interrupt, *args)
+        self.cfg.model = self.model
+        far = L.runs_outside(self.cfg, ask)
+        if far and far != self._may_send_to:
+            raise NotAllowedOutside(self.model, far, self._may_send_to is not None)
 
     # -- payloads ---------------------------------------------------------------------------------------------------
     def _payload(self, messages: list[dict[str, Any]], temperature: float, top_p: float, max_tokens: int,
@@ -360,13 +378,14 @@ class HttpProvider:
         timeout = max(float(self.cfg.timeout_s), 5.0)
         last: L.BackendError | None = None
         attempt = 0
-        if self._ours:
-            self._asked = True
-            ollama_life.LOADED_BY_US.add((self.cfg.base_url, ollama_life.full_name(self.model)))
         while attempt <= self.retries:
             if check_interrupt is not None:
                 check_interrupt()
             try:
+                self._check_destination(check_interrupt)
+                if self._ours:
+                    self._asked = True
+                    ollama_life.LOADED_BY_US.add((self.cfg.base_url, ollama_life.full_name(self.model)))
                 if live:
                     on_text(None)
                     stream = OllamaStream(on_text)

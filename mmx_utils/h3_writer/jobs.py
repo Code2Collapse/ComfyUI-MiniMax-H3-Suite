@@ -21,7 +21,7 @@ from typing import Any
 from . import capture as C
 from . import media, service
 from .host import Host, ending, locate
-from .modes import WriterError
+from .modes import NotAllowedOutside, WriterError
 from .problems import Problem, from_writer
 
 _LOG = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ class Job:
     refs: list[media.Reference]
     prompt: str = ""
     instruction: str = ""
+    may_send_to: str = "local"      # or the host the user said yes to
     state: str = "waiting"          # waiting | running | done | failed | cancelled
     phase: str = "queued"
     text: str = ""
@@ -87,12 +88,12 @@ def current(host: Host) -> Job | None:
 
 
 def create(kind: str, request: service.Request, refs: list[media.Reference], host: Host, prompt: str = "",
-           instruction: str = "") -> Job:
+           instruction: str = "", may_send_to: str = "local") -> Job:
     with _LOCK:
         busy = current(host)
         if busy is not None:
             raise Problem("queue_busy", "A prompt is already being written.", "", "cancel_job", "Stop it", job_id=busy.id)
-        job = Job(secrets.token_hex(16), kind, request, refs, prompt, instruction)
+        job = Job(secrets.token_hex(16), kind, request, refs, prompt, instruction, may_send_to)
         _JOBS[job.id] = job
         while len(_JOBS) > MAX_JOBS:
             del _JOBS[next(iter(_JOBS))]
@@ -165,9 +166,23 @@ def box_text(prompt: str) -> dict:
     return {"prompt_for_dynamic_box": spaced, "dynamic_box_note": "; ".join(changes)}
 
 
-def cancel(job: Job, host: Host) -> str:
-    """Stops this job only. A waiting one leaves the queue; a running one sees the flag within a quarter second."""
+def _holds(item: Any, job: Job) -> bool:
+    """This queue entry is the job: its graph holds the job's own node, and it runs nothing else."""
+    try:
+        return bool(item[4]) and set(item[4]) <= set(job.outputs) and any(
+            n["inputs"].get("window_job") == f"w1:{job.id}:job" for n in item[2].values())
+    except (IndexError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def cancel(job: Job, host: Host, prompt_id: str | None = None) -> str:
+    """Stops this job only. A waiting one leaves the queue; a running one sees the flag within a quarter second.
+    prompt_id: what the page got from ComfyUI, when it could not tell it before. It is believed only when that queue
+    entry really is this job; it also clears an entry that arrived after the job was given up."""
     job.stop.set()
+    if prompt_id and any(i[1] == prompt_id and _holds(i, job) for i in host.queue_items()[1]):
+        job.prompt_id = prompt_id
+        host.remove_waiting(prompt_id)
     if job.state == "waiting":
         where, pid, _ = locate(host, job.outputs, job.prompt_id)
         if where == "waiting" and pid:
@@ -235,7 +250,8 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
             return f"window job: {job.state}"
         job.state, job.started = "running", time.monotonic()
     live = _Live(job, host)
-    hooks = service.Hooks(look, node_id, open_provider or service.open_provider, live.phase, live.text)
+    hooks = service.Hooks(look, node_id, open_provider or service.open_provider, live.phase, live.text,
+                          job.may_send_to)
     try:
         look()
         if job.kind == "refine":
@@ -246,6 +262,10 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
             job.result, job.phase = result, "done"
         job.finish("done")
         return "window job: done"
+    except NotAllowedOutside as e:
+        job.finish("failed", Problem("consent_needed", e.message, e.host, "consent", f"Send to {e.host}", host=e.host))
+        _LOG.warning("H3 Prompt Writer window: %s", e.message)
+        return "window job: " + e.message
     except WriterError as e:
         job.finish("failed", from_writer(e.message, job.request.provider))
         _LOG.warning("H3 Prompt Writer window: %s", e.message)

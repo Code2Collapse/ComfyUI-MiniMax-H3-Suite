@@ -90,6 +90,24 @@ class Host:
         import nodes
         return nodes.LoadImage().load_image(name)[0]
 
+    # -- the server ------------------------------------------------------------------------------------------------
+    def listen_names(self) -> list[str]:
+        """The names or addresses ComfyUI was told to listen on (--listen)."""
+        try:
+            from comfy.cli_args import args
+            return [a.strip() for a in str(args.listen or "").split(",") if a.strip()]
+        except Exception:  # noqa: BLE001 - no ComfyUI (tests, tools)
+            return []
+
+    def supports_partial_execution(self) -> bool:
+        """Can this ComfyUI run only the outputs it is asked for? An older one would run the whole graph instead."""
+        try:
+            import inspect
+            import sys
+            return "partial_execution_list" in inspect.signature(sys.modules["execution"].validate_prompt).parameters
+        except Exception:  # noqa: BLE001 - no ComfyUI, or a shape nobody knows: then it is not promised
+            return False
+
     # -- queue ------------------------------------------------------------------------------------------------------
     def _queue(self) -> Any:
         try:

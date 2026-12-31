@@ -296,12 +296,88 @@ def ollama_cloud(entry: dict[str, Any] | str) -> str:
     entry = {"name": entry} if isinstance(entry, str) else entry
     if entry.get("remote_host") or entry.get("remote_model"):
         return _host(entry.get("remote_host") or "") or "ollama.com"
-    last = str(entry.get("name") or "").lower().rsplit("/", 1)[-1]
-    return "ollama.com" if ":" in last and last.endswith("cloud") else ""
+    last = str(entry.get("name") or "").strip().lower().rsplit("/", 1)[-1]
+    return "ollama.com" if last.endswith("-cloud") or (":" in last and last.endswith("cloud")) else ""
+
+
+def model_key(name: str) -> str:
+    """One spelling for every way Ollama lets a model be named: MyModel = library/mymodel = mymodel:latest."""
+    name = str(name or "").strip().lower().split("://", 1)[-1]
+    name = name.removeprefix("registry.ollama.ai/").removeprefix("library/")
+    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+
+def in_own_network(url: str) -> bool:
+    """An address that an Ollama of the user can answer at: this machine, plain http, or a private address."""
+    import ipaddress
+    host = _host(url)
+    if host in _LOOPBACK or str(url).strip().lower().startswith("http://"):
+        return True
+    try:
+        found = {str(i[4][0]).split("%", 1)[0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        return any(ipaddress.ip_address(a).is_private for a in found)
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+Ask = Callable[..., Any]                # (method, url, headers, body, timeout, secret) -> the JSON reply, as _request
+
+
+def ollama_rows(cfg: BackendConfig, ask: Ask = _request) -> list[dict[str, Any]] | None:
+    """The models an Ollama at this address lists (/api/tags), whichever API the address is used with. None: the server
+    is not an Ollama. Raises BackendError when it gives no clear answer (not reachable, busy, failing)."""
+    import urllib.parse
+    base = cfg.base_url.rstrip("/")
+    root = base if cfg.backend == OLLAMA else base.removesuffix("/v1beta").removesuffix("/v1")
+    parts = urllib.parse.urlsplit(base)
+    rows: list[dict[str, Any]] | None = None
+    places = [root.rstrip("/")] + ([f"{parts.scheme}://{parts.netloc}"] if cfg.backend != OLLAMA else [])
+    for place in dict.fromkeys(places):
+        try:
+            reply = ask("GET", f"{place}/api/tags", _headers(cfg), None, PREFLIGHT_TIMEOUT, cfg.key)
+        except BackendError as e:
+            if e.retry or cfg.backend == OLLAMA:
+                raise
+            continue                                                # another kind of server
+        found = reply.get("models") if isinstance(reply, dict) else None
+        if isinstance(found, list):
+            rows = (rows or []) + [{**m, "at": place} for m in found if isinstance(m, dict)]
+    return rows
+
+
+def cloud_host(cfg: BackendConfig, model: str, rows: list[dict[str, Any]] | None, ask: Ask = _request) -> str:
+    """The host outside that gets everything sent to ``model`` through this address, '' for the server itself.
+    ``rows``: ollama_rows(cfg). A cloud name counts on its own. A name the list does not hold is asked for by name,
+    because the server may know spellings this code does not."""
+    if named := ollama_cloud(model):
+        return named
+    same = [m for m in rows or [] if model_key(m.get("name") or m.get("model") or "") == model_key(model)]
+    for row in same:
+        if far := ollama_cloud(row):
+            return far
+    for place in dict.fromkeys(m["at"] for m in rows or []) if not same else ():
+        try:
+            shown = ask("POST", f"{place}/api/show", _headers(cfg), {"model": model}, PREFLIGHT_TIMEOUT, cfg.key)
+        except BackendError as e:
+            if e.retry:
+                raise
+            continue                                                # it has no such model
+        if isinstance(shown, dict) and (shown.get("remote_host") or shown.get("remote_model")):
+            return ollama_cloud(shown)
+    return ""
+
+
+def runs_outside(cfg: BackendConfig, ask: Ask = _request) -> str:
+    """Asked right before text or pictures leave: '' or the host outside this address that would get them. ``cfg`` must
+    be resolved. Raises BackendError when an address in the user's own network does not tell."""
+    if cfg.backend != OLLAMA and not in_own_network(cfg.base_url):
+        return ""
+    return ollama_cloud(cfg.model) or cloud_host(cfg, cfg.model, ollama_rows(cfg, ask), ask)
 
 
 def preflight(cfg: BackendConfig) -> BackendConfig:
     """Fast checks before a long request. Returns the config with the model filled in; raises BackendError."""
+    named = bool(cfg.model)
     cfg = cfg.resolved()
     if cfg.backend not in BACKENDS or cfg.backend == TEMPLATE:
         raise BackendError(f"unknown backend {cfg.backend!r}")
@@ -317,12 +393,13 @@ def preflight(cfg: BackendConfig) -> BackendConfig:
             raise BackendError(f"name the {cfg.backend} model to use (model)")
     if cfg.backend == OLLAMA:
         tags = _request("GET", f"{cfg.base_url}/api/tags", {}, None, PREFLIGHT_TIMEOUT, secret)
-        models = (tags or {}).get("models") or []
-        names = [m.get("name", "") for m in models]
+        models = [m for m in (tags or {}).get("models") or [] if isinstance(m, dict) and isinstance(m.get("name"), str)
+                  and m["name"].strip()]                            # a row without a name cannot be used
+        names = [m["name"] for m in models]
         if not names:
             raise BackendError(f"Ollama at {cfg.base_url} has no models - `ollama pull <model>` first")
         if not cfg.model:
-            here = [m.get("name", "") for m in models if not ollama_cloud(m)]     # never pick one that runs elsewhere
+            here = [m["name"] for m in models if not ollama_cloud(m)]             # never pick one that runs elsewhere
             if not here:
                 raise BackendError(f"Ollama at {cfg.base_url} has only cloud models, which send everything to another "
                                    f"company's servers - name the model to use (model)")
@@ -331,20 +408,27 @@ def preflight(cfg: BackendConfig) -> BackendConfig:
             raise BackendError(f"Ollama has no model {cfg.model!r}; it has: {', '.join(names[:8])}")
     elif cfg.backend in (OPENAI_COMPAT, OPENAI):
         listing = _request("GET", f"{cfg.base_url}/models", _headers(cfg), None, PREFLIGHT_TIMEOUT, secret)
-        ids = [m.get("id", "") for m in (listing or {}).get("data", [])]
+        ids = [str(m.get("id") or "") for m in (listing or {}).get("data") or [] if isinstance(m, dict) and m.get("id")]
         if not cfg.model:
             if not ids:
                 raise BackendError(f"{cfg.base_url} lists no models - name one (model)")
-            here = [i for i in ids if cfg.backend != OPENAI_COMPAT or not ollama_cloud(i)]    # Ollama's /v1 address
+            try:                                                    # it can be Ollama's /v1 address
+                rows = ollama_rows(cfg) if in_own_network(cfg.base_url) else None
+                here = next((i for i in ids if not cloud_host(cfg, i, rows)), "")
+            except BackendError as e:
+                raise BackendError(f"{e.message}, so it is not known which of its models run on the server itself - name "
+                                   f"the model to use (model)", e.retry) from None
             if not here:
                 raise BackendError(f"{cfg.base_url} lists only cloud models - name the model to use (model)")
-            cfg.model = here[0]
+            cfg.model = here
         elif cfg.backend == OPENAI_COMPAT and ids and cfg.model not in ids:
             raise BackendError(f"the server has no model {cfg.model!r}; it has: {', '.join(ids[:8])}")
     elif cfg.backend == ANTHROPIC:
         _request("GET", f"{cfg.base_url}/models?limit=1", _headers(cfg), None, PREFLIGHT_TIMEOUT, secret)
     elif cfg.backend == GEMINI:
         _request("GET", f"{cfg.base_url}/models?pageSize=1", _headers(cfg), None, PREFLIGHT_TIMEOUT, secret)
+    if not named and cfg.backend == ANTHROPIC and (far := runs_outside(cfg)):       # its default name, at an own server
+        raise BackendError(f"{cfg.model} at {cfg.base_url} runs at {far} - name the model to use (model)")
     return cfg
 
 

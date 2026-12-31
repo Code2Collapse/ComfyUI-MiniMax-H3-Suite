@@ -11,6 +11,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import socket
 from typing import Any, Awaitable, Callable
@@ -79,62 +80,62 @@ def sends_to(provider: str, model: str, base_url: str) -> str:
     """'local' or the host that gets the text and the pictures, as far as the names tell (settle_model asks the server)."""
     if provider == L.TEMPLATE:
         return "local"
-    if provider == L.OLLAMA and ollama_life.is_cloud(model):
-        return L.ollama_cloud(model)
-    host = L._host(base_url or L.DEFAULTS[provider][0])
+    url = base_url or L.DEFAULTS[provider][0]
+    host = L._host(url)
+    if provider == L.OLLAMA or host in L._LOOPBACK or url.lower().startswith("http://"):
+        if far := L.ollama_cloud(model):
+            return far
     return "local" if host in L._LOOPBACK else host
 
 
 def settle_model(req: service.Request, pictures: bool, sure: bool) -> str:
     """Fix the model before anybody is asked for consent, and say where it runs: 'local' or the host that gets everything.
-    An Ollama server passes a cloud model on to another company, so its own list decides, not the address. A blank model
-    becomes the first one that runs on the server (that sees, when pictures go along); the job then cannot pick another.
+    An Ollama passes a cloud model on to another company, whichever API it is spoken to with, so its own list decides, not
+    the address. A blank model becomes the first one that runs on the server (that sees, when pictures go along); the job
+    then cannot pick another. The provider asks again right before it sends (providers._check_destination).
     sure: a job. A server that does not tell is an error; the preview goes on with what the names say."""
     known = sends_to(req.provider, req.model_id, req.base_url)
-    if req.provider not in (L.OLLAMA, L.OPENAI_COMPAT) or L.offline():
+    if req.provider not in providers.HTTP_PROVIDERS or L.offline():
         return known
-    cfg = L.BackendConfig(req.provider, req.base_url, api_key_env=req.api_key_env).resolved()
-    headers, secret, native = L._headers(cfg), cfg.key, req.provider == L.OLLAMA
-    # an Ollama can also answer at an "OpenAI-compatible" address: asked on this machine and over http (= your own network)
-    if not native and known != "local" and urlsplit(cfg.base_url).scheme != "http":
+    cfg = L.BackendConfig(req.provider, req.base_url, req.model_id, req.api_key_env).resolved()
+    native, own = req.provider == L.OLLAMA, L.in_own_network(cfg.base_url)
+    lists = req.provider in (L.OLLAMA, L.OPENAI_COMPAT)             # the others need a name
+    if not req.model_id and not lists and (own or not cfg.model):
+        if sure:
+            raise Problem("provider_error", f"Name the {req.provider} model to use.", "model", "pick_model", "Pick a model")
         return known
-    root = cfg.base_url if native else cfg.base_url.removesuffix("/v1")
-
-    def ask(url: str, key: str) -> list[dict]:
-        reply = L._request("GET", url, headers, None, L.PREFLIGHT_TIMEOUT, secret)
-        rows = reply.get(key) if isinstance(reply, dict) else None
-        return [m for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+    if not own and not native:
+        return known
     try:
-        try:
-            rows = ask(f"{root}/api/tags", "models")
-        except L.BackendError as e:
-            if native or e.message.startswith("cannot reach"):
-                raise
-            rows = []                                               # another kind of server
-        away = {ollama_life.full_name(str(m.get("name") or "")): L.ollama_cloud(m) for m in rows}
-        names = [str(m.get("name") or "") for m in rows] if native or req.model_id else \
-            [str(m.get("id") or "") for m in ask(f"{cfg.base_url}/models", "data")]
+        rows = L.ollama_rows(cfg)
+        if req.model_id:
+            if native and sure and L.model_key(req.model_id) not in {L.model_key(m.get("name") or "") for m in rows or []}:
+                raise Problem("provider_error", f"Ollama has no model {req.model_id}.", req.model_id, "pick_model",
+                              "Pick a model")
+            return L.cloud_host(cfg, req.model_id, rows) or known
+        listed = rows or []
+        if not native:
+            reply = L._request("GET", f"{cfg.base_url}/models", L._headers(cfg), None, L.PREFLIGHT_TIMEOUT, cfg.key)
+            listed = reply.get("data") if isinstance(reply, dict) else None
+            listed = [{"name": m.get("id")} for m in listed or [] if isinstance(m, dict)]
+        names = [m["name"] for m in listed if isinstance(m.get("name"), str) and m["name"].strip()]
+        here = [n for n in names if not L.cloud_host(cfg, n, rows)]
     except L.BackendError as e:
         if sure:
-            raise from_writer(f"{req.provider}: {L.scrub(e.message, secret)}", req.provider) from None
+            raise from_writer(f"{req.provider}: {L.scrub(e.message, cfg.key)}", req.provider) from None
         return known
-
-    def runs_at(name: str) -> str:
-        return away.get(ollama_life.full_name(name)) or L.ollama_cloud(name)
-    if req.model_id:
-        if native and sure and ollama_life.full_name(req.model_id) not in away:
-            raise Problem("provider_error", f"Ollama has no model {req.model_id}.", req.model_id, "pick_model", "Pick a model")
-        return runs_at(req.model_id) or known
-    here = [n for n in names if n and not runs_at(n)]
     if not here:
-        if names or sure:
+        if names:
             raise Problem("provider_error", "This server has only cloud models, which send everything to another company. "
-                          "Pick one by name, or install a local model." if names else "This server has no models.", "model",
-                          "pick_model", "Pick a model")
+                          "Pick one by name, or install a local model.", "model", "pick_model", "Pick a model")
+        if sure:
+            raise Problem("provider_error", "This server lists models without a name, so none can be used." if listed else
+                          "This server has no models.", "model", "pick_model", "Pick a model")
         return known
     req.model_id = here[0]
     if native and pictures:
-        req.model_id = next((m["name"] for m in rows if m.get("name") in here and advice._capabilities(root, m)[0]), here[0])
+        req.model_id = next((m["name"] for m in rows if m.get("name") in here
+                             and advice._capabilities(cfg.base_url, m)[0]), here[0])
     return known
 
 
@@ -242,6 +243,7 @@ def do_status(host: Host) -> dict:
         else:
             ollama_life.LOADED_BY_US.discard((base, tag))
     return {"epoch": EPOCH, "queue": {"running": len(running), "pending": len(waiting)},
+            "supports_partial_execution": host.supports_partial_execution(),
             "job": None if job is None else {"job_id": job.id, "state": job.state, "phase": job.phase}, "held": held}
 
 
@@ -326,7 +328,7 @@ def do_job(body: dict, host: Host) -> dict:
                           "Pick a model")
         if not req.brief.strip():
             req.brief = instruction
-    job = jobs.create(kind, req, refs, host, prompt, instruction)
+    job = jobs.create(kind, req, refs, host, prompt, instruction, to)        # 'to' is checked again before sending
     return {"job_id": job.id, "queue": jobs.queue_of(job, host), "waiting_for": _ahead(host)}
 
 
@@ -362,11 +364,33 @@ def do_unload(body: dict, host: Host) -> dict:
 
 
 # -- aiohttp --------------------------------------------------------------------------------------------------------
-def _local(request: Any) -> None:
+def _local(request: Any, host: Host) -> None:
     from mmx_utils.hdr_a29_jobs import local_request
     if not local_request(request):
         raise Problem("not_local", "The writer window answers only the ComfyUI page on this machine. From another one, open "
                       "ComfyUI through an SSH tunnel (ssh -L).")
+    named = request.headers.getall("Host", [])
+    if not named or not all(_own_name(h, host.listen_names()) for h in named):
+        raise Problem("not_local", "The writer window answers only under localhost, 127.0.0.1, [::1] or the --listen address. "
+                      f"Open ComfyUI there, not as {(named or ['a page without a name'])[0][:100]}.")
+
+
+def _own_name(value: str, listen: list[str]) -> bool:
+    """Is this Host header a name of this machine? A web page can point its own name at 127.0.0.1 (DNS rebinding); the
+    browser then takes us for that page's server, but still sends the page's name here."""
+    m = re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[^\s\[\]:/\\@?#]+)(?::\d{1,5})?", value.strip())
+    if not m:
+        return False
+    name = m[1].strip("[]").lower().removesuffix(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    names = {n.strip("[]").lower().removesuffix(".") for n in listen}
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return name in names
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or str(ip) in names
 
 
 async def _body(request: Any) -> dict:
@@ -399,7 +423,7 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
     def route(method: str, path: str, call: Callable[..., Awaitable[Any]]) -> None:
         async def handler(request):
             try:
-                _local(request)
+                _local(request, host)
                 out = await call(request)
                 return out if isinstance(out, web.StreamResponse) else reply({"ok": True, **out})
             except Problem as p:
@@ -459,7 +483,10 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return await off(jobs.view, jobs.get(request.match_info["id"]), host)
 
     async def job_cancel(request):
-        return {"state": await off(jobs.cancel, jobs.get(request.match_info["id"]), host)}
+        job_ = jobs.get(request.match_info["id"])
+        body = await _body(request) if request.can_read_body else {}
+        pid = _prompt_id(body) if body.get("prompt_id") is not None else None
+        return {"state": await off(jobs.cancel, job_, host, pid)}
 
     async def unload(request):
         return await off(do_unload, await _body(request), host)

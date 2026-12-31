@@ -21,7 +21,7 @@ from . import brief_json as BJ
 from . import downloads as dl
 from . import json_prompt as JP
 from . import lip_guide as LG
-from .modes import ASPECT_RATIOS, MODES, Mode, WriterError, mode_for
+from .modes import ASPECT_RATIOS, MODES, Mode, NotAllowedOutside, WriterError, mode_for
 from .providers import GGUF_LOCAL, HF_LOCAL, HTTP_PROVIDERS, TEMPLATE, Settings, open_provider
 from .repair import audit_failures
 
@@ -76,6 +76,7 @@ class Hooks:
     open_provider: Callable[..., Any] = open_provider
     phase: Callable[[str], None] = lambda name: None            # making_room, loading, reading, checking, ...
     on_text: Callable[[str | None], None] | None = None         # live text; None = a new text starts
+    may_send_to: str | None = None                              # Settings.may_send_to; the node leaves it None
 
 
 @dataclass
@@ -235,6 +236,7 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
                                 req.trust_remote_code, req.gguf_gpu_layers, req.context_tokens, req.downloads,
                                 clip=req.clip,
                                 make_room=room_maker(req.free_vram_first, progress, hooks.check_interrupt, hooks.phase))
+        settings.may_send_to = hooks.may_send_to
         report.append(f"H3 Prompt Writer - {m.label} - {req.provider}")
         hooks.phase("loading")
         prov = hooks.open_provider(settings, progress)
@@ -285,6 +287,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         return Result(prompt, negative_out, "\n".join(scrub(line, secret) for line in report),
                       scrub(BJ.dumps(brief_obj), secret) if brief_obj is not None else "", result["audit"],
                       result["repair_applied"], u)
+    except NotAllowedOutside:
+        raise
     except WriterError as e:
         raise WriterError(scrub(e.message, secret)) from None
     finally:
