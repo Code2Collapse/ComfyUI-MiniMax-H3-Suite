@@ -33,6 +33,7 @@ const WIDGET_NAME = "mmx_plate_air_ui";
 const MARGIN = 4;
 
 const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness"];
+const HAZE_MODE_MIDDLE = "stronger towards the middle";
 
 const PRESETS = [
   {
@@ -103,6 +104,9 @@ function ensureLocalStyles() {
 .mmx-air__note{padding:2px 6px;border-radius:4px;font:500 11px/1.3 var(--cu-font-ui);
   border-left:2px solid var(--cu-warn);background:color-mix(in srgb,var(--cu-warn) 12%,var(--cu-panel));
   color:var(--cu-warn);word-break:break-word}
+.mmx-air__hint{flex:0 0 auto;padding:2px 6px;border-radius:4px;font:500 11px/1.3 var(--cu-font-ui);
+  border-left:2px solid var(--cu-accent);background:color-mix(in srgb,var(--cu-accent) 10%,var(--cu-panel));
+  color:var(--cu-ink-soft);word-break:break-word}
 `;
   document.head.appendChild(s);
 }
@@ -178,6 +182,11 @@ function strVal(node, name, fallback = "") {
   return v == null ? fallback : String(v);
 }
 
+function isPaintedMasksLinked(node) {
+  const inp = (node?.inputs || []).find((i) => i && i.name === "painted_masks");
+  return Boolean(inp && inp.link != null);
+}
+
 function matchPresetId(node) {
   const haze = numVal(node, "haze_match", 0);
   const mode = strVal(node, "haze_mode", "one value per shot");
@@ -185,6 +194,7 @@ function matchPresetId(node) {
   const soft = numVal(node, "match_softness", 0);
 
   if (haze <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
+  if (mode === HAZE_MODE_MIDDLE) return "custom";
   if (
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
@@ -309,20 +319,27 @@ function buildDom(node) {
   customBadge.style.display = "none";
   presetRow.appendChild(customBadge);
 
+  const hintEl = document.createElement("div");
+  hintEl.className = "mmx-air__hint";
+  hintEl.textContent = "Wire the mask of the sampler to painted_masks";
+  hintEl.style.display = "none";
+
   const readoutWrap = document.createElement("div");
   readoutWrap.className = "mmx-air__chips";
   readoutWrap.style.display = "none";
 
-  root.append(presetRow, readoutWrap);
+  root.append(presetRow, hintEl, readoutWrap);
 
   const st = {
     node,
     root,
     presetRow,
+    hintEl,
     readoutWrap,
     btnMap,
     customBadge,
     writing: false,
+    hasHint: false,
     hasReadout: false,
     lastWidgetH: 0,
     rafId: 0,
@@ -350,7 +367,20 @@ function buildDom(node) {
     for (const [id, b] of btnMap.entries()) {
       b.classList.toggle("is-active", id === active);
     }
+    const mode = strVal(node, "haze_mode", "one value per shot");
+    const isMiddle = mode === HAZE_MODE_MIDDLE;
+    customBadge.textContent = isMiddle ? "Middle haze" : "Custom";
     customBadge.style.display = active === "custom" ? "inline-flex" : "none";
+
+    const showHint = isMiddle && !isPaintedMasksLinked(node);
+    const prevHint = st.hasHint;
+    st.hasHint = showHint;
+    hintEl.style.display = showHint ? "block" : "none";
+    if (prevHint !== showHint && st.domWidget) {
+      st.lastWidgetH = measureWidgetHeight(node.size?.[0]);
+      refitNode(node);
+      scheduleRefit();
+    }
   };
 
   const applyPreset = (preset) => {
@@ -381,9 +411,13 @@ function buildDom(node) {
 
   const measureContentHeight = (width) => {
     const w = Number.isFinite(width) && width > 0 ? width : (node.size?.[0] || 340);
+    const extraItems = [
+      ...(st.hasHint ? [{ text: hintEl.textContent || "", note: true }] : []),
+      ...(st.hasReadout ? visibleItems(readoutWrap) : []),
+    ];
     const est = estimateWidgetHeight(
       visibleItems(presetRow),
-      st.hasReadout ? visibleItems(readoutWrap) : [],
+      extraItems,
       w,
     ) - 2 * MARGIN;
 
@@ -392,8 +426,9 @@ function buildDom(node) {
       const scale = rr.width > 0 ? rr.width / root.clientWidth : 1;
       if (scale > 0.05) {
         const pH = presetRow.getBoundingClientRect().height / scale;
+        const hH = st.hasHint ? hintEl.getBoundingClientRect().height / scale : 0;
         const rH = st.hasReadout ? readoutWrap.getBoundingClientRect().height / scale : 0;
-        const domH = Math.ceil(12 + pH + (rH > 0 ? 5 + rH : 0));
+        const domH = Math.ceil(12 + pH + (hH > 0 ? 5 + hH : 0) + (rH > 0 ? 5 + rH : 0));
         if (Number.isFinite(domH) && domH > 0) {
           const settled = Math.abs(root.clientWidth - Math.max(80, w - 24)) <= 36;
           return Math.min(220, settled ? domH + 2 : Math.max(est, domH));
@@ -515,6 +550,13 @@ app.registerExtension({
       const st = buildDom(this);
       const rep = firstUiString(output, "text");
       if (rep != null) st.renderReport(rep);
+      return r;
+    };
+
+    const origConn = nodeType.prototype.onConnectionsChange;
+    nodeType.prototype.onConnectionsChange = function () {
+      const r = origConn?.apply(this, arguments);
+      this[ST_KEY]?.syncPresets();
       return r;
     };
 
