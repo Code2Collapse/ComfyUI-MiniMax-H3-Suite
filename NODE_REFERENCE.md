@@ -5604,6 +5604,7 @@ Clip A + the generated middle + clip B, picture and sound: the bridge's two kept
 |---|---|---|---|
 | `start_audio` | `AUDIO` |  | Clip A's sound, as given to the bridge: made stereo, resampled to the bridge sound's rate and fitted to clip A's length (silence if not connected). |
 | `end_audio` | `AUDIO` |  | Clip B's sound, handled the same way (silence if not connected). |
+| `output` | choice: `clip A + middle + clip B`, `loop (clip A + middle)` | default `"clip A + middle + clip B"` | loop: makes one clip play in an endless circle. Connect the same clip to start_frames and end_frames (and its sound to both sound inputs) on both bridge nodes; the second copy of the clip is left out here. |
 
 **Outputs**
 

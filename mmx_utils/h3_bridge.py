@@ -201,9 +201,18 @@ def to_h3_rate(frames: torch.Tensor, source_fps: float) -> torch.Tensor:
     return frames.index_select(0, cfr_index_map(int(frames.shape[0]), source_fps).to(frames.device))
 
 
+ASSEMBLE_OUTPUTS = ("clip A + middle + clip B", "loop (clip A + middle)")
+
+
 def assemble(images: torch.Tensor, audio: dict, start_frames: torch.Tensor, start_audio: dict | None,
-             end_frames: torch.Tensor, end_audio: dict | None, target: int, preserve: int, crop: str = "center"):
-    """Clip A (all of it) + the generated middle + clip B (all of it), frames and sound, on absolute boundaries."""
+             end_frames: torch.Tensor, end_audio: dict | None, target: int, preserve: int, crop: str = "center",
+             output: str = ASSEMBLE_OUTPUTS[0]):
+    """Clip A (all of it) + the generated middle + clip B (all of it), frames and sound, on absolute boundaries.
+    output "loop": clip A + the middle only - the bridge led back to the start of the same clip, so the last frame is
+    followed by the first (L9.689; idea: kentskooking/ComfyUI-MiniMaxH3-Experiment, MIT)."""
+    if output not in ASSEMBLE_OUTPUTS:
+        raise BridgeError(f"output must be one of {', '.join(ASSEMBLE_OUTPUTS)}; got {output!r}")
+    loop = output == ASSEMBLE_OUTPUTS[1]
     check_timing(target, preserve)
     if int(images.shape[0]) != target:
         raise BridgeError(f"the decoded bridge has {int(images.shape[0])} frames; the target is {target}. Decode the "
@@ -211,6 +220,12 @@ def assemble(images: torch.Tensor, audio: dict, start_frames: torch.Tensor, star
     a_n, b_n = int(start_frames.shape[0]), int(end_frames.shape[0])
     if min(a_n, b_n) < preserve:
         raise BridgeError(f"each clip needs at least {preserve} frames; got {a_n} and {b_n}")
+    if loop:
+        a0, b0 = start_frames[:preserve, ..., :3], end_frames[:preserve, ..., :3]
+        if a0.shape != b0.shape or float((a0.float().cpu() - b0.float().cpu()).abs().mean()) > 2 / 255:
+            raise BridgeError("output is 'loop', but clip B does not start like clip A, so the end would not meet the "
+                              "start. Connect the same clip to start_frames and end_frames on both bridge nodes.")
+        end_frames, end_audio, b_n = end_frames[:preserve], None, preserve     # this copy and its sound are left out
     h, w = int(images.shape[1]), int(images.shape[2])
     notes = []
     srcs = []
@@ -238,6 +253,12 @@ def assemble(images: torch.Tensor, audio: dict, start_frames: torch.Tensor, star
     out = torch.cat([a_wave, middle, b_wave], dim=-1)
     if int(out.shape[-1]) != end:
         raise BridgeError("the sound's sample accounting failed")
+    if loop:
+        frames = frames[:a_n + hi - lo].clone()     # clone: do not keep the cut copy alive
+        out = out[..., :m_end].clone()
+        notes.insert(0, f"loop: {a_n} + {hi - lo} generated = {int(frames.shape[0])} frames, then it starts again; sound "
+                        f"{m_end} samples at {sr} Hz ({m_end / sr:.3f} s, exactly the picture)")
+        return frames, {"waveform": out, "sample_rate": sr}, "\n".join(notes)
     notes.insert(0, f"{a_n} + {hi - lo} generated + {b_n} = {int(frames.shape[0])} frames; sound {end} samples at "
                     f"{sr} Hz ({end / sr:.3f} s, exactly the picture)")
     return frames, {"waveform": out, "sample_rate": sr}, "\n".join(notes)

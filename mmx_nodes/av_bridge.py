@@ -21,6 +21,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_nodes.av_noise_mask import _streams  # noqa: E402
 from mmx_utils.h3_bridge import (  # noqa: E402
+    ASSEMBLE_OUTPUTS,
     AUDIO_HZ,
     FPS,
     BridgeError,
@@ -185,6 +186,11 @@ class MiniMaxH3_AVBridgeAssemble(io.ComfyNode):
                                        "sound's rate and fitted to clip A's length (silence if not connected)."),
                 io.Audio.Input("end_audio", optional=True,
                                tooltip="Clip B's sound, handled the same way (silence if not connected)."),
+                # L9.689, appended last
+                io.Combo.Input("output", options=list(ASSEMBLE_OUTPUTS), default=ASSEMBLE_OUTPUTS[0], optional=True,
+                               tooltip="loop: makes one clip play in an endless circle. Connect the same clip to "
+                                       "start_frames and end_frames (and its sound to both sound inputs) on both "
+                                       "bridge nodes; the second copy of the clip is left out here."),
             ],
             outputs=[io.Image.Output(display_name="images",
                                      tooltip="IMAGE batch at 24 fps: all of clip A + the generated middle + all of clip "
@@ -199,7 +205,7 @@ class MiniMaxH3_AVBridgeAssemble(io.ComfyNode):
 
     @classmethod
     def execute(cls, images, audio, bridge_info, start_frames, end_frames, start_audio=None,
-                end_audio=None) -> io.NodeOutput:
+                end_audio=None, output=ASSEMBLE_OUTPUTS[0]) -> io.NodeOutput:
         try:
             info = json.loads(bridge_info)
         except (TypeError, ValueError):
@@ -213,7 +219,7 @@ class MiniMaxH3_AVBridgeAssemble(io.ComfyNode):
             end_frames = to_h3_rate(end_frames, float(info.get("end_fps", 24.0)))
             frames, sound, report = assemble(images, audio, start_frames, start_audio, end_frames, end_audio,
                                              int(info["target_frames"]), int(info["preserve_frames"]),
-                                             info.get("crop", "center"))
+                                             info.get("crop", "center"), output)
         except (BridgeError, KeyError, json.JSONDecodeError) as exc:
             raise ValueError(f"H3 AV Bridge Assemble: {exc}") from exc
         return io.NodeOutput(frames, sound, report, ui={"text": [report]})
