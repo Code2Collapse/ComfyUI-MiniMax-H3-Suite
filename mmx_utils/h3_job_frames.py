@@ -247,8 +247,12 @@ class Frames:
         """One assembly item: a path, or (previous tail, frame, weight of frame) to cross-fade."""
         if isinstance(item, str):
             return self.read(item)
-        a, b, wb = item
-        return self.read(a) * (1.0 - wb) + self.read(b) * wb
+        pa, pb, wb = item
+        a, b = self.read(pa), self.read(pb)
+        if a.shape != b.shape:
+            raise ValueError(f"H3 Job: {os.path.basename(pb)} is a cross-fade of two segments of different size, "
+                             f"{a.shape[1]}x{a.shape[0]} and {b.shape[1]}x{b.shape[0]}. Generate one of them again.")
+        return a * (1.0 - wb) + b * wb
 
     def size(self, png: str) -> tuple[int, int]:
         if self.has_exr(png):
