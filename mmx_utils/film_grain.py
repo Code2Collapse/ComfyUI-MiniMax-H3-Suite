@@ -570,6 +570,7 @@ def grain_match(
         "plate": plate_prof, "generated_inside_mask": gen_prof,
         "missing_std": {c: [round(v, 6) for v in missing[c]] for c in _COMPONENTS},
     }
+    report["changed_px_outside_mask"] = int(((grain_delta != 0).any(-1) & (mask <= 0.0)).sum())
     if dropped:
         report["frame_counts"] = {"plate": counts[0], "generated": counts[1], "used": int(generated.shape[0])}
     return out, grain_delta, report
@@ -583,6 +584,10 @@ def summary_text(report: dict[str, Any]) -> str:
     lines = [] if not fc else [f"WARNING: plate has {fc['plate']} frames and generated {fc['generated']}: only the first "
                                f"{fc['used']} were processed and returned."]
     lines += [f"Plate grain measured on {report['plate']['pixels']} px outside the mask."]
+    out_px = report.get("changed_px_outside_mask")
+    if out_px is not None:
+        lines.append(f"{out_px} pixels outside the mask were changed"
+                     + (" by the soft edge. feather_px 0 leaves every pixel outside the mask as it is." if out_px else "."))
     for c in _COMPONENTS:
         d = p[c]
         bands = ", ".join(f"{v:.4f}" for v in d["band_std"])

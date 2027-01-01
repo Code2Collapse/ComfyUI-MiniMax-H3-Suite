@@ -38,7 +38,9 @@ class MiniMaxH3_FilmGrainMatch(io.ComfyNode):
                 io.Boolean.Input("temporal", default=True,
                                  tooltip="On: fresh grain every frame (like film). Off: one static grain field."),
                 io.Int.Input("feather_px", default=8, min=0, max=256,
-                             tooltip="Soft edge of the grain region in pixels."),
+                             tooltip="Soft edge of the grain region in pixels. It reaches outward too, so above 0 some "
+                                     "pixels outside the mask get grain as well (the report says how many). 0 = every "
+                                     "pixel outside the mask stays exactly as it is."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="Generated image with matched grain inside the mask."),
