@@ -130,27 +130,27 @@ def _nlf_per_bin(
     if not sel.any():
         return [0.0] * _NLF_BINS
 
-    nlfs: list[float] = []
+    nlfs: list[float | None] = []
     for b in range(_NLF_BINS):
         in_bin = sel & (luma >= edges[b]) & (luma < edges[b + 1] if b < _NLF_BINS - 1 else luma <= edges[b + 1])
-        if not in_bin.any():
-            nlfs.append(0.0)
+        if int(in_bin.sum()) < 2:
+            nlfs.append(None)              # not measured, which is not the same as "no grain"
             continue
         vals = residual[in_bin]
         nlfs.append(float(vals.std(unbiased=False).item()))
-    return nlfs
+    known = [b for b, v in enumerate(nlfs) if v is not None]
+    return [nlfs[min(known, key=lambda k: abs(k - b))] for b in range(_NLF_BINS)]
 
 
 def _interp_nlf_at_luma(luma: torch.Tensor, bin_edges: torch.Tensor, nlfs: list[float]) -> torch.Tensor:
-    """Piecewise-linear NLF lookup per pixel."""
-    t = torch.zeros_like(luma)
-    for b in range(_NLF_BINS - 1):
-        lo, hi = bin_edges[b], bin_edges[b + 1]
-        w = ((luma - lo) / (hi - lo + 1e-8)).clamp(0, 1)
-        in_seg = (luma >= lo) & (luma < hi)
-        t = torch.where(in_seg, nlfs[b] + w * (nlfs[b + 1] - nlfs[b]), t)
-    t = torch.where(luma >= bin_edges[-1], torch.tensor(nlfs[-1], device=luma.device), t)
-    return t
+    """Piecewise-linear NLF lookup per pixel between the bin CENTRES, flat beyond the first and the last one."""
+    edges = bin_edges.to(luma)
+    centres = (edges[:-1] + edges[1:]) / 2
+    v = torch.as_tensor(nlfs, device=luma.device, dtype=luma.dtype)
+    hi = torch.bucketize(luma.contiguous(), centres).clamp(1, _NLF_BINS - 1)
+    lo = hi - 1
+    w = ((luma - centres[lo]) / (centres[hi] - centres[lo]).clamp_min(1e-8)).clamp(0, 1)
+    return v[lo] * (1 - w) + v[hi] * w
 
 
 # ── MTF compensation in the frequency domain ───────────────────────────────
