@@ -813,16 +813,20 @@ def protect_alpha(mode: str, h: int, w: int, x: int, y: int, img_h: int, img_w: 
 
 def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.Tensor,
                            boxes: list[dict[str, float | int]], feather: int, cropped_masks: torch.Tensor | None,
-                           mode: str, *, resize_image, resize_mask) -> tuple[torch.Tensor, list[dict]]:
+                           mode: str, *, resize_image, resize_mask,
+                           scene_linear: bool | None = None) -> tuple[torch.Tensor, list[dict]]:
     """Paste every crop back with the chosen protection and MEASURE what happened per frame.
 
     Ledger per frame: the box, the crop size it came from and the scale back into the box, pixels left exactly as
     the original (alpha 0), blended (0 < alpha < 1) and replaced (alpha 1), and the largest change found where
     alpha is 0 - which must be 0.0; anything else is reported, not assumed.
+
+    ``scene_linear``: True / False = the clips hold light / display code, None = look at them.
     """
     img_h, img_w = original_images.shape[1], original_images.shape[2]
     out = original_images.clone()
-    scene_linear = is_scene_linear(original_images, cropped_images)  # once per clip, not per frame
+    if scene_linear is None:
+        scene_linear = is_scene_linear(original_images, cropped_images)  # once per clip, not per frame
     ledger = []
     for i, b in enumerate(boxes):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration

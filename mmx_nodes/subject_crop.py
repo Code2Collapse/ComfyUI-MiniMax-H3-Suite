@@ -769,6 +769,10 @@ def _skin_alphas(cropped_masks, boxes, feather, protect, img_h, img_w, device, d
 CROP_LIGHT = ("same as original", "SDR sRGB, on a linear EXR plate", "SDR ACES Rec.709, on a linear EXR plate")
 
 
+# L9.695: what the plate and the crop hold. "auto" looks for values above 1, which a dim EXR does not have
+PLATE_LIGHT = ("auto", "display 0..1", "scene-linear")
+
+
 def _crop_to_linear(crops, kind: str):
     out = []
     for f in crops:
@@ -885,6 +889,13 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "keep every detail. The value is the shutter: 0.5 = 180 degrees, the normal film "
                                        "setting. 0 = off. Connect cropped_masks. Needs the frames in order.",
                                extra_dict=_AIR),
+                # L9.695, appended: "auto" is the detection from before
+                io.Combo.Input("plate_light", options=list(PLATE_LIGHT), default=PLATE_LIGHT[0], optional=True,
+                               tooltip="What original_images and the crop hold. auto: values above 1 mean linear light. A "
+                                       "dark linear EXR has none and is then blended as ordinary video: choose "
+                                       "scene-linear for it. display 0..1: ordinary video, never treated as light. Used "
+                                       "by the paste, colour_lock, haze and skin.",
+                               extra_dict=_AIR),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -903,7 +914,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
                 protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0,
                 haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0,
-                crop_colour=CROP_LIGHT[0], painted_masks=None, haze_floor=0.0, motion_blur=0.0) -> io.NodeOutput:
+                crop_colour=CROP_LIGHT[0], painted_masks=None, haze_floor=0.0, motion_blur=0.0,
+                plate_light=PLATE_LIGHT[0]) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -944,6 +956,13 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         if crop_colour not in CROP_LIGHT:
             raise ValueError(f"crop_colour must be one of {', '.join(CROP_LIGHT)}, got {crop_colour!r}")
         to_linear = crop_colour != CROP_LIGHT[0]
+        if plate_light not in PLATE_LIGHT:
+            raise ValueError(f"plate_light must be one of {', '.join(PLATE_LIGHT)}, got {plate_light!r}")
+        light = {PLATE_LIGHT[1]: False, PLATE_LIGHT[2]: True}.get(plate_light)           # None = look at the clips
+        if to_linear and light is False:
+            raise ValueError(f"H3 Subject Uncrop: crop_colour '{crop_colour}' is for a linear EXR plate, but plate_light "
+                             f"says '{plate_light}'. Set plate_light to auto or scene-linear, or crop_colour to "
+                             f"'{CROP_LIGHT[0]}'.")
         if to_linear:
             cropped_images = _crop_to_linear(cropped_images, crop_colour)
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
@@ -960,7 +979,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             if cropped_masks is None:
                 haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
             else:
-                plate_linear = to_linear or is_scene_linear(original_images)     # one decision for the whole clip
+                # one decision for the whole clip
+                plate_linear = (to_linear or is_scene_linear(original_images)) if light is None else light
 
                 def air(crops, steady, device):
                     """haze, fire and softness of the plate for the crops (list of [h, w, C], one size)"""
@@ -1029,13 +1049,15 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 lambda dev: skin_frames(out.to(dev), original_images, boxes, [a.to(dev) for a in alphas], skin,
                                         strength=float(skin_strength), colour=bool(skin_colour),
                                         protect_mouth_eyes=bool(protect_mouth_eyes), fresh_grain=bool(fresh_grain),
-                                        grain_seed=int(grain_seed)),
+                                        grain_seed=int(grain_seed), scene_linear=light),
                 device=out.device, label="H3 Subject Uncrop skin")
             # a CPU retry hands back CPU tensors: return on the device the image came in on (review L9.564: a CPU
             # IMAGE under --gpu-only breaks the next node, as in L7.93)
             return out.to(home), f"{report}\n{skin_report(infos, skin)}"
 
         def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
+            if light is not None:
+                report = f"{report}\nplate light: {plate_light} (set by hand)"
             if haze_note:
                 report = f"{report}\n{haze_note}"
             if scale_note:                                      # L9.569
@@ -1053,7 +1075,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                              float(steady_mask), check_view)
             out, ledger, info, view = run_with_cpu_fallback(
                 lambda dev: locked_paste_frames(cropped_images, original_images, boxes, feather, cropped_masks, protect, s,
-                                                resize_image=_resize_image, resize_mask=_resize_mask, device=dev, air=air),
+                                                resize_image=_resize_image, resize_mask=_resize_mask, device=dev, air=air,
+                                                scene_linear=light),
                 device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
             report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
             out, report = add_skin(out, report)
@@ -1070,6 +1093,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             protect,
             resize_image=_resize_image,
             resize_mask=_resize_mask,
+            scene_linear=light,
         )
         for row, cut in zip(ledger, margins or []):              # put back before the haze step, still worth saying
             row["vae_margins_restored"] = cut

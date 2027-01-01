@@ -130,9 +130,9 @@ def feature_mask(y_hw: torch.Tensor, region: torch.Tensor) -> torch.Tensor:
     return F.max_pool2d(feat[None, None], 9, stride=1, padding=4)[0, 0]
 
 
-def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], torch.Tensor]:
+def _plate_nlf(plate: torch.Tensor, region: torch.Tensor, linear: bool | None = None) -> tuple[list[float], torch.Tensor]:
     rgb = plate[..., :3].float()
-    is_hdr = float(rgb.max().item()) > 1.01 or float(rgb.min().item()) < -1e-3
+    is_hdr = (float(rgb.max().item()) > 1.01 or float(rgb.min().item()) < -1e-3) if linear is None else linear
     lp = linear_luma(rgb if is_hdr else srgb_to_linear(rgb))
     sel = region > 0.5
     lo, hi = float(lp[sel].min()), float(lp[sel].max())
@@ -142,7 +142,8 @@ def _plate_nlf(plate: torch.Tensor, region: torch.Tensor) -> tuple[list[float], 
 
 
 def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,
-                 seed: int, grain_mask: torch.Tensor | None = None) -> tuple[torch.Tensor, float]:
+                 seed: int, grain_mask: torch.Tensor | None = None,
+                 linear: bool | None = None) -> tuple[torch.Tensor, float]:
     """Grain shaped by the plate's luma-dependent noise level, scaled so the result's b0 RMS in the region
     reaches the plate's. Guards against sparse dark-plate NLF bins (e.g. bearded plate with empty bright bins)
     concentrating 100% of grain energy into a handful of dark pixels and exploding chroma."""
@@ -150,7 +151,7 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
     need = math.sqrt(max(target_b0 * target_b0 - have * have, 0.0))
     if need <= 1e-6:
         return result, 0.0
-    nlf, edges = _plate_nlf(plate, region)
+    nlf, edges = _plate_nlf(plate, region, linear)
     nonzero = [x for x in nlf if x > 1e-8]
     if not nonzero:
         shape = [1.0] * len(nlf)
@@ -160,7 +161,9 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
         # Empty bins (e.g. bright skin bins absent in a dark-beard plate) get median non-zero NLF
         # and every bin stays >= 0.35 so `k = need / unit` can NEVER explode 10x onto dark shadow pixels!
         shape = [max(0.35, (x if x > 1e-8 else fill) / top) for x in nlf]
-    plate_is_hdr = float(plate[..., :3].max().item()) > 1.01 or float(plate[..., :3].min().item()) < -1e-3
+    plate_is_hdr = linear
+    if plate_is_hdr is None:
+        plate_is_hdr = float(plate[..., :3].max().item()) > 1.01 or float(plate[..., :3].min().item()) < -1e-3
     res_rgb = result[..., :3].float()
     g = _add_grain(res_rgb, torch.ones_like(region), shape, edges, 1.0, int(seed), scene_linear=plate_is_hdr)
     g = g - res_rgb
@@ -232,10 +235,11 @@ def _limit_shift(d: torch.Tensor, same: bool) -> torch.Tensor:
 def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode: str, *, strength: float = 0.8,
                colour: bool = True, protect_mouth_eyes: bool = True, grain: bool = True, seed: int = 0,
                flow_fn: FlowFn | None = None, settle: bool = True, hdr: bool | None = None,
-               shift: torch.Tensor | None = None) -> tuple[torch.Tensor, dict]:
+               shift: torch.Tensor | None = None, linear: bool | None = None) -> tuple[torch.Tensor, dict]:
     """One frame: gen / plate [H,W,C] float 0-1 at the same size, alpha [H,W] = the paste weight. Returns the new
     gen (outside alpha > 0 unchanged) and a measured info dict. hdr: scene-linear clip (None = decide from this frame).
-    shift: the colour gap of the whole shot (see _colour_gap); None = this frame's own."""
+    shift: the colour gap of the whole shot (see _colour_gap); None = this frame's own.
+    linear: the user said what the clip holds (light / display code); None = the grain looks at this frame."""
     if mode not in SKIN_MODES[1:]:
         raise ValueError(f"skin must be one of {SKIN_MODES}, got {mode!r}")
     region = (alpha > 0.5).float()
@@ -304,7 +308,7 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
 
     if grain:                                                     # 5: fresh grain up to the plate's b0
         out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed),
-                                  grain_mask=torch.ones_like(region))
+                                  grain_mask=torch.ones_like(region), linear=linear)
         info["grain_added_b0_rms"] = round(added, 5)
 
     a = alpha.float().clamp(0, 1)[..., None] * float(strength)    # 6: mix, only where pasted
@@ -364,12 +368,14 @@ def _shot_gaps(gaps: list[torch.Tensor | None], plate: torch.Tensor, hdr: bool) 
 
 def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alphas: list[torch.Tensor], mode: str,
                 *, strength: float, colour: bool, protect_mouth_eyes: bool, fresh_grain: bool, grain_seed: int,
-                flow_fn: FlowFn | None = None) -> tuple[torch.Tensor, list[dict]]:
-    """Every frame, inside its box, at plate size. fresh_grain off = the same seed every frame."""
+                flow_fn: FlowFn | None = None,
+                scene_linear: bool | None = None) -> tuple[torch.Tensor, list[dict]]:
+    """Every frame, inside its box, at plate size. fresh_grain off = the same seed every frame. ``scene_linear``:
+    True / False = the clips hold light / display code, None = look at them."""
     res = out.clone()
     infos = []
     ih, iw = int(out.shape[1]), int(out.shape[2])
-    hdr = is_scene_linear(plate, out)          # once per clip, from full frames: per crop, highlights popped on and off
+    hdr = is_scene_linear(plate, out) if scene_linear is None else bool(scene_linear)          # once per clip, from full frames: per crop, highlights popped on and off
 
     def visible(b):
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
@@ -396,7 +402,7 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
         a_sub = alphas[i][sy0:sy1, sx0:sx1]
         new, info = skin_frame(out[i, y0:y1, x0:x1], pl, a_sub, mode,
                                strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
-                               seed=seed, flow_fn=flow_fn, hdr=hdr, shift=shifts[i])
+                               seed=seed, flow_fn=flow_fn, hdr=hdr, shift=shifts[i], linear=scene_linear)
         res[i, y0:y1, x0:x1] = new
         info["frame"] = i
         infos.append(info)

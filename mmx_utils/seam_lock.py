@@ -977,14 +977,17 @@ def _stack_views(views: list[torch.Tensor]) -> torch.Tensor:
 def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: list[dict], feather: int,
                         masks: torch.Tensor | None, protect: str, s: LockSettings, *, resize_image, resize_mask,
                         device: torch.device | None = None,
-                        air=None) -> tuple[torch.Tensor, list[dict], dict, torch.Tensor | None]:
+                        air=None, scene_linear: bool | None = None,
+                        ) -> tuple[torch.Tensor, list[dict], dict, torch.Tensor | None]:
     """Subject Uncrop's paste with the colour lock: (images, ledger, info, check view or None). The ledger has the same
     keys as plate_restore.protected_paste_frames.
 
     ``air(crops, steadied masks or None, device) -> crops`` is the haze / fire / softness step. It runs between the lock
     and the paste: the drift of the whole crop is measured on the ring while that still holds generated pixels, taken out
     everywhere, and only then the haze is learned inside the mask. In the other order the haze fit took the drift for haze
-    (and the lock then removed it a second time), or had already put plate pixels on the ring, so the lock saw nothing."""
+    (and the lock then removed it a second time), or had already put plate pixels on the ring, so the lock saw nothing.
+
+    ``scene_linear``: True / False = the clips hold light / display code, None = look at them."""
     if protect not in PROTECT_MODES:
         raise ValueError(f"Unknown protect mode {protect!r}; use one of {PROTECT_MODES}.")
     if masks is None and protect in ("exact outside mask", "soft mask edge"):
@@ -992,7 +995,7 @@ def locked_paste_frames(crops: torch.Tensor, originals: torch.Tensor, boxes: lis
     n, ih, iw = len(boxes), int(originals.shape[1]), int(originals.shape[2])
     dev = device or originals.device
     rects = [tuple(int(round(b[k])) for k in ("x", "y", "width", "height")) for b in boxes]
-    scene_linear = is_scene_linear(originals[:n], crops[:n])
+    scene_linear = is_scene_linear(originals[:n], crops[:n]) if scene_linear is None else bool(scene_linear)
     shots = scene_cuts(originals[:n], scene_linear)
     box_masks = None if masks is None else [resize_mask(masks[i].float(), r[2], r[3]).cpu() for i, r in enumerate(rects)]
     jitter = jitter_after = mask_jitter(box_masks, shots) if box_masks else 0.0
