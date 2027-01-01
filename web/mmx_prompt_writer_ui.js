@@ -36,17 +36,17 @@ function ensureStyles() {
 .mmx-pw-pill{padding:2px 6px;border-radius:4px;font:700 11px/1.1 ui-monospace,monospace;
   border:1px solid var(--cu-edge-strong);background:var(--cu-panel);color:var(--cu-ink-soft)}
 .mmx-pw-pill--clip{border-color:var(--cu-accent);background:rgba(225, 29, 72,.22);color:var(--cu-ink)}
-.mmx-pw-pill--ok{border-color:rgba(74,222,128,.55);background:rgba(74,222,128,.16);color:#86efac}
+.mmx-pw-pill--ok{border-color:rgba(74,222,128,.55);background:rgba(74,222,128,.16);color:var(--cu-ok, rgb(134, 239, 172))}
 .mmx-pw-pill--warn{border-color:var(--cu-danger);background:rgba(255,42,85,.18);color:var(--cu-series-4)}
 .mmx-pw-pill--amber{border-color:rgba(245,194,107,.65);background:rgba(245,194,107,.16);color:var(--cu-warn)}
 .mmx-pw-chips{display:flex;flex-wrap:wrap;gap:3px}
-.mmx-pw-chip{padding:1px 5px;border-radius:3px;font:600 10px/1.25 ui-monospace,monospace;
+.mmx-pw-chip{padding:1px 5px;border-radius:3px;font:600 11px/1.25 ui-monospace,monospace;
   border:1px solid var(--cu-edge);background:var(--cu-panel);color:var(--cu-ink-soft)}
-.mmx-pw-chip--ok{border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.13);color:#86efac}
+.mmx-pw-chip--ok{border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.13);color:var(--cu-ok, rgb(134, 239, 172))}
 .mmx-pw-chip--bad{border-color:rgba(255,42,85,.55);background:rgba(255,42,85,.16);color:var(--cu-series-4)}
 .mmx-pw-chip--mid{border-color:rgba(245,194,107,.55);background:rgba(245,194,107,.14);color:var(--cu-warn)}
 .mmx-pw-pre{margin:0;padding:5px 6px;border-radius:4px;background:var(--cu-panel);border:1px solid var(--cu-edge);
-  color:var(--cu-ink-soft);font:500 10px/1.35 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;
+  color:var(--cu-ink-soft);font:500 11px/1.35 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;
   max-height:110px;overflow-y:auto}
 .mmx-pw-btn{padding:2px 7px;border-radius:4px;cursor:pointer;border:1px solid var(--cu-edge-strong);
   background:rgba(225, 29, 72,.18);color:var(--cu-ink);font:600 11px/1.2 ui-monospace,monospace}
