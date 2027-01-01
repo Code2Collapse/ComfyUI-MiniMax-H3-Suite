@@ -32,17 +32,18 @@ const STYLE_ID = "mmx-plate-air-ui-v1";
 const WIDGET_NAME = "mmx_plate_air_ui";
 const MARGIN = 4;
 
-const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness"];
+const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness", "haze_floor"];
 const HAZE_MODE_MIDDLE = "stronger towards the middle";
 
 const PRESETS = [
   {
     id: "smoke_fire",
     label: "Smoke & fire",
-    title: "Follow drifting haze, keep plate fire in front, and match smoke softness (haze 1, follow, fire 1, softness 1).",
+    title: "Follow drifting haze, keep plate fire in front, and match smoke softness (haze 1, follow, floor 0, fire 1, softness 1).",
     values: {
       haze_match: 1.0,
       haze_mode: "follow the plate",
+      haze_floor: 0.0,
       fire_in_front: 1.0,
       match_softness: 1.0,
     },
@@ -50,10 +51,23 @@ const PRESETS = [
   {
     id: "haze_only",
     label: "Haze only",
-    title: "Follow drifting haze only without fire cutout or softness blur (haze 1, follow, fire 0, softness 0).",
+    title: "Follow drifting haze and lift blacks to plate floor without fire cutout or softness blur (haze 1, follow, floor 1, fire 0, softness 0).",
     values: {
       haze_match: 1.0,
       haze_mode: "follow the plate",
+      haze_floor: 1.0,
+      fire_in_front: 0.0,
+      match_softness: 0.0,
+    },
+  },
+  {
+    id: "deep_haze",
+    label: "Large in haze",
+    title: "Large replaced area in haze: haze 1, stronger towards the middle, floor 1, fire 0, softness 0. Wire painted_masks for best result.",
+    values: {
+      haze_match: 1.0,
+      haze_mode: HAZE_MODE_MIDDLE,
+      haze_floor: 1.0,
       fire_in_front: 0.0,
       match_softness: 0.0,
     },
@@ -61,10 +75,11 @@ const PRESETS = [
   {
     id: "off",
     label: "Off",
-    title: "Turn off plate air matching (haze 0, fire 0, softness 0).",
+    title: "Turn off plate air matching (haze 0, floor 0, fire 0, softness 0).",
     values: {
       haze_match: 0.0,
       haze_mode: "one value per shot",
+      haze_floor: 0.0,
       fire_in_front: 0.0,
       match_softness: 0.0,
     },
@@ -122,53 +137,91 @@ function fmtSpan(raw) {
 export function parsePlateAirReport(reportText) {
   if (!reportText) return null;
   const lines = String(reportText).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const chips = [];
+  const warns = [];
+  const rawLines = [];
 
   const airLine = lines.find((l) => /^plate air:/i.test(l));
   if (airLine) {
+    rawLines.push(airLine);
     const notApplied = airLine.match(/^plate air:\s*not applied\s*[-–—:]\s*(.+)$/i);
     if (notApplied) {
-      return { kind: "warn", reason: notApplied[1].trim(), raw: airLine };
+      warns.push({ label: "Haze", reason: notApplied[1].trim(), line: airLine });
+    } else {
+      const cM = airLine.match(/\bcontrast\s+(x[\d.]+(?:\s+to\s+[\d.]+)?)/i);
+      if (cM) chips.push({ k: "Contrast", v: fmtSpan(cM[1]), title: airLine });
+
+      const hM = airLine.match(/\bhaze\s+([-+]?\d+(?:\.\d+)?(?:\s+to\s+[-+]?\d+(?:\.\d+)?)?)\s+of\s+255\b/i);
+      if (hM) chips.push({ k: "Haze", v: `${fmtSpan(hM[1])}/255`, title: airLine });
+
+      const sM = airLine.match(/\bsoftened by\s+([\d.]+(?:\s+to\s+[\d.]+)?)\s*px\b/i);
+      if (sM) chips.push({ k: "Softness", v: `${fmtSpan(sM[1])} px`, title: airLine });
+
+      const fM = airLine.match(/\bplate fire in front covers up to\s+(\d+)\s*%/i);
+      if (fM) {
+        const pct = Number(fM[1]);
+        const noneFound = /\bnone found\b/i.test(airLine);
+        chips.push({
+          k: "Fire",
+          v: noneFound ? "0% (none)" : `≤${pct}%`,
+          warn: noneFound,
+          title: airLine,
+        });
+      }
     }
-    const chips = [];
-    const cM = airLine.match(/\bcontrast\s+(x[\d.]+(?:\s+to\s+[\d.]+)?)/i);
-    if (cM) chips.push({ k: "Contrast", v: fmtSpan(cM[1]) });
-
-    const hM = airLine.match(/\bhaze\s+([-+]?\d+(?:\.\d+)?(?:\s+to\s+[-+]?\d+(?:\.\d+)?)?)\s+of\s+255\b/i);
-    if (hM) chips.push({ k: "Haze", v: `${fmtSpan(hM[1])}/255` });
-
-    const sM = airLine.match(/\bsoftened by\s+([\d.]+(?:\s+to\s+[\d.]+)?)\s*px\b/i);
-    if (sM) chips.push({ k: "Softness", v: `${fmtSpan(sM[1])} px` });
-
-    const fM = airLine.match(/\bplate fire in front covers up to\s+(\d+)\s*%/i);
-    if (fM) {
-      const pct = Number(fM[1]);
-      const noneFound = /\bnone found\b/i.test(airLine);
-      chips.push({
-        k: "Fire",
-        v: noneFound ? "0% (none)" : `≤${pct}%`,
-        warn: noneFound,
-      });
+  } else {
+    const hazeLine = lines.find((l) => /^haze match\b/i.test(l));
+    if (hazeLine) {
+      rawLines.push(hazeLine);
+      const notApplied = hazeLine.match(/^haze match:\s*not applied\s*[-–—:]\s*(.+)$/i);
+      if (notApplied) {
+        warns.push({ label: "Haze", reason: notApplied[1].trim(), line: hazeLine });
+      } else {
+        const cM = hazeLine.match(/\bcontrast\s+(x[\d.]+)/i);
+        if (cM) chips.push({ k: "Contrast", v: cM[1], title: hazeLine });
+        const rgbM = hazeLine.match(/\bhaze\s+(R\s*[-+][\d.]+\s+G\s*[-+][\d.]+\s+B\s*[-+][\d.]+)\s+of\s+255\b/i);
+        if (rgbM) {
+          const compact = rgbM[1].replace(/\s*([-+])/g, "$1").replace(/\s+/g, " ");
+          chips.push({ k: "Haze", v: compact, title: hazeLine });
+        }
+      }
     }
-    if (chips.length) return { kind: "ok", chips, raw: airLine };
   }
 
-  const hazeLine = lines.find((l) => /^haze match\b/i.test(l));
-  if (hazeLine) {
-    const notApplied = hazeLine.match(/^haze match:\s*not applied\s*[-–—:]\s*(.+)$/i);
+  const floorLine = lines.find((l) => /^haze floor\b/i.test(l));
+  if (floorLine) {
+    rawLines.push(floorLine);
+    const notApplied = floorLine.match(/^haze floor:\s*not applied\s*[-–—:]\s*(.+)$/i);
     if (notApplied) {
-      return { kind: "warn", reason: notApplied[1].trim(), raw: hazeLine };
+      warns.push({ label: "Blacks", reason: notApplied[1].trim(), line: floorLine });
+    } else {
+      const plateM = floorLine.match(/\bblack of the plate\s+([\d/]+)\s+of\s+255\b/i);
+      const tonesM = floorLine.match(/\bdarkest tones of the new part\s+([\d/-]+)\s*(?:->|→)\s*([\d/-]+)/i);
+      const skipM = floorLine.match(/\((\d+)\s+of\s+(\d+)\s+frames left alone\b/i);
+      if (tonesM && tonesM[1] !== "-" && tonesM[2] !== "-") {
+        chips.push({
+          k: "Blacks",
+          v: `${tonesM[1]}→${tonesM[2]}`,
+          warn: Boolean(skipM),
+          title: floorLine,
+        });
+      }
+      if (plateM) {
+        chips.push({ k: "Plate blk", v: plateM[1], title: floorLine });
+      }
+      if (skipM) {
+        chips.push({ k: "Floor skip", v: `${skipM[1]}/${skipM[2]}f`, warn: true, title: floorLine });
+      }
     }
-    const chips = [];
-    const cM = hazeLine.match(/\bcontrast\s+(x[\d.]+)/i);
-    if (cM) chips.push({ k: "Contrast", v: cM[1] });
-    const rgbM = hazeLine.match(/\bhaze\s+(R\s*[-+][\d.]+\s+G\s*[-+][\d.]+\s+B\s*[-+][\d.]+)\s+of\s+255\b/i);
-    if (rgbM) {
-      const compact = rgbM[1].replace(/\s*([-+])/g, "$1").replace(/\s+/g, " ");
-      chips.push({ k: "Haze", v: compact });
-    }
-    if (chips.length) return { kind: "ok", chips, raw: hazeLine };
   }
 
+  if (chips.length === 0 && warns.length > 0) {
+    return { kind: "warn", reason: warns.map((w) => w.reason).join("; "), raw: rawLines.join("\n") };
+  }
+  if (chips.length > 0) {
+    const warnChips = warns.map((w) => ({ k: w.label, v: "not applied", warn: true, title: w.line }));
+    return { kind: "ok", chips: [...warnChips, ...chips], raw: rawLines.join("\n") };
+  }
   return null;
 }
 
@@ -190,14 +243,25 @@ function isPaintedMasksLinked(node) {
 function matchPresetId(node) {
   const haze = numVal(node, "haze_match", 0);
   const mode = strVal(node, "haze_mode", "one value per shot");
+  const floor = numVal(node, "haze_floor", 0);
   const fire = numVal(node, "fire_in_front", 0);
   const soft = numVal(node, "match_softness", 0);
 
-  if (haze <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
+  if (haze <= 1e-6 && floor <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
+  if (
+    Math.abs(haze - 1.0) < 0.01 &&
+    mode === HAZE_MODE_MIDDLE &&
+    Math.abs(floor - 1.0) < 0.01 &&
+    fire <= 1e-6 &&
+    soft <= 1e-6
+  ) {
+    return "deep_haze";
+  }
   if (mode === HAZE_MODE_MIDDLE) return "custom";
   if (
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
+    floor <= 1e-6 &&
     Math.abs(fire - 1.0) < 0.01 &&
     Math.abs(soft - 1.0) < 0.01
   ) {
@@ -206,6 +270,7 @@ function matchPresetId(node) {
   if (
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
+    Math.abs(floor - 1.0) < 0.01 &&
     fire <= 1e-6 &&
     soft <= 1e-6
   ) {
@@ -461,6 +526,7 @@ function buildDom(node) {
       for (const c of parsed.chips) {
         const chip = document.createElement("span");
         chip.className = "mmx-air__chip" + (c.warn ? " mmx-air__chip--warn" : "");
+        if (c.title) chip.title = c.title;
         const kEl = document.createElement("span");
         kEl.className = "mmx-air__k";
         kEl.textContent = c.k;
