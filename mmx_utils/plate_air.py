@@ -30,6 +30,8 @@ TRANSMISSION_LINEAR = (0.1, 1.1)
 WARM_FIT = 0.22                    # more red-minus-blue than the new part by this much: flame, not haze
 FIRE = (0.12, 0.40)                # red-minus-blue gain where a flame starts to cover / covers fully
 SAME_PATTERN = (0.3, 0.6)          # scene-linear: likeness of the old part to itself: a flame hides it / only lit brighter
+NEW_SUBJECT = (0.02, 0.04, 0.08)   # a new subject: points this far off the line, and "haze" that takes this much light away / is this much bluer than red
+GREY = 0.18
 SMOOTH_FRAMES = 1.5
 MAX_BLUR = 5.0
 SOFT_DROP = (0.4, 0.6)             # detail left against the shot's clear frames: full softening / none
@@ -111,6 +113,28 @@ def _fit(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
         t = 0.5 * t + 0.5 * min(max(ratio, TRANSMISSION[0]), TRANSMISSION[1])
         veil = ((w[:, None] * (a - t * b)).sum(0) / w.sum()).clamp(-MAX_VEIL, MAX_VEIL)
     return np.array([t, *veil.tolist()])
+
+
+def _new_subject(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor, linear: bool) -> bool | None:
+    """Is the new part another subject (a brown muzzle over a grey beard), so that no haze explains the difference? Small
+    pictures in the view; None = cannot be told.
+
+    Distance from the line alone does not tell it: strands of the same hair that do not line up lie as far off it (0.03 to
+    0.07) as a muzzle does (0.04 to 0.06). But haze only adds light, white or warm from a fire. A line that needs to take
+    light away, or to add clearly more blue than red, recolours a subject."""
+    if linear:                                                      # an EXR has any exposure: judge a bright one as on a grey card
+        level = float(_to_linear(p).mean(-1).median())
+        k = min(1.0, GREY / level) ** (1 / 2.4) if level > 0 else 1.0
+        g, p = g * k, p * k
+    fit = _fit(g, p, m)
+    if fit is None:
+        return None
+    t, veil = float(fit[0]), torch.as_tensor(fit[1:], dtype=g.dtype, device=g.device)
+    ok = (m > 0.9) & (_warm(p) - _warm(g) < WARM_FIT)
+    scatter = 1.4826 * float((p - t * g - veil)[ok].norm(dim=1).median())
+    light = veil + max(t - 1.0, 0.0) * g[ok].mean(0)                # a contrast above 1 only makes up for a lower veil
+    off, dark, blue = NEW_SUBJECT
+    return scatter > off and (float(light.min()) < -dark or float(light[2] - light[0]) > blue or t <= TRANSMISSION[0])
 
 
 def _fit_linear(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
@@ -222,7 +246,7 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         return _to_view(t * _to_linear(x) + veil) if linear else t * x + veil
 
     fits, warm, shot = np.full((n, 4), np.nan), [], np.zeros(n, dtype=int)
-    prev = None
+    prev, other = None, [None] * n
     for i in range(n):
         _c2c_check_interrupt()
         g, p, m = _small(view(gen[i])), _small(view(plate[i])), _small(masks[i].to(device).float())
@@ -245,9 +269,17 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         f = (_fit_linear if linear else _fit)(g, p, m)
         if f is not None:
             fits[i] = f
+            if haze > 0:
+                other[i] = _new_subject(g, p, m, linear)
     fits = _over_time(fits, shot)
     if np.isnan(fits).all():
         return list(gen), "plate air: not applied - too little of the new part is clear of fire, or the mask is too small.", [None] * n
+    refused = set()                                         # shots whose new part is another subject: no haze there
+    for s in set(shot.tolist()):
+        votes = [v for v, k in zip(other, shot) if k == s and v is not None]
+        if votes and sum(votes) > 0.5 * len(votes):
+            refused.add(s)
+    hazes = [0.0 if s in refused else float(haze) for s in shot.tolist()]
     # the plate's usual warmth and light at every place: skin and cloth are always there, a flame comes and goes
     usual = {s: torch.stack([warm[i] for i in range(n) if shot[i] == s]).quantile(0.2, dim=0) for s in set(shot.tolist())}
 
@@ -292,14 +324,14 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
     out, covered, fires = [], [], []
     for i in range(n):
         _c2c_check_interrupt()
-        if np.isnan(fits[i, 0]):
+        if np.isnan(fits[i, 0]) or (shot[i] in refused and fire <= 0 and softness <= 0):
             out.append(gen[i])
             fires.append(None)
             continue
         g, p, m, t, veil = ready(i)
         x = _blur(g, float(blurs[i, 0]))
         hazed = through(x, t, veil)
-        y = x + float(haze) * (hazed - x)
+        y = x + hazes[i] * (hazed - x)
         # background showing through the rim (between curls) already has the plate's own haze: take it there
         away = (1 - (m / 0.1).clamp(0, 1)) * (1 - _step((_warm(seen(p)) - _warm(seen(g))).abs(), 0.08, 0.20))    # not where fire is
         core = (m > 0.98).float()
@@ -316,7 +348,7 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
             if reach == 48:                                     # deep inside only what really looks like background
                 share = share * (1 - _step((x - bg_g).norm(dim=-1), 0.08, 0.20))
             shift = shift + sure[..., None] * (share[..., None] * (bg_p - through(bg_g, t, veil)) - shift)
-        y = y + float(haze) * shift
+        y = y + hazes[i] * shift
         fires.append(None)
         if fire > 0:
             soft_p, soft_y = _blur(flame_view(p), 1.5), _blur(flame_view(hazed), 4)
@@ -344,11 +376,20 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         y = _to_linear(y) if linear else y
         y = y.to(gen[i].device)
         out.append(y if gen[i].shape[-1] == 3 else torch.cat([y, gen[i][..., 3:].float()], dim=-1))
+    why = ("haze not applied%s - the new part is another subject than the old one (other colour, not only haze). Use "
+           "another haze_mode, or haze_match 0.")
     ok = ~np.isnan(fits[:, 0])
+    ok_haze = ok & np.array([s not in refused for s in shot.tolist()])
     span = lambda v, k=1.0, f="%.2f": (f + " to " + f) % (v.min() * k, v.max() * k)  # noqa: E731
-    haze_said = "%s in light" % span(fits[ok, 1:].mean(1), 1, "%.4f") if linear else "%s of 255" % span(fits[ok, 1:].mean(1), 255, "%.0f")
-    note = "plate air: contrast x%s, haze %s over %d frame(s), %d shot(s)" % (
-        span(fits[ok, 0]), haze_said, n, shot[-1] + 1)
+    if ok_haze.any():
+        veils = fits[ok_haze, 1:].mean(1)
+        haze_said = "%s in light" % span(veils, 1, "%.4f") if linear else "%s of 255" % span(veils, 255, "%.0f")
+        note = "plate air: contrast x%s, haze %s over %d frame(s), %d shot(s)" % (
+            span(fits[ok_haze, 0]), haze_said, int(sum(s not in refused for s in shot.tolist())), shot[-1] + 1)
+        if refused:
+            note += "; " + why % (" in shot(s) " + ", ".join(str(s + 1) for s in sorted(refused)))
+    else:
+        note = "plate air: " + why % ""
     if softness > 0:
         note += "; softened by %s px" % span(blurs[ok, 0], 1, "%.1f")
     if fire > 0:
