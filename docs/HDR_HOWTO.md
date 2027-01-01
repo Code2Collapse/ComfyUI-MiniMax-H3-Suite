@@ -81,7 +81,19 @@ Measured on synthetic pictures (CPU, 2027-01-01; error in 16-bit steps, 257 step
 | ACES | mean 0.1-0.6; 99.9 % of pixels under 14; worst pixel 942 (0.005 % of pixels above half an 8-bit code) | up to about 920 in very saturated colours: save ACES clips as **float32** |
 
 Time for one 4K frame: 1-5 s (sRGB, BT.1886) or 7-17 s (ACES; very colourful pictures take longest). ACES never shows pure black: code 0 comes back 14 steps higher.
-Not tested yet: a real H3 HDR render, and a look on a real HDR screen.
+
+Measured on a real film shot (3 frames, 768x768, fire in front of a head; the true light is the camera EXR):
+
+- The ACES movie of the shot, no render: median error at most 0.016 stops in every brightness band (decoded as sRGB it is 0.34-1.04 stops).
+  Seen through the view again: mean 0.02, worst pixel 2.2 codes of 255.
+- The same shot overexposed by 1.5 stops and clipped to 8 bit, with a real H3 HDR render: blown areas above white are 0.08 stops off (median),
+  0.56 without the render. Pixels outside the blown areas are bit-identical with and without it.
+- Overexposed by 3 stops (90 % of the picture blown) the render helps little: 1.4 stops off instead of 1.6.
+
+**Known limit:** where only some channels are blown (edges of flames), the colour can turn green in small patches. If the render shows
+another shape than the picture (other hair), its outline can show in the blown area. Look at both before delivery.
+
+Not tested yet: a look on a real HDR screen.
 
 ## What was tested, and what was not
 - Tested on this computer with made-up (synthetic) pictures: the curve round trip (error < 0.0001 relative from
