@@ -953,7 +953,10 @@ class MiniMaxH3_HDRSaveEXRSequence(io.ComfyNode):
                 io.Boolean.Input("undo_aces_view", default=False, optional=True,
                                  tooltip="Turn on when the SDR clip came from Nuke as ACES 'Output - Rec.709'. Brings "
                                          "the frames back to the light of the ACES plate; without it shadows are about "
-                                         "1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips."),
+                                         "1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips. "
+                                         "The input must be "
+                                         "linear light (for example from Gain Map Join); a 0..1 picture wired in directly "
+                                         "comes out far wrong: for that use Gain Map Join, match_sdr_scene, ACES view."),
             ],
             outputs=[io.String.Output("report", tooltip="Text: EXR frames written, precision, backend, output file "
                                                         "range, max value, NaN / inf and half-float saturation counts, "
