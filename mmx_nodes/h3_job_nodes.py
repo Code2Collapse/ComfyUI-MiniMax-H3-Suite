@@ -59,6 +59,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils import h3_constants as HC  # noqa: E402
 from mmx_utils import h3_job as J  # noqa: E402
 from mmx_utils import h3_job_actions as JA  # noqa: E402
+from mmx_utils import h3_job_frames as JF  # noqa: E402
 from mmx_utils._c2c_saved_setting import get as _c2c_setting  # noqa: E402
 from mmx_utils.h3_job_actions import apply_action  # noqa: E402
 from mmx_utils.h3_session import frame_stats  # noqa: E402
@@ -182,10 +183,11 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
                                tooltip="The job's frame rate, kept as an exact rate (23.976 = 24000/1001) and used "
                                        "for the final movie. Ignored when 'media' is connected (the plate's rate "
                                        "wins). The validator warns when it is not 24 (H3's rate).", extra_dict={'c2c_hide_if_linked': ['media']}),
-                io.Combo.Input("deliver_codec", options=["h264", "prores", "ffv1"], default="prores",
+                io.Combo.Input("deliver_codec", options=["h264", "prores", "ffv1", "exr"], default="prores",
                                tooltip="Codec of the final movie H3 Job Commit assembles in the job folder: h264 "
                                        "(.mp4, 8-bit, even size), prores (.mov, 10-bit, even size), ffv1 (.mkv, "
-                                       "10-bit)."),
+                                       "10-bit). exr: a folder with a half-float EXR sequence, a WAV and a manifest; "
+                                       "it also turns the EXR frame store on."),
                 C2C_VIDEO.Input("media", optional=True, tooltip="The source plate (edit tasks)."),
                 io.String.Input("prompt", default="", optional=True, multiline=True,
                                 tooltip="The job's prompt, shared by every segment: H3 Job Controller's prompt is "
@@ -202,6 +204,20 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
                                 tooltip="From H3 Shot Planner: the job becomes its shots (their length sets 'count'; "
                                         "each segment gets its shot's prompt, with 'prompt' above as a shared "
                                         "prefix). Cuts never carry context; dissolves cross-fade."),
+                # L9.700, appended last
+                io.Combo.Input("frame_store", options=list(JF.STORES), default=JF.STORE_PNG, optional=True,
+                               tooltip="How accepted frames are kept between segments. 16-bit PNG holds 0..1 and cuts "
+                                       "the rest (the Commit says how much). half-float EXR is for linear light: it keeps "
+                                       "values above 1 and below 0 for context, cross-fades and delivery, next to the "
+                                       "PNGs. It only keeps what it receives: a plain H3 decode ends at 1, real light "
+                                       "above white needs the H3 HDR nodes before the Commit. About 50 MB per 4K frame.",
+                               extra_dict={'c2c_show_if': {'deliver_codec': ['h264', 'prores', 'ffv1']}}),
+                io.Combo.Input("exr_colour_space", options=list(JF.SPACES), default=JF.SPACES[0], optional=True,
+                               tooltip="Colour of the delivered EXR sequence (deliver_codec exr only). The other choices "
+                                       "expect linear Rec.709 frames at the Commit, convert them and write the colour "
+                                       "tag: for Nuke with an ACES config choose ACEScg or ACES2065-1. The frames kept "
+                                       "per segment are never converted.",
+                               extra_dict={'c2c_show_if': {'deliver_codec': ['exr']}}),
             ],
             outputs=[io.String.Output("task_spec", tooltip="h3.task_spec v1")],
         )
@@ -210,7 +226,14 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
     def execute(cls, task=TASKS[0], first=-1, count=0, segment_frames=124, context=39, blend=0, lookbehind=0,
                 lookahead=0, seed=0, max_retries=2, approval=APPROVAL[0], auto_continue=True, max_auto_runs=100,
                 fps=24.0, deliver_codec="prores", media=None, prompt="", references="", shot_plan=None,
-                hold_head=0) -> io.NodeOutput:
+                hold_head=0, frame_store=JF.STORE_PNG, exr_colour_space=JF.SPACES[0]) -> io.NodeOutput:
+        for name, value, known in (("frame_store", frame_store, JF.STORES),
+                                   ("exr_colour_space", exr_colour_space, JF.SPACES)):
+            if value not in known:
+                raise ValueError(f"H3 Task Spec: {name} {value!r} is not known; choose one of: {', '.join(known)}.")
+        exr = frame_store == JF.STORE_EXR or deliver_codec == "exr"
+        if exr:
+            JF.check_ready(exr_colour_space if deliver_codec == "exr" else JF.SPACES[0])
         fps_ = _fps_fraction(fps)
         fingerprints = {"prompt": _sha(prompt), "references": _sha(references)}
         media_first, media_frames = 0, None
@@ -252,6 +275,8 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
             # not a fingerprint: an edited shot re-opens only its own segments (Job.set_plan compares plan entries)
             spec["shots"] = shots
         spec["hold_head"] = int(hold_head or 0)
+        if exr:                                                 # only then: a default job's spec stays what it was
+            spec["frame_store"], spec["exr_colour_space"] = "exr", exr_colour_space
         if media is not None:
             audio = audio_span(media.trimmed(start - media_first, start - media_first + n))
             if audio:
@@ -299,6 +324,9 @@ def validate_spec(spec: dict, media=None, has_model: bool | None = None, has_vae
                           f"({spec['media_first']}-{spec['media_first'] + len(media) - 1}).")
     elif spec["task"].startswith("edit"):
         errors.append("an edit task needs its source media - connect it to H3 Task Spec.")
+    if JF.wants_exr(spec) and spec["deliver_codec"] != "exr":
+        warnings.append(f"frames are kept as EXR but the {spec['deliver_codec']} movie ends at 1: light above white stays "
+                        "in the job folder only. Set deliver_codec to exr to deliver it.")
     if has_model is False:
         warnings.append("no model connected to the validator - the graph must load an H3 model before it samples.")
     if has_vae is False:
@@ -447,7 +475,9 @@ class MiniMaxH3_JobController(io.ComfyNode):
             outputs=[
                 C2C_VIDEO.Output("window", tooltip="The plate frames this segment generates over (edit tasks)."),
                 C2C_VIDEO.Output("track_window", tooltip="The same, with the tracking handles."),
-                io.Image.Output("context_images", tooltip="The accepted frames this segment continues from."),
+                io.Image.Output("context_images", tooltip="The accepted frames this segment continues from, in the "
+                                                          "colour they were committed in (the status says which). A job "
+                                                          "with EXR store gives linear light: convert it before the VAE."),
                 io.Int.Output("seed", tooltip="This attempt's seed: the spec's seed + segment id + 1000 per earlier "
                                               "attempt. Wire it to the sampler."),
                 io.Int.Output("frames", tooltip="Model frames of this segment (17k + 5)."),
@@ -504,8 +534,8 @@ class MiniMaxH3_JobController(io.ComfyNode):
             # every segment is accepted but the run that assembled died (crash, interrupt): finish it here - the Commit
             # will not run again, this run has no segment to hand it
             final = assemble(j, j.m["spec"])
-            j.complete({"video": final})
-            note = (note + "; " if note else "") + f"assembled {final}"
+            finish(j, final)
+            note = (note + "; " if note else "") + f"assembled {final}" + _assembly_note(j)
         alternate = ""
         if action == "generate alternate take" and not auto:
             # an extra take of an ACCEPTED segment, kept beside the chosen one (choose it later with "choose take")
@@ -535,6 +565,12 @@ class MiniMaxH3_JobController(io.ComfyNode):
         p = j.plan_of(sid)
         policy = "new seed" if seg["attempts"] else "first"
         seed = j.seed_for(sid, "new seed")
+        # before the attempt is opened: a refused frame or a full disk must not use up a retry, or a render
+        ctx = _context_frames(j, p) if p["context_frames"] else torch.zeros((1, 8, 8, 3))
+        size = JF.known_size(j) if JF.wants_exr(spec) else None
+        if size:
+            JF.check_space(j.root, JF.segment_bytes(accepted_slice(p)[1] + int(p.get("overlap_tail") or 0), *size),
+                           f"segment {sid}")
         att = j.begin(sid, seed=seed, inputs={"uses": ["plate", "prompt", "references"]},
                       changes="alternate take" if alternate else ("" if policy == "first" else "retry"),
                       alternate=bool(alternate))
@@ -566,7 +602,6 @@ class MiniMaxH3_JobController(io.ComfyNode):
                 rate_note = driving_rate_note(media, driving)
                 dwin = generation_window(driving, g0 - mf, g1 - mf, int(p.get("pad_head") or 0),
                                          int(p.get("pad_tail") or 0))
-        ctx = _context_frames(j, p) if p["context_frames"] else torch.zeros((1, 8, 8, 3))
         text = segment_prompt(spec, p)
         seg_json = {"job": j.m["name"], "job_path": j.path, "segment": sid, "attempt": att["n"], "seed": seed,
                     "plan": p, "controller": str(getattr(cls.hidden, "unique_id", None) or ""), "approval": spec["approval"],
@@ -580,7 +615,8 @@ class MiniMaxH3_JobController(io.ComfyNode):
                   + (f" ({note})" if note else "") + rate_note
                   + (" - context latent not handed on: the previous segment generated frames past its accepted end "
                      "(blend), so its latent's last steps would be out of step; the pixel context is used"
-                     if _latent_runs_past_accepted_end(j, p) else ""))
+                     if _latent_runs_past_accepted_end(j, p) else "")
+                  + (" - " + JF.context_note(spec) if p["context_frames"] and _context_is_exr(j, p) else ""))
         b = _blocked()
         return io.NodeOutput(win if win is not None else b, track if track is not None else b, ctx, seed,
                              int(p["model_frames"]), json.dumps(seg_json), status, text, _context_latent(j, p),
@@ -633,7 +669,14 @@ def _context_frames(j: J.Job, p: dict) -> torch.Tensor:
     want = frames[-int(p["context_frames"]):]
     if not want:
         return torch.zeros((1, 8, 8, 3))
-    return torch.stack([_read_png16(os.path.join(d, f)) for f in want])
+    frames_ = JF.Frames(j, _read_png16)
+    return torch.stack([frames_.read(os.path.join(d, f)) for f in want])
+
+
+def _context_is_exr(j: J.Job, p: dict) -> bool:
+    cf = p.get("context_from")
+    fr = _chosen_frames(j, int(cf)) if cf is not None else []
+    return bool(fr) and JF.Frames(j, _read_png16).has_exr(fr[-1])
 
 
 LATENT_FILE = "latent.safetensors"
@@ -1115,16 +1158,54 @@ def _assembly_frame(item, h: int, w: int) -> torch.Tensor:
     return (_read_png16(a)[:h, :w] * (1.0 - wb) + _read_png16(b)[:h, :w] * wb)
 
 
+def finish(j: J.Job, final: str) -> None:
+    """Record the delivery. An EXR sequence is a folder: its manifest (a file that hashes every frame) stands for it."""
+    exr = os.path.isdir(final)
+    j.m["outputs"].pop("video" if exr else "exr_manifest", None)     # of an earlier deliver_codec
+    j.complete({"exr_manifest": os.path.join(final, "manifest.json")} if exr else {"video": final})
+
+
+def _assembly_note(j: J.Job) -> str:
+    note = (j.m.get("assembly") or {}).get("note")
+    return f" ({note})" if note else ""
+
+
+def _sync(frames: int, fps: str, seconds: float | None) -> dict:
+    """What job.json says about a delivery: its length and how far its sound is off."""
+    rate = float(Fraction(fps))
+    off = (seconds - frames / rate) * rate if seconds is not None else None
+    return {"frames": frames, "fps": fps, "audio": seconds is not None,
+            "audio_seconds": round(seconds, 6) if seconds is not None else None,
+            "audio_offset_frames": round(off, 3) if off is not None else None,
+            "av_sync_ok": off is None or abs(off) < 1.0}
+
+
+def _assemble_exr(j: J.Job, spec: dict) -> str:
+    items = assembly_frames(j)
+    if not items:
+        raise ValueError("H3 Job Commit: nothing to assemble.")
+    wave, sr = _plate_audio(spec)
+    res = JF.deliver(j, spec, items, JF.Frames(j, _read_png16), wave, sr)
+    j.m["assembly"] = {**_sync(len(items), spec["fps"], res["samples"] / sr if wave is not None else None),
+                       "note": res["note"],
+                       "delivery": {"kind": "exr", "folder": os.path.basename(res["folder"]), "bytes": res["bytes"],
+                                    "colour_space": spec.get("exr_colour_space")}}
+    j.save()
+    return res["folder"]
+
+
 def assemble(j: J.Job, spec: dict) -> str:
-    """The final movie from every segment's chosen take, in plan order, streamed (8 frames in memory)."""
+    """The final movie (or EXR folder) from every segment's chosen take, in plan order, streamed (8 frames in memory)."""
     codec = spec.get("deliver_codec", "prores")
+    if codec == "exr":
+        return _assemble_exr(j, spec)
+    frames_, cut = JF.Frames(j, _read_png16), JF.Cut()
     ext = {"h264": ".mp4", "prores": ".mov", "ffv1": ".mkv"}[codec]
     out = os.path.join(j.root, f"{j.m['name']}{ext}")
     items = assembly_frames(j)
     if not items:
         raise ValueError("H3 Job Commit: nothing to assemble.")
-    first = _read_png16(items[0] if isinstance(items[0], str) else items[0][1])
-    h, w = int(first.shape[0]), int(first.shape[1])
+    w, h = frames_.size(items[0] if isinstance(items[0], str) else items[0][1])
     if codec != "ffv1":
         w, h = w - w % 2, h - h % 2
     part = out + ".partial" + ext
@@ -1135,7 +1216,11 @@ def assemble(j: J.Job, spec: dict) -> str:
         with StreamWriter(part, fps, w, h, codec=codec, ten_bit=codec != "h264", **akw) as wr:
             for i in range(0, len(items), 8):
                 _c2c_interrupt_check()  # L9.525 Stop button
-                wr.write(torch.stack([_assembly_frame(it, h, w) for it in items[i:i + 8]]))
+                batch = torch.stack([frames_.item(it)[:h, :w] if frames_.recorded else _assembly_frame(it, h, w)
+                                     for it in items[i:i + 8]])
+                if frames_.recorded:
+                    cut.add(batch)
+                wr.write(batch)
             samples = wr.write_audio(wave) if wave is not None else 0
     except BaseException:
         # L9.525: Stop (InterruptProcessingException is a BaseException) or a failed encode. The with-block has
@@ -1145,12 +1230,11 @@ def assemble(j: J.Job, spec: dict) -> str:
             os.remove(part)
         raise
     os.replace(part, out)
-    seconds = samples / sr if wave is not None else None
-    off_frames = (seconds - len(items) / float(fps)) * float(fps) if seconds is not None else None
-    j.m["assembly"] = {"frames": len(items), "fps": spec["fps"], "audio": wave is not None,
-                       "audio_seconds": round(seconds, 6) if seconds is not None else None,
-                       "audio_offset_frames": round(off_frames, 3) if off_frames is not None else None,
-                       "av_sync_ok": off_frames is None or abs(off_frames) < 1.0}
+    j.m["assembly"] = _sync(len(items), spec["fps"], samples / sr if wave is not None else None)
+    if frames_.recorded:                                        # linear frames: say what an integer movie does to them
+        j.m["assembly"]["note"] = (f"the {codec} movie shows the linear values as they are, without a view curve"
+                                   + (f", and {cut.text()}" if cut.pixels else "") + ". The EXR frames keep everything; "
+                                   "deliver_codec exr delivers them")
     j.save()
     return out
 
@@ -1167,8 +1251,10 @@ def _plate_audio(spec: dict):
     return wave[0].float(), int(la["sample_rate"])
 
 
-def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, latent) -> dict:
-    """Keep an attempt's accepted frames (16-bit PNG per global frame), its tail and its latent; returns its outputs."""
+def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, latent,
+                  notes: list[str]) -> dict:
+    """Keep an attempt's accepted frames (16-bit PNG per global frame, with the EXR store also half-float EXR), its tail
+    and its latent; returns its outputs. ``notes`` gets what the person must know about the values."""
     d = _attempt_dir(j, sid, n)
     os.makedirs(d, exist_ok=True)
     a0, a1 = p["accepted"]
@@ -1177,19 +1263,35 @@ def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, lat
     if keep.shape[0] != a1 - a0:
         raise ValueError(f"H3 Job Commit: segment {sid} must cover frames {a0}-{a1 - 1}, the images give "
                          f"{keep.shape[0]} of {a1 - a0} (generate {p['model_frames']} frames).")
+    tail = images[off + (a1 - a0): off + (a1 - a0) + int(p.get("overlap_tail") or 0)]
+    exr, cut = JF.wants_exr(j.m["spec"]), JF.Cut()
+    if exr:
+        JF.check_space(d, JF.segment_bytes(keep.shape[0] + tail.shape[0], keep.shape[2], keep.shape[1]),
+                       f"segment {sid}")
+        JF.clear_attempt(d)
+    else:
+        JF.forget(d)
     for k in range(keep.shape[0]):
+        cut.add(keep[k])
         _write_png16(os.path.join(d, f"frame_{a0 + k:07d}.png"), keep[k])
     # the frames generated past the accepted end (blend / dissolve tail): the assembly cross-fades the next
     # segment's first overlap_head frames with them
-    tail = images[off + (a1 - a0): off + (a1 - a0) + int(p.get("overlap_tail") or 0)]
     if tail.shape[0]:
         os.makedirs(os.path.join(d, "tail"), exist_ok=True)
         for k in range(tail.shape[0]):
+            cut.add(tail[k])
             _write_png16(os.path.join(d, "tail", f"frame_{a1 + k:07d}.png"), tail[k])
     digest = hashlib.sha256("".join(J.sha256_file(os.path.join(d, f))
                                     for f in sorted(os.listdir(d)) if f.endswith(".png")).encode()).hexdigest()
     outputs = {"frames_dir": d, "frames": int(keep.shape[0]), "frames_sha256": digest,
                "tail_frames": int(tail.shape[0])}
+    if exr:
+        more, note = JF.save_attempt(d, keep, tail, a0)
+        outputs.update(more)
+        notes.append(f"segment {sid}: {note}")
+    elif cut.pixels:
+        notes.append(f"WARNING: segment {sid}: {cut.text()}, because 16-bit PNG holds nothing outside it. Set "
+                     "frame_store to half-float EXR in H3 Task Spec to keep that light")
     if latent is not None:
         outputs["latent"] = save_latent(d, latent)
     return outputs
@@ -1209,7 +1311,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
                     io.Image.Input("images",
                                    tooltip="The whole model window. The accepted frames (and the blend tail) are saved "
                                            "as 16-bit PNGs frame_<global>.png in output/h3_jobs/<job>/segments/"
-                                           "seg_NNNN_aNN/; too few frames is an error."),
+                                           "seg_NNNN_aNN/ (with the EXR store also as half-float .exr; give "
+                                           "it linear light); too few frames is an error."),
                     io.String.Input("qc_report", default="", optional=True, force_input=True,
                                     tooltip="H3 QC Gate's qc_report. Empty = a pass. Used only by decision auto."),
                     io.Combo.Input("decision", options=list(DECISIONS), default=DECISIONS[0],
@@ -1226,7 +1329,9 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
                                                           "next segment, auto runs, path of job.json."),
                      io.String.Output("final_path", tooltip="Path of the assembled movie (output/h3_jobs/<job>/<job>"
                                                             ".mov / .mp4 / .mkv, with the plate's sound when it has "
-                                                            "any) once every segment is accepted; empty until then.")],
+                                                            "any) once every segment is accepted; empty until then. "
+                                                            "With deliver_codec exr: the folder <job>_exr (EXR sequence, "
+                                                            "WAV, manifest.json).")],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo],
             is_output_node=True,
         )
@@ -1257,7 +1362,7 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
         notes = []
         if choice in ("accept", "review"):
             a0, a1 = p["accepted"]
-            outputs = _save_attempt(j, sid, n, p, images, latent)
+            outputs = _save_attempt(j, sid, n, p, images, latent, notes)
             if seg.get("alternate"):                            # kept as a named take; nothing else moves
                 j.accept(sid, outputs, take=seg["alternate"])
                 notes.append(f"segment {sid}: take '{seg['alternate']}' kept beside the chosen one")
@@ -1273,7 +1378,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
                            max_retries=int(spec.get("max_retries", 2)))
             if res == "review":                                 # a person decides now: keep the pictures to look at
                 try:
-                    j.seg(sid)["attempts"][-1]["outputs"] = J._with_hashes(_save_attempt(j, sid, n, p, images, latent))
+                    j.seg(sid)["attempts"][-1]["outputs"] = J._with_hashes(
+                        _save_attempt(j, sid, n, p, images, latent, notes))
                     j.save()
                 except ValueError as exc:                       # too few frames: nothing to approve, only to reject
                     notes.append(str(exc))
@@ -1285,8 +1391,8 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
         final = ""
         if j.state == "ASSEMBLING":
             final = assemble(j, spec)
-            j.complete({"video": final})
-            notes.append(f"job complete: {final}")
+            finish(j, final)
+            notes.append(f"job complete: {final}" + _assembly_note(j))
         msg = auto_continue(j, spec, seg, getattr(cls.hidden, "prompt", None),
                             getattr(cls.hidden, "extra_pnginfo", None))
         if msg:
@@ -1682,6 +1788,9 @@ class MiniMaxH3_SubjectMemory(io.ComfyNode):
             "image, or leave 'anchors' unconnected for prompt-only shots.")
         notes = "; ".join(mem["notes"]) or (f"{len(mem['identity'])} identity image(s), {len(mem['examples'])} "
                                             f"approved frame(s) from scene {(mem['scene'] or 0) + 1}")
+        if mem["examples"] and JF.wants_exr(j.m.get("spec") or {}):
+            notes += ("; this job keeps linear light: approved frames come from the PNGs, linear and cut at 1 - convert "
+                      "them to sRGB before a reference input")
         if approved:
             notes += f"; {len(approved)} approved anchor(s) added after the identity images"
         if mem["examples"] and track is None:

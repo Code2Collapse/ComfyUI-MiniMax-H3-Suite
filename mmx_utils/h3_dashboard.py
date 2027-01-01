@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from . import h3_job as J
 from . import h3_job_actions as A
+from . import h3_job_frames as F
 from . import h3_job_media as M
 
 LOG = logging.getLogger("MiniMaxH3.Dashboard")
@@ -111,7 +112,8 @@ def open_job(base: str, name: str) -> J.Job:
 
 def _list_row(job: J.Job) -> dict:
     s = job.summary()
-    return {"name": job.m.get("name"), "job_id": job.m.get("job_id"), "state": job.state,
+    store = F.store_view(job)                                   # only for a job with the EXR store (L9.700)
+    return {**({"store": store} if store else {}), "name": job.m.get("name"), "job_id": job.m.get("job_id"), "state": job.state,
             "created": job.m.get("created"), "updated": job.m.get("updated"), "segments": s["segments"],
             "by_status": s["by_status"], "next": s["next"], "auto_runs": s["auto_runs"], "token": job.state_token()}
 
@@ -215,7 +217,9 @@ def job_view(job: J.Job) -> dict:
     bank = M.bank_view(root)
     summary = job.summary()
     summary.pop("path", None)
+    store = F.store_view(job)
     return {
+        **({"store": store} if store else {}),
         "name": m.get("name"), "job_id": m.get("job_id"), "state": job.state, "created": m.get("created"),
         "updated": m.get("updated"), "paused_from": m.get("paused_from"), "current": m.get("current"),
         "summary": summary,
@@ -317,12 +321,12 @@ def add_routes(routes, base_fn: Callable[[], str | None] = _default_base, post: 
             LOG.warning("H3 dashboard view of %s failed: %s", name, exc)
             return web.json_response({"error": f"job {name!r} could not be shown"}, status=422)
 
-    async def _picture(path: str | None, request):
+    async def _picture(path: str | None, request, linear: bool = False):
         if path is None:
             return web.json_response({"error": "no such picture"}, status=404)
         try:
             width = int(request.rel_url.query.get("w", "240"))
-            data = await asyncio.get_running_loop().run_in_executor(None, M.thumb, path, width)
+            data = await asyncio.get_running_loop().run_in_executor(None, M.thumb, path, width, linear)
         except (OSError, ValueError):
             return web.json_response({"error": "the picture could not be read"}, status=422)
         # the page puts the frames' hash in ?v=, so a kept copy can never be out of date
@@ -347,7 +351,8 @@ def add_routes(routes, base_fn: Callable[[], str | None] = _default_base, post: 
         except ValueError:
             return web.json_response({"error": "seg, attempt and i must be whole numbers"}, status=400)
         files = M.frame_files(root, seg, attempt) if root and min(seg, attempt, i) >= 0 else []
-        return await _picture(files[i] if i < len(files) else None, request)
+        path = files[i] if i < len(files) else None
+        return await _picture(path, request, path is not None and F.is_linear(os.path.dirname(path)))
 
     @routes.get(ROUTE_REF)
     async def _mmx_h3_ref(request):

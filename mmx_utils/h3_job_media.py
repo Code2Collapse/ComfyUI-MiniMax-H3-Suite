@@ -32,11 +32,12 @@ def frame_files(root: str, seg: int, attempt: int) -> list[str]:
         return []
 
 
-def thumb(path: str, width: int) -> bytes:
-    """``path`` (PNG, 8 or 16 bit) as a JPEG at most ``width`` pixels wide."""
+def thumb(path: str, width: int, linear: bool = False) -> bytes:
+    """``path`` (PNG, 8 or 16 bit) as a JPEG at most ``width`` pixels wide. ``linear``: the PNG holds linear light (a job
+    with the EXR store, L9.700) and gets the sRGB curve, or it would look much too dark."""
     width = max(THUMB_MIN, min(THUMB_MAX, int(width)))
     st = os.stat(path)
-    key = (path, st.st_mtime_ns, st.st_size, width)
+    key = (path, st.st_mtime_ns, st.st_size, width, bool(linear))
     with _cache_lock:
         if key in _cache:
             _cache.move_to_end(key)
@@ -53,7 +54,11 @@ def thumb(path: str, width: int) -> bytes:
         h, w = img.shape[:2]
         if w > width:
             img = cv2.resize(img, (width, max(1, round(h * width / w))), interpolation=cv2.INTER_AREA)
-        if img.dtype == np.uint16:
+        if linear:
+            x = img.astype(np.float32) / (65535.0 if img.dtype == np.uint16 else 255.0)
+            x = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.maximum(x, 0.0031308) ** (1 / 2.4) - 0.055)
+            img = np.rint(x * 255.0).astype(np.uint8)
+        elif img.dtype == np.uint16:
             img = np.rint(img.astype(np.float32) / 257.0).astype(np.uint8)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not ok:
