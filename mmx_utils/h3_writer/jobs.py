@@ -232,7 +232,8 @@ class _Live:
 
 def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_provider=None,
         host: Host | None = None) -> str:
-    """Returns the line for the node's report. Raises only ComfyUI's Stop."""
+    """Returns the line for the node's report. Raises only ComfyUI's own Stop; the window's Stop ends the job normally,
+    so the queue does not show a stopped job as failed (the job's queue entry holds nothing else to run)."""
     host = host or Host()
     job_id, _ = C.parse_job(window_job)
     try:
@@ -241,9 +242,12 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
         raise WriterError("This writing job is not known any more (ComfyUI was restarted). Press Write again in the "
                           "window.") from None
 
+    window_stop: list[BaseException] = []
+
     def look() -> None:
         if job.stop.is_set():
-            raise host.stop_exception()
+            window_stop.append(host.stop_exception())
+            raise window_stop[-1]
         if check_interrupt is not None:
             check_interrupt()
     with job.lock:
@@ -277,8 +281,10 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
         job.finish("failed", Problem("internal", f"The writer failed ({type(e).__name__}). ComfyUI's log has the details.",
                                      "", "retry", "Try again"))
         return "window job: failed"
-    except BaseException:                           # ComfyUI's Stop
+    except BaseException as e:                      # a Stop: the window's own, or ComfyUI's
         job.finish("cancelled", Problem("cancelled", "You stopped it.", "", "retry", "Write again"))
+        if any(e is w for w in window_stop):
+            return "window job: cancelled"
         raise
     finally:
         live.send(done=True)
