@@ -276,7 +276,9 @@ class MiniMaxH3_TaskSpec(io.ComfyNode):
             spec["shots"] = shots
         spec["hold_head"] = int(hold_head or 0)
         if exr:                                                 # only then: a default job's spec stays what it was
-            spec["frame_store"], spec["exr_colour_space"] = "exr", exr_colour_space
+            # for a movie the widget is hidden: a value left in it must not count
+            spec["frame_store"] = "exr"
+            spec["exr_colour_space"] = exr_colour_space if deliver_codec == "exr" else JF.SPACES[0]
         if media is not None:
             audio = audio_span(media.trimmed(start - media_first, start - media_first + n))
             if audio:
@@ -616,7 +618,7 @@ class MiniMaxH3_JobController(io.ComfyNode):
                   + (" - context latent not handed on: the previous segment generated frames past its accepted end "
                      "(blend), so its latent's last steps would be out of step; the pixel context is used"
                      if _latent_runs_past_accepted_end(j, p) else "")
-                  + (" - " + JF.context_note(spec) if p["context_frames"] and _context_is_exr(j, p) else ""))
+                  + _context_note(j, p, spec))
         b = _blocked()
         return io.NodeOutput(win if win is not None else b, track if track is not None else b, ctx, seed,
                              int(p["model_frames"]), json.dumps(seg_json), status, text, _context_latent(j, p),
@@ -673,10 +675,11 @@ def _context_frames(j: J.Job, p: dict) -> torch.Tensor:
     return torch.stack([frames_.read(os.path.join(d, f)) for f in want])
 
 
-def _context_is_exr(j: J.Job, p: dict) -> bool:
+def _context_note(j: J.Job, p: dict, spec: dict) -> str:
     cf = p.get("context_from")
-    fr = _chosen_frames(j, int(cf)) if cf is not None else []
-    return bool(fr) and JF.Frames(j, _read_png16).has_exr(fr[-1])
+    fr = _chosen_frames(j, int(cf)) if cf is not None and p["context_frames"] else []
+    note = JF.context_note(spec, int(cf), JF.Frames(j, _read_png16).has_exr(fr[-1])) if fr else ""
+    return " - " + note if note else ""
 
 
 LATENT_FILE = "latent.safetensors"

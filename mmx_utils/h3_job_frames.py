@@ -261,7 +261,11 @@ class Frames:
         return int(im.shape[1]), int(im.shape[0])
 
 
-def context_note(spec: dict) -> str:
+def context_note(spec: dict, seg: int, from_exr: bool) -> str:
+    """What the Controller says about context_images; empty for a job that only knows PNG."""
+    if not from_exr:
+        return (f"WARNING: context_images come from 16-bit PNG, because segment {seg} was kept before the EXR store was "
+                f"on: light above 1 is already cut. Generate segment {seg} again to get it") if wants_exr(spec) else ""
     known = (spec.get("exr_colour_space") or HA.SAVE_AS_IS) != HA.SAVE_AS_IS
     return ("context_images are " + ("linear Rec.709 light" if known else "linear light, as it was committed")
             + ", read from EXR and not cut at 1: convert them to what the VAE was trained on before you encode them")
