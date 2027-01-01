@@ -1090,7 +1090,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                                 resize_image=_resize_image, resize_mask=_resize_mask, device=dev, air=air,
                                                 scene_linear=light),
                 device=_lock_device(original_images), label="H3 Subject Uncrop colour lock")
-            report = f"{ledger_report(ledger, protect)}\n{lock_report(info, s, cropped_masks is not None)}"
+            report = f"{ledger_report(ledger, protect, cropped_masks is not None)}\n{lock_report(info, s, cropped_masks is not None)}"
             out, report = add_skin(out, report)
             report = add_banner(report)
             return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")),
@@ -1109,7 +1109,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         )
         for row, cut in zip(ledger, margins or []):              # put back before the haze step, still worth saying
             row["vae_margins_restored"] = cut
-        report = ledger_report(ledger, protect)
+        report = ledger_report(ledger, protect, cropped_masks is not None)
         out, report = add_skin(out, report)
         report = add_banner(report)                             # L9.447: was only in the log
         return io.NodeOutput(out, report, json.dumps(ledger, separators=(",", ":")), out, ui={"text": [report]})

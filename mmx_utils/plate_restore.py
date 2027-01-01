@@ -868,7 +868,7 @@ def protected_paste_frames(cropped_images: torch.Tensor, original_images: torch.
     return out, ledger
 
 
-def ledger_report(ledger: list[dict], mode: str) -> str:
+def ledger_report(ledger: list[dict], mode: str, masked: bool = False) -> str:
     if not ledger:
         return "No frames."
     n = len(ledger)
@@ -891,7 +891,7 @@ def ledger_report(ledger: list[dict], mode: str) -> str:
         m = fixed[0]["vae_margins_restored"]
         lines.append(f"  {len(fixed)} frame(s) came back from the VAE cut to a multiple of 16 (left/top/right/bottom "
                      f"{m[0]}/{m[1]}/{m[2]}/{m[3]} px): put back in place from the plate - no stretch, no offset.")
-    if mode == "feathered box":
+    if mode == "feathered box" and not masked:
         lines.append("  Note: the whole box is pasted (feathered at its border) - background inside the box comes "
                      "from the model. 'exact outside mask' keeps every pixel outside the mask.")
     return "\n".join(lines)
