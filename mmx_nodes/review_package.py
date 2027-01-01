@@ -7,7 +7,11 @@ Builds a review folder for a shot version, inside ComfyUI's output folder:
 * a contact sheet (also the node's IMAGE output): original | generated (| difference) per selected frame, with the
   frame number / timecode burned in when asked;
 * an A | B side-by-side movie of the whole compared range (streamed, one chunk in memory);
-* a JSON manifest (``h3.review_package`` v1) listing every file with its sha256.
+* a JSON manifest (``h3.review_package`` v1) listing every file with its sha256;
+* on request bad_frames.txt and bad_frames.nk: the frames that failed QC, then the highest difference scores.
+
+A linear plate is converted once, where the frames are read, so every picture, label, heatmap and the movie show it
+through the same view (L9.700).
 
 Original node, GPL-3.0. Design: docs/evidence/A21/phase1/DESIGN_slices7_10.md in the workspace.
 """
@@ -17,7 +21,9 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import os
+import re
 import sys
 import time
 from fractions import Fraction
@@ -51,6 +57,11 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils.output_wired import output_is_wired  # noqa: E402
 
+from mmx_utils import ocio_bridge  # noqa: E402
+from mmx_utils.color_space import linear_to_srgb  # noqa: E402
+from mmx_vendor.c2c_core.video import source_meta as SM  # noqa: E402
+from mmx_vendor.c2c_core.video.media import source_numbers  # noqa: E402
+from mmx_vendor.c2c_core.video.sequence import grid_step  # noqa: E402
 from mmx_vendor.c2c_core.video.writer import StreamWriter  # noqa: E402
 
 from .media_window import C2C_VIDEO  # noqa: E402
@@ -58,9 +69,17 @@ from .segment_io import job_folder  # noqa: E402
 from .sequence_diff import _heat, _Source, compare_chunk  # noqa: E402
 
 WHO = "H3 Review Package"
+LOG = logging.getLogger(__name__)
 CONTRACT = "h3.review_package"
 THUMB_W = 256
 AB_SIDE_MAX = 960
+VIEW_AS_IS, VIEW_SRGB, VIEW_ACES = "as is", "sRGB curve", "ACES 2.0 SDR (Rec.709)"
+VIEWS = [VIEW_AS_IS, VIEW_SRGB, VIEW_ACES]
+VIEW_SPACES = {"linear Rec.709": "Linear Rec.709 (sRGB)", "ACEScg": "ACEScg", "ACES2065-1": "ACES2065-1"}   # -> OCIO
+ACES_DISPLAY, ACES_VIEW = "sRGB - Display", "ACES 2.0 - SDR 100 nits (Rec.709)"
+TC_NUMBER, TC_CLIP, TC_START = "frame number", "from the clip", "start timecode"
+CUT_ABOVE = 1.0 + 0.5 / 255.0     # below half an 8-bit step over white nothing visible is lost
+WORST_COUNT = 10
 
 
 def _sha256(path: Path) -> str:
@@ -106,6 +125,169 @@ def _tc(frame: int, fps: Fraction) -> str:
     m, ss = divmod(s, 60)
     hh, mm = divmod(m, 60)
     return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+
+class _View:
+    """Converts the frames for the eye and remembers the highest value of each side, to say what was cut."""
+
+    def __init__(self, view: str, space: str):
+        if view not in VIEWS:
+            raise ValueError(f"{WHO}: unknown view {view!r}. Choose one of: {', '.join(VIEWS)}.")
+        if view != VIEW_AS_IS and space not in VIEW_SPACES:
+            raise ValueError(f"{WHO}: unknown view_space {space!r}. Choose one of: {', '.join(VIEW_SPACES)}.")
+        self.view, self.space = view, space
+        self.peak = {"original": 0.0, "generated": 0.0}
+        if view == VIEW_ACES or (view == VIEW_SRGB and space != "linear Rec.709"):
+            # one pixel now: a missing OpenColorIO must stop the node before it writes a folder
+            try:
+                self._frame(torch.full((1, 1, 3), 0.18))
+            except Exception as exc:  # noqa: BLE001 - every cause ends in the same refusal, with the cause named
+                raise ValueError(
+                    f"{WHO}: view '{view}' from {space} needs OpenColorIO with the ACES 2.0 config, and that does not "
+                    f"work here ({exc}). Install opencolorio 2.5 or newer, or choose view 'as is', or 'sRGB curve' "
+                    "with view_space 'linear Rec.709'. No other look was used instead.") from exc
+
+    def _frame(self, f: torch.Tensor) -> torch.Tensor:
+        if self.view == VIEW_ACES:
+            return torch.from_numpy(ocio_bridge.apply_display_transform(f.numpy(), VIEW_SPACES[self.space],
+                                                                        ACES_DISPLAY, ACES_VIEW)).clamp(0, 1)
+        if self.space != "linear Rec.709":
+            f = torch.from_numpy(ocio_bridge.apply_colorspace_transform(f.numpy(), VIEW_SPACES[self.space],
+                                                                        VIEW_SPACES["linear Rec.709"]))
+        return linear_to_srgb(f.clamp(0, 1))
+
+    def read(self, source: _Source, side: str, positions: list[int]) -> torch.Tensor:
+        """The raw frames; ``show`` converts them (after a resize, which belongs in linear light)."""
+        x = source.read(positions)
+        self.peak[side] = max(self.peak[side], float(torch.nan_to_num(x, nan=0.0, posinf=float("inf")).max()))
+        return x
+
+    def show(self, x: torch.Tensor) -> torch.Tensor:
+        if self.view == VIEW_AS_IS:
+            return x
+        out = []
+        for f in x:
+            _c2c_interrupt_check()
+            out.append(self._frame(f))
+        return torch.stack(out)
+
+    def warnings(self) -> list[str]:
+        out = []
+        over = {k: v for k, v in self.peak.items() if v > CUT_ABOVE}
+        for side, v in over.items():
+            if self.view == VIEW_AS_IS:
+                out.append(f"{side}: the frames hold values above 1 (highest {v:.4g}). View is 'as is', so they are cut "
+                           "to white in every picture. If this is a linear plate, choose a view.")
+            elif self.view == VIEW_SRGB:
+                out.append(f"{side}: the frames hold values above 1 (highest {v:.4g}). 'sRGB curve' cuts them to white; "
+                           f"'{VIEW_ACES}' rolls them off.")
+        if self.view != VIEW_AS_IS and len(over) == 1:
+            side = next(iter(over))
+            other = "generated" if side == "original" else "original"
+            out.append(f"Only {side} goes above 1; {other} stops at {self.peak[other]:.4g}. The same view was used for "
+                       f"both. If {other} is an ordinary display picture, it is shown wrong here: convert it to "
+                       f"{self.space} first.")
+        return out
+
+
+def _start_tc(text: str, base: int) -> int:
+    """A typed HH:MM:SS:FF as a frame count. Drop-frame text is refused: counted as non-drop it would drift."""
+    s = str(text or "").strip()
+    if ";" in s or "." in s:
+        raise ValueError(f"{WHO}: start_timecode {s!r} is drop-frame (; or .). Only non-drop HH:MM:SS:FF is counted "
+                         "here. Use ':' everywhere, or take the timecode from the clip.")
+    m = re.fullmatch(r"(\d{2}):(\d{2}):(\d{2}):(\d{2})", s)
+    if not m:
+        raise ValueError(f"{WHO}: start_timecode {s!r} is not HH:MM:SS:FF, for example 01:00:10:00.")
+    hh, mm, ss, ff = map(int, m.groups())
+    if hh > 23 or mm > 59 or ss > 59 or ff >= base:
+        raise ValueError(f"{WHO}: start_timecode {s!r} does not exist at {base} frames per second "
+                         f"(hours 00-23, minutes and seconds 00-59, frames 00-{base - 1:02d}).")
+    return ((hh * 60 + mm) * 60 + ss) * base + ff
+
+
+def _clock(mode: str, start: str, media, numbers: list[int], rate: Fraction):
+    """(position -> timecode text, warning or ""). A clip that skips frames still counts real source time."""
+    def by_number(p):
+        return _tc(numbers[p] if numbers[p] >= 0 else p, rate)
+
+    if mode == TC_NUMBER:
+        return by_number, ""
+    if mode not in (TC_CLIP, TC_START):
+        raise ValueError(f"{WHO}: unknown timecode_source {mode!r}. Choose one of: {TC_NUMBER}, {TC_CLIP}, {TC_START}.")
+    rec = SM.record(media, media) if media is not None else {}
+    exact = bool(rec.get("exact"))
+    source_fps = float(rate * grid_step(numbers)) if exact else float(rate)
+    if mode == TC_START:
+        steady = exact and rec["step"] > 0
+        first = _start_tc(start, SM.tc_base(source_fps if steady else float(rate)))
+        if steady:
+            return lambda p: SM.frames_to_tc(first + numbers[p] - numbers[0], source_fps), ""
+        return lambda p: SM.frames_to_tc(first + p, float(rate)), ""
+    if media is None:
+        why = "original is an IMAGE batch, which carries no timecode"
+    elif not exact:
+        why = "the original clip was retimed, skips frames unevenly or has black frames, so its timecode does not fit"
+    elif not rec.get("source_timecode"):
+        why = "the original clip has no timecode"
+    else:
+        tc, n0 = rec["source_timecode"], source_numbers(media)[0]
+        return lambda p: SM.tc_add(tc, numbers[p] - n0, source_fps), ""
+    return by_number, f"Timecode from the clip: {why}. The timecode shown is counted from the frame number instead."
+
+
+def _bad_frames(title: str, qcs: dict, n: int, numbers: list[int], tc, difference: str, scores) -> tuple[str, str, dict]:
+    """(text file, Nuke script, manifest entry). Failed QC and high scores stay apart: the score has no limit."""
+    failed = [p for p in qcs["failed_frames"] if 0 <= p < n]
+    outside = [p for p in qcs["failed_frames"] if not 0 <= p < n]
+    worst = sorted(((s, p) for p, s in scores.items() if s > 1e-6), key=lambda t: (-t[0], t[1]))[:WORST_COUNT]
+
+    def number(p):
+        return numbers[p] if numbers[p] >= 0 else p
+
+    def row(p, last):
+        return f"{p:>8}  {number(p):>8}  {tc(p):<11}  {last}"
+
+    head = f"{'position':>8}  {'frame':>8}  {'timecode':<11}  "
+    lines = [f"H3 Review Package: bad frames of {' '.join(str(title).split())}", f"{n} frames compared", "",
+             f"PART 1: FAILED QC ({len(failed)} frames)"]
+    if failed:
+        lines.append(head + "failed checks")
+        lines += [row(p, ", ".join(" ".join(c["name"].split()) for c in qcs["checks"] if not c["ok"] and p in c["frames"]))
+                  for p in failed]
+    elif qcs["verdict"] == "none":
+        lines.append("No QC result was connected, so no frame was judged.")
+    elif qcs["verdict"] == "fail":
+        lines.append("QC failed, but it named no frame of this range.")
+    else:
+        lines.append("QC passed.")
+    if outside:
+        lines.append(f"QC also named positions outside this range (0-{n - 1}): {', '.join(map(str, outside))}")
+    lines += ["", f"PART 2: HIGHEST DIFFERENCE SCORE ({len(worst)} frames). Highest score, not a fail."]
+    if worst:
+        lines.append(head + f"{difference} score (all {n} frames measured)")
+        lines += [row(p, f"{s:.4f}") for s, p in worst]
+    else:
+        lines.append("difference is 'none', so nothing was measured." if difference == "none" else "No frame differs.")
+
+    def curve(values):
+        """A Nuke key only where the value changes, held until the next one."""
+        known = dict(values)
+        keys = {min(map(number, range(n))): 0}
+        keys.update({f + 1: 0 for f in known})
+        keys.update(known)
+        return "{{curve K " + " ".join(f"x{f} {v:g}" for f, v in sorted(keys.items())) + "}}"
+
+    fail_keys, score_keys = [(number(p), 1) for p in failed], [(number(p), round(s, 4)) for s, p in worst]
+    nk = "\n".join([
+        "NoOp {", " name H3_BadFrames",
+        f' label "failed QC: {len(failed)}\\nhighest score, not a fail: {len(worst)}"',
+        ' addUserKnob {20 bad_frames l "Bad frames"}',
+        ' addUserKnob {7 failed_qc l "failed QC" R 0 1}', f" failed_qc {curve(fail_keys)}",
+        ' addUserKnob {7 highest_score l "highest score, not a fail" R 0 1}', f" highest_score {curve(score_keys)}",
+        "}", ""])
+    return "\n".join(lines) + "\n", nk, {"failed_qc": failed, "failed_outside_range": outside,
+                                         "highest_score_not_a_fail": [{"frame": p, "score": round(s, 6)} for s, p in worst]}
 
 
 def _json_or_none(raw: str):
@@ -248,6 +430,30 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                                          "frames).", extra_dict={'c2c_section': 'Output'}),
                 io.Boolean.Input("ab_movie", default=True, tooltip="Write the A | B side-by-side movie (h264).", extra_dict={'c2c_section': 'Output'}),
                 io.Float.Input("fps", default=24.0, min=1.0, max=240.0, tooltip="For IMAGE inputs and timecodes.", extra_dict={'c2c_hide_if_linked': ['original']}),
+                # L9.700. Optional keeps them after every older widget and lets older API prompts run without them.
+                io.Combo.Input("view", options=VIEWS, default=VIEW_AS_IS, optional=True,
+                               tooltip="How both versions are shown, in every picture, heatmap and the movie. as is: no "
+                                       "change, right for ordinary pictures. For a linear plate choose 'sRGB curve' "
+                                       "(cuts above 1 to white) or 'ACES 2.0 SDR (Rec.709)' (rolls highlights off; "
+                                       "needs OpenColorIO). Original and generated must both be in view_space. Only "
+                                       "the review is converted, never your clip.", extra_dict={'c2c_section': 'View'}),
+                io.Combo.Input("view_space", options=list(VIEW_SPACES), default="linear Rec.709", optional=True,
+                               tooltip="The linear space both versions are in. It is not guessed.",
+                               extra_dict={'c2c_section': 'View', 'c2c_show_if': {'view': [VIEW_SRGB, VIEW_ACES]}}),
+                io.Combo.Input("timecode_source", options=[TC_NUMBER, TC_CLIP, TC_START], default=TC_NUMBER,
+                               optional=True,
+                               tooltip="frame number: counted from the frame number. from the clip: the timecode stored "
+                                       "in 'original'; if it has none the page says so and the frame number is used. "
+                                       "start timecode: the first compared frame gets start_timecode.",
+                               extra_dict={'c2c_section': 'View'}),
+                io.String.Input("start_timecode", default="", optional=True,
+                                tooltip="HH:MM:SS:FF of the first compared frame, e.g. 01:00:10:00. Non-drop only.",
+                                extra_dict={'c2c_section': 'View', 'c2c_show_if': {'timecode_source': [TC_START]}}),
+                io.Boolean.Input("bad_frames_list", default=False, optional=True,
+                                 tooltip="Write bad_frames.txt and bad_frames.nk (a Nuke node with a key on each frame): "
+                                         "first the frames that failed QC, then the 10 highest difference scores, "
+                                         "which are not fails. Measures every compared frame, so it takes longer.",
+                                 extra_dict={'c2c_section': 'Output'}),
             ],
             outputs=[
                 io.String.Output("html_path", tooltip="Full path of the written review.html (open it in a browser; "
@@ -267,7 +473,8 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
     def execute(cls, original=None, generated=None, original_images=None, generated_images=None, version_manifest="",
                 qc="", annotations="", job_dir="h3_jobs/review", title="H3 review", contact_every=12, frames="",
                 difference="ssim", timecode=True, include_qc=True, include_annotations=True, ab_movie=True,
-                fps=24.0) -> io.NodeOutput:
+                fps=24.0, view=VIEW_AS_IS, view_space="linear Rec.709", timecode_source=TC_NUMBER, start_timecode="",
+                bad_frames_list=False) -> io.NodeOutput:
         if ((original is None and original_images is None) or (generated is None and generated_images is None)
                 ) and not output_is_wired(cls):
             # a leftover node in a saved workflow: it was skipped before it became an output node
@@ -283,6 +490,8 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
         notes = _json_or_none(annotations) or []
         if not isinstance(notes, list):
             raise ValueError(f"{WHO}: annotations must be a JSON list of {{frame, text}}.")
+        look = _View(view, view_space)
+        tc, tc_warning = _clock(timecode_source, start_timecode, original, A.numbers, rate)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         folder = job_folder(job_dir, create=True, who=WHO) / f"review_{stamp}"
         k = 1
@@ -294,9 +503,9 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
         cells, sections, files = [], [], []
         for p in pos:
             _c2c_interrupt_check()  # L9.525 Stop button
-            a, b = A.read([p]), B.read([p])
-            b = _fit(b, a.shape[2], a.shape[1])
-            label = f"#{p}  frame {A.numbers[p]}  {_tc(A.numbers[p] if A.numbers[p] >= 0 else p, rate)}"
+            a, b = look.read(A, "original", [p]), look.read(B, "generated", [p])
+            a, b = look.show(a), look.show(_fit(b, a.shape[2], a.shape[1]))
+            label = f"#{p}  frame {A.numbers[p]}  {tc(p)}"
             ai, bi = (_label(a[0], label), _label(b[0], label)) if timecode else (a[0], b[0])
             row = [ai, bi]
             names = {"a": f"a_{p:06d}.png", "b": f"b_{p:06d}.png"}
@@ -338,8 +547,25 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                 for s in range(0, n, 8):
                     _c2c_interrupt_check()  # L9.525 Stop button
                     idx = list(range(s, min(n, s + 8)))
-                    w.write(torch.cat([_fit(A.read(idx), side_w, side_h), _fit(B.read(idx), side_w, side_h)], dim=2))
+                    w.write(torch.cat([look.show(_fit(look.read(s_, name, idx), side_w, side_h))
+                                       for s_, name in ((A, "original"), (B, "generated"))], dim=2))
             files.append("ab.mp4")
+        bad = None
+        if bad_frames_list:
+            scores = {}
+            for s in range(0, n if difference != "none" else 0, 2):     # 2 frames at a time: full size, 4K fits in RAM
+                _c2c_interrupt_check()
+                idx = list(range(s, min(n, s + 2)))
+                a, b = look.read(A, "original", idx), look.read(B, "generated", idx)
+                a, b = look.show(a), look.show(_fit(b, a.shape[2], a.shape[1]))
+                scores.update(zip(idx, compare_chunk(a, b, difference, None)[0].tolist()))
+            txt, nk, bad = _bad_frames(title, qcs, n, A.numbers, tc, difference, scores)
+            (folder / "bad_frames.txt").write_text(txt, encoding="utf-8")
+            (folder / "bad_frames.nk").write_text(nk, encoding="utf-8", newline="\n")
+            files += ["bad_frames.txt", "bad_frames.nk"]
+        warnings = look.warnings() + ([tc_warning] if tc_warning else [])
+        for w_ in warnings:
+            LOG.warning("%s: %s", WHO, w_)
         qc_html = ""
         if include_qc and qcs["verdict"] != "none":
             rows = "".join(f'<li class="{"pass" if c["ok"] else "fail"}">{html.escape(c["name"])}: '
@@ -352,9 +578,14 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
             notes_html = "<section><h2>Notes</h2><ul>" + "".join(
                 f"<li>frame {html.escape(str(x.get('frame', '?')))}: {html.escape(str(x.get('text', '')))}</li>"
                 for x in notes if isinstance(x, dict)) + "</ul></section>"
+        if warnings:
+            notes_html = ("<section><h2>Warnings</h2><ul>" + "".join(f"<li>{html.escape(w_)}</li>" for w_ in warnings)
+                          + "</ul></section>" + notes_html)
         meta = (f"{n} frames compared · {len(pos)} shown · {html.escape(str(rate))} fps · "
                 f"difference {html.escape(difference)} · {html.escape(time.strftime('%Y-%m-%d %H:%M'))}"
-                + (f" · versions {html.escape(json.dumps(versions))}" if versions else ""))
+                + (f" · versions {html.escape(json.dumps(versions))}" if versions else "")
+                + (f" · shown as {html.escape(view)}, from {html.escape(view_space)}" if view != VIEW_AS_IS else "")
+                + (f" · timecode: {html.escape(timecode_source)}" if timecode_source != TC_NUMBER else ""))
         page = _PAGE.format(title=html.escape(str(title)), meta=meta, qc=qc_html, notes=notes_html,
                             frames="\n".join(sections))
         (folder / "review.html").write_text(page, encoding="utf-8")
@@ -364,6 +595,14 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                     "qc": qcs, "versions": versions, "annotations": len(notes),
                     "files": [{"name": f, "sha256": _sha256(folder / f), "bytes": (folder / f).stat().st_size}
                               for f in files]}
+        if view != VIEW_AS_IS:
+            manifest["view"] = {"view": view, "view_space": view_space}
+        if timecode_source != TC_NUMBER:
+            manifest["timecode"] = {"source": timecode_source, "first": tc(0), "used": not tc_warning}
+        if bad is not None:
+            manifest["bad_frames"] = bad
+        if warnings:
+            manifest["warnings"] = warnings
         (folder / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         return io.NodeOutput(str(folder / "review.html"), sheet, ab_path, json.dumps(manifest))
 
