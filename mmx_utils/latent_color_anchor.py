@@ -229,7 +229,7 @@ def make_hook(
         denoised = args["denoised"]
         try:
             model = args["model"]
-            if not hasattr(model, "model_sampling"):
+            if getattr(model, "model_sampling", None) is None:
                 _warn_once("no_sampling", "LatentColourAnchor: model has no model_sampling; skipping.")
                 return denoised
 
@@ -290,8 +290,13 @@ def make_hook(
                 min_preserved,
             )
             return write_den(corrected)
+        except torch.OutOfMemoryError:                              # ComfyUI handles these two by their type
+            raise
         except Exception as exc:
-            _warn_once("hook_error", f"LatentColourAnchor: {exc} — returning denoised unchanged.")
-            return denoised
+            if type(exc).__name__ == "InterruptProcessingException":
+                raise
+            # It used to log this once and sample on without the anchor: the run looked fine and did nothing.
+            raise RuntimeError(f"H3 Latent Colour Anchor could not work on this latent: {exc}. Check that source latent, "
+                               "noise mask and the sampled latent have the same size, or bypass the node.") from exc
 
     return hook
