@@ -904,8 +904,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 io.Combo.Input("plate_light", options=list(PLATE_LIGHT), default=PLATE_LIGHT[0], optional=True,
                                tooltip="What original_images and the crop hold. auto: values above 1 mean linear light. A "
                                        "dark linear EXR has none and is then blended as ordinary video: choose "
-                                       "scene-linear for it. display 0..1: ordinary video, never treated as light. Used "
-                                       "by the paste, colour_lock, haze and skin.",
+                                       "scene-linear for it (an EXR choice in crop_colour does this by itself). display 0..1: "
+                                       "ordinary video, never treated as light. Used by the paste, colour_lock, haze and skin.",
                                extra_dict=_AIR),
             ],
             outputs=[
@@ -975,6 +975,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                              f"says '{plate_light}'. Set plate_light to auto or scene-linear, or crop_colour to "
                              f"'{CROP_LIGHT[0]}'.")
         if to_linear:
+            light = True                    # an EXR plate holds light, also a dark one without values above 1
             cropped_images = _crop_to_linear(cropped_images, crop_colour)
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         floor, shutter = float(haze_floor), float(motion_blur)
@@ -991,7 +992,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
             else:
                 # one decision for the whole clip
-                plate_linear = (to_linear or is_scene_linear(original_images)) if light is None else light
+                plate_linear = is_scene_linear(original_images) if light is None else light
 
                 def air(crops, steady, device):
                     """haze, fire and softness of the plate for the crops (list of [h, w, C], one size)"""
@@ -1067,7 +1068,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             return out.to(home), f"{report}\n{skin_report(infos, skin)}"
 
         def add_banner(report):                                 # L9.447 / L9.564: both paths, same text
-            if light is not None:
+            if plate_light != PLATE_LIGHT[0]:
                 report = f"{report}\nplate light: {plate_light} (set by hand)"
             if haze_note:
                 report = f"{report}\n{haze_note}"

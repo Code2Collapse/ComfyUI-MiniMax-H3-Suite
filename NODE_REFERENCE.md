@@ -1398,7 +1398,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `painted_masks` | `MASK` | optional | Only for `haze_mode` `stronger towards the middle`: the mask the sampler painted in, cropped like the crop. Not connected: `cropped_masks` is used. |
 | `haze_floor` | `FLOAT` | optional, 0 | Lifts the blacks of the new part to the blacks of the original video (haze and smoke lie over everything). Only tones near black change. Works alone or after `haze_match`, reads `painted_masks` when connected. 0 = off. |
 | `motion_blur` | `FLOAT` | optional, 0 | Smears fast parts of the new part along their own motion, like a film camera; places that stand still keep their exact values. The value is the shutter: 0.5 = 180 degrees. Follows the crop's own movement over the plate, never smears across a cut, works in scene-linear light. Needs OpenCV. 0 = off. |
-| `plate_light` | choice: `auto`, `display 0..1`, `scene-linear` | default `"auto"` | What `original_images` and the crop hold. auto: values above 1 mean linear light. A dark linear EXR has none and is then blended as ordinary video: choose scene-linear for it. display 0..1: ordinary video, never treated as light. Used by the paste, `colour_lock`, haze and skin. |
+| `plate_light` | choice: `auto`, `display 0..1`, `scene-linear` | default `"auto"` | What `original_images` and the crop hold. auto: values above 1 mean linear light. A dark linear EXR has none and is then blended as ordinary video: choose scene-linear for it (an EXR choice in `crop_colour` does this by itself). display 0..1: ordinary video, never treated as light. Used by the paste, `colour_lock`, haze and skin. |
 
 **Outputs**
 
