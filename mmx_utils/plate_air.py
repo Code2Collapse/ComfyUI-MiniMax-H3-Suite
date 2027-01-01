@@ -21,7 +21,8 @@ import torch.nn.functional as F
 from .color_space import is_scene_linear
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
-HAZE_MODES = ("one value per shot", "follow the plate", "stronger towards the middle")
+HAZE_MODES = ("one value per shot", "follow the plate", "stronger towards the middle",
+              "towards the middle, steady fit")
 FIT_SHORT = 128                    # short side of the measuring picture
 MIN_PIXELS = 60
 TRANSMISSION = (0.3, 1.1)

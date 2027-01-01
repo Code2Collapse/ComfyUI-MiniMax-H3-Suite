@@ -862,7 +862,9 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "the haze is learned from the corrected crop. stronger towards the middle: for a large new "
                                        "part whose middle comes out too dark and too contrasty while its edge fits (a new "
                                        "face in a hazy beard). It learns the haze and how it grows from the mask edge "
-                                       "inwards, one curve per shot. Connect painted_masks for the best result.",
+                                       "inwards, one curve per shot. Connect painted_masks for the best result. towards the middle, "
+                                       "steady fit: the same, for takes where that one reports 'not applied' or differs from "
+                                       "take to take (only dark hair in common with the original).",
                                extra_dict={**_AIR, "c2c_show_if": {"haze_match": {"gt": 0}}}),
                 io.Float.Input("fire_in_front", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Keeps flames and fire-lit smoke of the original video in front of the new part. "
@@ -988,7 +990,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
         floor, shutter = float(haze_floor), float(motion_blur)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
-        deep = haze > 0.0 and haze_mode == HAZE_MODES[2]
+        deep = haze > 0.0 and haze_mode in HAZE_MODES[2:]
         wide = deep or floor > 0.0 or shutter > 0.0                 # these read painted_masks
         if wide and painted_masks is not None and painted_masks.shape[0] not in (1,) and painted_masks.shape[0] < n:
             raise ValueError(f"painted_masks has {painted_masks.shape[0]} frames, the clip has {n}: give one mask per "
@@ -1019,7 +1021,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                      .to(crops[0].device) for i in range(len(boxes))]
                     if deep:
                         done, note = run_with_cpu_fallback(
-                            lambda dev: match_haze_depth(done, plates, where, haze, device=dev, linear=plate_linear),
+                            lambda dev: match_haze_depth(done, plates, where, haze, device=dev, linear=plate_linear,
+                                                         steady=haze_mode == HAZE_MODES[3]),
                             device=device, label="H3 Subject Uncrop haze match")
                         notes.append(note)
                     elif haze > 0.0 and not follow:

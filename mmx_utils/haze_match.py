@@ -178,6 +178,8 @@ SAME_CHROMA = 0.05                 # old and new part of one kind (hair on hair,
 SAME_TONE = 0.15
 SAME_LINEAR = 2.5                  # the same limits for scene-linear light, where haze shifts a dark colour further
 DEPTH_VEIL = (-0.01, 0.20)
+STEADY_CONTRAST = {False: 0.70, True: 0.45}      # "steady fit": display code / scene-linear light
+STEADY_SCATTER = 0.014             # "steady fit": a point further than 3 of these from the line is new content, always
 MAX_SCATTER_DEPTH = 0.035          # points this far off the model are a new subject, not haze
 MIN_SAME_PATTERN = 0.9             # light and dark must lie at the same places in both pictures (correlation), or the
 #                                    fitted contrast is too low by that factor: redrawn hair alone looked like x0.43
@@ -225,9 +227,14 @@ def _same_pattern(g, p, where) -> float:
     return num / max((va * vb) ** 0.5, 1e-18)
 
 
-def _solve_depth(g, p, d, linear: bool = False):
+def _solve_depth(g, p, d, linear: bool = False, steady: bool = False):
     """plate = generated + s(depth) * ((t - 1) * generated + veil), s rising from the mask edge to 1 deep inside.
-    Returns (t, veil [3], depths [k], s [k], share of points used) or None when this is not haze."""
+    Returns (t, veil [3], depths [k], s [k], share of points used) or None when this is not haze.
+
+    Where old and new part share one dark tone only (a beard), the points do not tell contrast from haze, and the plain fit
+    follows the few new things among them: on five takes of one shot it gave a contrast of 0.70 to 0.77 on some and ran to
+    0.2 and was refused on others. ``steady`` keeps the contrast above STEADY_CONTRAST, where the haze then is well known,
+    and narrows down on the points that follow the line."""
     step = torch.ones(len(g), dtype=g.dtype)
     k = 1.0
     if linear:
@@ -242,12 +249,18 @@ def _solve_depth(g, p, d, linear: bool = False):
     centre = torch.stack([d[where == i].mean() if bool((where == i).any()) else edges[i] for i in range(DEPTH_BINS)])
     s = torch.linspace(0.3, 1.0, DEPTH_BINS, dtype=g.dtype)
     lo, hi = TRANSMISSION_LINEAR
+    if steady:
+        lo = STEADY_CONTRAST[linear]
     t, veil, w = 1.0, torch.zeros(3, dtype=g.dtype), torch.ones(len(g), dtype=g.dtype)
     diff = p - g
-    for _ in range(40):
+    for turn in range(60 if steady else 40):
         q = s[where]
         r = (diff - q[:, None] * ((t - 1) * g + veil)).norm(dim=1) / step
         scale = max(1.4826 * float(r.median()), SCALE_FLOOR)
+        if steady:                                                   # wide at first, so the start does not decide
+            tight = max(STEADY_SCATTER, MAX_SCATTER_DEPTH * (STEADY_SCATTER / MAX_SCATTER_DEPTH) ** (turn / 25))
+            if float((r < 2 * tight).double().mean()) > MIN_AGREE:   # never narrow down to nothing
+                scale = min(scale, tight)
         w = (1 - (r / (3.0 * scale)).clamp(max=1) ** 2) ** 2
         u = w / step ** 2
         # least squares for (t - 1) and the three veil values together
@@ -261,6 +274,7 @@ def _solve_depth(g, p, d, linear: bool = False):
         new_t = min(max(1 + float(x[0]), lo), hi)
         veil = (y[1:] - (new_t - 1) * a[0, 1:]) / c.sum().clamp_min(1e-12)
         lift = (new_t - 1) * g + veil
+        mid = (c[:, None] * g).sum(0) / c.sum().clamp_min(1e-12)
         top = torch.zeros(DEPTH_BINS, dtype=g.dtype).index_add_(0, where, u * (lift * diff).sum(1))
         low = torch.zeros(DEPTH_BINS, dtype=g.dtype).index_add_(0, where, u * (lift * lift).sum(1))
         s = torch.cummax((top / low.clamp_min(1e-12)).clamp(min=0), 0).values
@@ -269,19 +283,22 @@ def _solve_depth(g, p, d, linear: bool = False):
             return None
         s, moved = s / peak, abs(new_t - t)
         t, veil = 1 + (new_t - 1) * peak, veil * peak
-        if moved < 1e-5:
+        if steady:
+            if t < lo:                                               # same haze for a mid tone, at the lowest contrast allowed
+                veil, t = veil + (t - lo) * mid, lo
+        if moved < 1e-5 and (not steady or turn > 26):
             break
     share = float((w > 0.05).double().mean())
-    if _same_pattern(g, p, where) < MIN_SAME_PATTERN:
+    if not steady and _same_pattern(g, p, where) < MIN_SAME_PATTERN:             # steady limits the contrast itself
         return None
-    if (scale > (MAX_SCATTER if linear else MAX_SCATTER_DEPTH) or not lo < t < hi or share < MIN_AGREE
-            or float(veil.min()) < DEPTH_VEIL[0] or float(veil.max()) > DEPTH_VEIL[1]):
+    if (scale > (MAX_SCATTER if linear else MAX_SCATTER_DEPTH) or not (lo <= t if steady else lo < t) or not t < hi
+            or share < MIN_AGREE or float(veil.min()) < DEPTH_VEIL[0] or float(veil.max()) > DEPTH_VEIL[1]):
         return None
     return t, veil / k, centre, s, share
 
 
 def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], strength: float,
-                     device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str]:
+                     device=None, linear: bool | None = None, steady: bool = False) -> tuple[list[torch.Tensor], str]:
     """match_haze for a part H3 painted clear in its middle: near the mask edge H3 still copies the haze it sees, deep
     inside it has forgotten it. Measured on a hazy beard: a sixth of the haze missing at the edge, all of it 130 px in.
     ``masks``: where H3 painted (the mask of the sampler), not the smaller paste mask. One curve per shot: no flicker."""
@@ -301,10 +318,11 @@ def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: 
     out, notes, a = list(gen), [], 0
     for b in cuts + [len(gen)]:
         have = [points[i] for i in known if a <= i < b]
-        got = _solve_depth(*(torch.cat([x[j] for x in have]) for j in range(3)), linear) if have else None
+        got = _solve_depth(*(torch.cat([x[j] for x in have]) for j in range(3)), linear, steady) if have else None
         if got is None:
             notes.append("frames %d-%d: not applied, what changed there is not haze, or H3 redrew hair and skin so "
-                         "that it cannot be measured (haze_floor works there)" % (a, b - 1))
+                         "that it cannot be measured (haze_floor works there%s)" % (
+                             a, b - 1, "" if steady else ", or try haze_mode 'towards the middle, steady fit'"))
             a = b
             continue
         t, veil, centre, s, share = got
@@ -324,11 +342,12 @@ def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: 
             new = (x + q * (x * (t - 1) + veil.to(x))).to(gen[i].device)
             out[i] = new if gen[i].shape[-1] == 3 else torch.cat([new, gen[i][..., 3:].float()], dim=-1)
         half = float(np.interp(0.5, ys, xs))
+        low = ", contrast at its limit: the dark tones alone do not tell it" if steady and t <= STEADY_CONTRAST[linear] else ""
         values = (veil if linear else veil * 255).tolist()
         notes.append(("frames %d-%d: contrast x%.2f, haze R %+.*f G %+.*f B %+.*f%s deep inside, half of it %.0f px from the "
                       "mask edge (%d %% of the compared points agree)")
                      % (a, b - 1, t, *(z for v in values for z in ((4 if linear else 1), v)), "" if linear else " of 255",
-                        half, round(share * 100)))
+                        half, round(share * 100)) + low)
         a = b
     return out, "haze match, stronger towards the middle (strength %.2f): %s" % (strength, "; ".join(notes))
 
