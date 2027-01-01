@@ -316,4 +316,89 @@ def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: 
     return out, "haze match, stronger towards the middle (strength %.2f): %s" % (strength, "; ".join(notes))
 
 
-__all__ = ["match_haze", "match_haze_depth"]
+FLOOR_SHARE = 0.005                # the darkest share of the plate around the new part: what black looks like in this air
+FLOOR_SOFT = 0.025                 # view steps (6 of 255) over which the curve bends; above it a tone stays as it is
+FLOOR_UNDER = 0.01                 # the curve ends this far below the measured floor, where the plate's own grain reaches
+FLOOR_MAX = 0.30                   # lighter than this is no haze over black, the picture just has nothing dark
+FLOOR_TIME = 6.0                   # frames; drifting smoke is followed, one frame's noise is not
+
+
+def _plate_floor(plate: torch.Tensor) -> torch.Tensor:
+    """Mean colour [3] of the darkest places of one plate crop, hair and grain averaged away."""
+    h, w = plate.shape[:2]
+    k = max(1, round(min(h, w) / (2 * FIT_SHORT)))
+    x = F.interpolate(plate[..., :3].movedim(-1, 0)[None].float(), size=(max(1, h // k), max(1, w // k)), mode="area")[0]
+    x = x.flatten(1).T
+    return x[x.mean(1).topk(max(8, round(len(x) * FLOOR_SHARE)), largest=False).indices].mean(0).double().cpu()
+
+
+def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], strength: float,
+                device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str]:
+    """Nothing in the new part may be darker than black looks through the plate's air.
+
+    Haze lies over everything at one distance, so the darkest place of the plate (an open mouth, a beard in shadow) shows
+    its colour. match_haze learns from content both pictures share; an open mouth that is new has none and stayed half as
+    dark again as the plate (measured: 21/29/35 against 30/41/45). A smooth curve lifts only tones near or under the floor
+    and leaves every other tone as it is. All of the plate crop counts as evidence, also what was replaced: the darkest
+    place found is the careful choice."""
+    device = device or gen[0].device
+    linear = is_scene_linear(*plate) if linear is None else linear
+    view = _view if linear else (lambda x: x)
+    floors, means = [], []
+    for p in plate:
+        _c2c_check_interrupt()
+        p = p.to(device)
+        floors.append(_plate_floor(p))
+        means.append(p[..., :3].float().mean((0, 1)).double().cpu())
+    scale = 1.0
+    if linear:                                                       # an EXR has any exposure: judge it as on a grey card
+        level = float(torch.stack(means).abs().mean(1).median())
+        if not level > 0:
+            return list(gen), "haze floor: not applied - the plate is black."
+        scale = GREY / level
+    floor = view(torch.stack(floors) * scale).numpy()
+    tone = view(torch.stack(means) * scale)
+    jumps = (tone[1:] - tone[:-1]).abs().amax(1)
+    cuts = [i + 1 for i, v in enumerate(jumps.tolist()) if v > CUT]
+    a = 0
+    for b in cuts + [len(gen)]:                                      # never across a cut
+        floor[a:b] = ndimage.gaussian_filter1d(floor[a:b], FLOOR_TIME, axis=0, mode="nearest")
+        a = b
+    out, before, after, skipped = list(gen), [], [], 0
+    for i in range(len(gen)):
+        _c2c_check_interrupt()
+        f = torch.from_numpy(floor[i]).float().to(device)
+        m = masks[i].to(device).float()
+        if float(f.max()) > FLOOR_MAX or not bool((m > 0.5).any()):
+            skipped += 1
+            continue
+        k = max(1, min(m.shape) // 300)
+        small = F.interpolate(m[None, None], size=(max(1, m.shape[0] // k), max(1, m.shape[1] // k)), mode="area")[0, 0]
+        q = (_depth(small).to(device) * k / max(1.0, 0.02 * min(m.shape))).clamp(0, 1)
+        q = F.interpolate((q * q * (3 - 2 * q))[None, None], size=m.shape, mode="bilinear", align_corners=False)[0, 0]
+        q = (q * (m / 0.1).clamp(0, 1))[..., None] * float(strength)
+        x = gen[i][..., :3].to(device).float()
+        v = view(x * scale)
+        lift = q * FLOOR_SOFT * F.softplus((f - FLOOR_UNDER - v) / FLOOR_SOFT)
+        y = v + lift
+        if linear:
+            y = torch.sign(y) * y.abs().pow(2.4) / scale
+        y = torch.where(lift > 1e-6, y, x)                           # an untouched tone keeps its exact value
+        inside = m > 0.98
+        if bool(inside.any()):
+            pick = lambda z: z[inside][:: max(1, int(inside.sum()) // 100000)].quantile(0.01, dim=0).cpu()  # noqa: E731
+            before.append(pick(v))
+            after.append(pick(view(y * scale)))
+        y = y.to(gen[i].device)
+        out[i] = y if gen[i].shape[-1] == 3 else torch.cat([y, gen[i][..., 3:].float()], dim=-1)
+    if skipped == len(gen):
+        return list(gen), ("haze floor: not applied - the plate has nothing dark around the new part, so its haze cannot be "
+                           "read from black.")
+    said = lambda z: "/".join("%.0f" % c for c in (torch.stack(z).mean(0) * 255).tolist()) if z else "-"  # noqa: E731
+    note = "haze floor (strength %.2f): black of the plate %s of 255 (R/G/B%s), darkest tones of the new part %s -> %s" % (
+        strength, "/".join("%.0f" % c for c in (floor.mean(0) * 255)), ", as seen on a grey card" if linear else "",
+        said(before), said(after))
+    return out, note + (" (%d of %d frames left alone: nothing dark in the plate)" % (skipped, len(gen)) if skipped else "")
+
+
+__all__ = ["match_haze", "match_haze_depth", "match_floor"]

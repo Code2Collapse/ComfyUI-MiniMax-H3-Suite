@@ -1395,6 +1395,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `match_softness` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Softens the new part on frames where the original video gets softer than in its clear frames (smoke, focus, motion). It never sharpens. Connect `cropped_masks`. |
 | `crop_colour` | `COMBO` | default `same as original`, options `same as original`, `SDR sRGB, on a linear EXR plate`, `SDR ACES Rec.709, on a linear EXR plate` | Only for pasting an ordinary video clip into an EXR plate (linear Rec.709). The clip is turned into the light of the plate before pasting; pixels outside the mask keep the EXR values exactly. |
 | `painted_masks` | `MASK` | optional | Only for `haze_mode` `stronger towards the middle`: the mask the sampler painted in, cropped like the crop. Not connected: `cropped_masks` is used. |
+| `haze_floor` | `FLOAT` | optional, 0 | Lifts the blacks of the new part to the blacks of the original video (haze and smoke lie over everything). Only tones near black change. Works alone or after `haze_match`, reads `painted_masks` when connected. 0 = off. |
 
 **Outputs**
 
