@@ -138,7 +138,7 @@ def _plate_nlf(plate: torch.Tensor, region: torch.Tensor, linear: bool | None = 
     lo, hi = float(lp[sel].min()), float(lp[sel].max())
     edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate.device)
     # The bins above use the sRGB decode for every plate, so the estimator and the grain must use it too (HDR as well).
-    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges, scene_linear=is_hdr), edges
+    return _nlf_per_bin(plate.float(), region, _flat_mask(lp), edges, scene_linear=is_hdr) or [0.0] * _NLF_BINS, edges
 
 
 def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor, target_b0: float,

@@ -116,8 +116,8 @@ def _nlf_per_bin(
     flat_mask: torch.Tensor,
     edges: torch.Tensor,
     scene_linear: bool = False,
-) -> list[float]:
-    """Noise level function: per-channel std(residual) in luma bins.
+) -> list[float] | None:
+    """Noise level function: per-channel std(residual) in luma bins. None = no bin holds two pixels, not measured.
 
     `edges` is SHARED by every caller for a frame. Each call used to derive
     its own edges from its own pixels' luma range, so the plate's bin 3, the
@@ -139,6 +139,8 @@ def _nlf_per_bin(
         vals = residual[in_bin]
         nlfs.append(float(vals.std(unbiased=False).item()))
     known = [b for b, v in enumerate(nlfs) if v is not None]
+    if not known:
+        return None
     return [nlfs[min(known, key=lambda k: abs(k - b))] for b in range(_NLF_BINS)]
 
 
@@ -474,15 +476,26 @@ def detail_match_frames(
         # edit, exactly as the MTF gains are.
         plate_luma = _light(plate_crop, scene_linear)
         flat_plate = _flat_mask(plate_luma)
-        flat_gen = _flat_mask(_light(gen_crop, scene_linear))
+        gen_luma = _light(gen_crop, scene_linear)
+        flat_gen = _flat_mask(gen_luma)
         if ring_ok:
             rv = plate_luma[ring > 0.5]
             lo, hi = float(rv.min()), float(rv.max())
         else:
             lo, hi = 0.0, 1.0
         edges = torch.linspace(lo, max(hi, lo + 1e-6) + 1e-6, _NLF_BINS + 1, device=plate_luma.device)
-        nlf_plate = _nlf_per_bin(plate_crop, ring, flat_plate, edges, scene_linear) if ring_ok else [0.0] * _NLF_BINS
-        nlf_gen = _nlf_per_bin(gen_crop, ring, flat_gen, edges, scene_linear) if ring_ok else [0.0] * _NLF_BINS
+        nlf_plate = nlf_gen = None
+        gen_edges = edges
+        if ring_ok:
+            nlf_plate = _nlf_per_bin(plate_crop, ring, flat_plate, edges, scene_linear)
+            # An even plate background spans a narrow range, and a small colour drift of the crop (corrected only later,
+            # by Plate Restore) would leave it: the bins of the crop move along, here and where the grain is added.
+            drift = float(gen_luma[ring > 0.5].median() - rv.median())
+            if math.isfinite(drift):
+                gen_edges = edges + drift
+            nlf_gen = _nlf_per_bin(gen_crop, ring, flat_gen, gen_edges, scene_linear)
+        if nlf_plate is None or nlf_gen is None:      # not measured: adding grain would be a guess
+            nlf_plate = nlf_gen = [0.0] * _NLF_BINS
 
         ctx_entry: dict[str, Any] = {
             "x": x,
@@ -494,7 +507,7 @@ def detail_match_frames(
             "nlf_plate": nlf_plate,
             "nlf_gen": nlf_gen,
             "gains": gains,
-            "edges": edges.cpu() if streaming else edges,
+            "edges": gen_edges.cpu() if streaming else gen_edges,
         }
         if not streaming:
             ctx_entry["edit_feather"] = edit_feather
