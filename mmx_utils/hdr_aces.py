@@ -9,6 +9,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
+
 try:
     from ..mmx_vendor.hdr_curves import _primaries as _P
     from . import hdr_math as HM
@@ -136,6 +138,7 @@ def _exact_chunk(t, tol, steps):
     lam, fresh = np.full(len(ix), 1e-4), np.ones(len(ix), bool)
     J = np.empty((len(ix), 3, 3))
     for _ in range(steps):
+        _c2c_check_interrupt()  # L9.525 Stop button
         if not len(ix):
             break
         if fresh.any():                                    # slopes measured once, then updated from each step (Broyden)

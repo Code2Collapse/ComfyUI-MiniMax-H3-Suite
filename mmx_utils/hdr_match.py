@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from . import hdr_aces as HA
 from . import hdr_math as HM
 from .hdr_model_light import _blur, _smooth, deband
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
 VIEWS = ["sRGB", "BT.1886 (gamma 2.4)", "ACES Output - Rec.709"]
 DETAIL = ["inside clipped areas", "off"]
@@ -76,12 +77,14 @@ def edge_level(ev: np.ndarray, area: np.ndarray, pin: np.ndarray, reach: float) 
     w = pin / (1.0 - pin + 1e-5)
     levels, r = [(m, w, w * ev)], float(reach)
     while min(m.shape) > 8 and r > 1.5:
+        _c2c_check_interrupt()  # L9.525 Stop button
         size = ((m.shape[1] + 1) // 2, (m.shape[0] + 1) // 2)
         m, w, v = (cv2.resize(x, size, interpolation=cv2.INTER_AREA) for x in levels[-1])
         levels.append((m, 4.0 * w, 4.0 * v))
         m, r = levels[-1][0], r / 2
     q, above = np.zeros(m.shape, np.float32), None                       # q = area share x sheet
     for k in range(len(levels) - 1, -1, -1):
+        _c2c_check_interrupt()  # L9.525 Stop button
         m, w, v = levels[k]
         size = (m.shape[1], m.shape[0])
         if above is not None:
@@ -121,6 +124,7 @@ class _Draft:
         self.size = (min(dh, h), min(dw, w))
         lift, area, mean = [], [], []
         for i in range(pic.shape[0]):
+            _c2c_check_interrupt()  # L9.525 Stop button
             if check:
                 check()
             p, a = self._small(i)
@@ -173,6 +177,7 @@ class _Draft:
         gap = (torch.log2(lum(p) + 2e-3) - torch.log2(lum(d) + 2e-3)).clamp(-4.0, 4.0)
         near, num, den = min(self.size), 0.0, 1e-5
         for s, k in ((near / 24.0, 1.0), (near / 6.0, 0.05), (near / 2.0, 0.002)):     # near light first
+            _c2c_check_interrupt()  # L9.525 Stop button
             s = max(1.0, s)
             num, den = num + k * _blur(gap * m, s), den + k * _blur(m, s).clamp_min(0.0)
         return d * torch.exp2((num / den).clamp(-3.0, 3.0))
@@ -213,6 +218,7 @@ class _Draft:
         reach, r = max(4.0, min(h, w) / 16.0), max(2, round(min(h, w) / 360.0))
         ev, made = np.zeros((len(ys), len(d)), np.float32), np.zeros((len(ys), len(d)), np.float32)
         for c in range(len(d)):
+            _c2c_check_interrupt()  # L9.525 Stop button
             yc, xc = np.nonzero(over[..., c])
             if not len(yc):
                 made[:, c] = cv2.resize(d[c].numpy(), (w, h), interpolation=cv2.INTER_LINEAR)[ys, xs]
@@ -262,6 +268,7 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
     worst, total, count, lost, touched, outside, steps = 0.0, 0.0, 0, 0, 0, 0, set()
     white = 0.0
     for i in range(n):
+        _c2c_check_interrupt()  # L9.525 Stop button
         if check:
             check()
         raw = pic[i, ..., :3]
