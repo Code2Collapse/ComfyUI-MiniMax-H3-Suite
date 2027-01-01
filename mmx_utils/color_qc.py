@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import torch
 import torch.nn.functional as F
 
-from mmx_utils.color_space import linear_luma, linear_srgb_to_oklab, srgb_to_linear
+from mmx_utils.color_space import is_scene_linear, linear_luma, linear_srgb_to_oklab, srgb_to_linear
 
 
 _c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
@@ -269,6 +269,11 @@ def measure_color_qc(
 ) -> tuple[ColorQCMetrics, str]:
     if images.ndim == 3:
         images = images.unsqueeze(0)
+    for name, clip in (("images", images), ("reference", reference)):
+        if is_scene_linear(clip):
+            raise ValueError(f"H3 Color QC: {name} is scene-linear HDR. These numbers are defined for a display picture "
+                             "(0..1) and would be wrong. Convert it first with H3 HDR Roundtrip (to_view) "
+                             "or H3 HDR Tonemap Preview.")
     b = images.shape[0]
 
     tex_vals = []
