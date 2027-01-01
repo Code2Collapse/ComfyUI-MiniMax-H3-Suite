@@ -83,26 +83,35 @@ class Cut:
     """Counts pixels outside 0..1, which integer frames cannot hold."""
 
     def __init__(self):
-        self.pixels = self.total = 0
+        self.pixels = self.total = self.nan = 0
         self.lo, self.hi = float("inf"), float("-inf")
 
     def add(self, frame: torch.Tensor) -> None:
         f = frame[..., :3]
         self.pixels += int((~((f >= 0) & (f <= 1))).any(-1).sum())      # NaN counts too
         self.total += f[..., 0].numel()
-        self.lo, self.hi = min(self.lo, float(f.min())), max(self.hi, float(f.max()))
+        lo, hi = float(f.min()), float(f.max())
+        if lo != lo:                                            # a NaN hides the range: count it, take the range without
+            nan = torch.isnan(f)
+            self.nan += int(nan.any(-1).sum())
+            f = f[~nan]
+            if not f.numel():
+                return
+            lo, hi = float(f.min()), float(f.max())
+        self.lo, self.hi = min(self.lo, lo), max(self.hi, hi)
 
     def text(self) -> str:
         share = 100.0 * self.pixels / max(1, self.total)
-        return (f"{self.pixels} pixels ({share:.3g} %) outside 0..1 were cut (values went from {self.lo:.4g} to "
-                f"{self.hi:.4g})")
+        span = f"values went from {self.lo:.4g} to {self.hi:.4g}" if self.lo <= self.hi else "no value was a number"
+        return (f"{self.pixels} pixels ({share:.3g} %) outside 0..1 were cut ({span}"
+                + (f"; {self.nan} of them held NaN" if self.nan else "") + ")")
 
 
 # ── one attempt ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _half(frame) -> tuple[np.ndarray, int, int]:
     """(values a half float can hold, NaN / Inf replaced, values past +/-65504)"""
-    a = HIO._as_rgb(frame)
+    a = HIO._as_rgb(frame.float() if isinstance(frame, torch.Tensor) else frame)      # numpy has no bfloat16
     bad = ~np.isfinite(a)
     n_bad = int(bad.sum())
     if n_bad:
