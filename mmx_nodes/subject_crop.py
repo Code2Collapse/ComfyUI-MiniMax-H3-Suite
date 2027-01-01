@@ -26,6 +26,7 @@ from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.color_space import is_scene_linear
 from mmx_utils.haze_match import match_floor, match_haze, match_haze_depth
 from mmx_utils.plate_air import HAZE_MODES, match_air
+from mmx_utils.motion_blur import motion_blur as add_motion_blur
 from mmx_utils import hdr_aces as _HA, hdr_math as _HM
 from mmx_utils.head_room import MODES as HEAD_SIZE_MODES, _dilate_2d, head_room, head_room_plan
 from mmx_utils.plate_restore import (PROTECT_MODES, expected_crop_size, ledger_report, protect_alpha,
@@ -868,7 +869,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                               tooltip="Only for haze_mode 'stronger towards the middle': the mask the sampler painted in, "
                                       "cropped like the crop (the one that goes to the latent mask). Use it when "
                                       "cropped_masks is smaller than that mask. Not connected: cropped_masks is used. "
-                                      "haze_floor reads it too."),
+                                      "haze_floor and motion_blur read it too."),
                 # L9.695, appended: 0 = off, the crop is pasted exactly as before
                 io.Float.Input("haze_floor", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="Lifts the blacks of the new part to the blacks of the original video. In haze or "
@@ -876,6 +877,13 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "and dark. Only tones near black change. Works alone or after haze_match. 0 = off, "
                                        "1 = full. Connect cropped_masks. If the new part really holds something darker "
                                        "than anything in the original picture, use a lower value.", extra_dict=_AIR),
+                # L9.695, appended: 0 = off
+                io.Float.Input("motion_blur", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Smears fast parts of the new part (lips, jaw, a turning head) along their own "
+                                       "motion, like a film camera. H3 paints them too sharp. Parts that stand still "
+                                       "keep every detail. The value is the shutter: 0.5 = 180 degrees, the normal film "
+                                       "setting. 0 = off. Connect cropped_masks. Needs the frames in order.",
+                               extra_dict=_AIR),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -894,7 +902,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 edge_reach=48, rim_colour_cleanup=0.0, skin=SKIN_MODES[0], skin_strength=0.8, skin_colour=True,
                 protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0,
                 haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0,
-                crop_colour=CROP_LIGHT[0], painted_masks=None, haze_floor=0.0) -> io.NodeOutput:
+                crop_colour=CROP_LIGHT[0], painted_masks=None, haze_floor=0.0, motion_blur=0.0) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -938,15 +946,16 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
         if to_linear:
             cropped_images = _crop_to_linear(cropped_images, crop_colour)
         haze, fire, soft = float(haze_match), float(fire_in_front), float(match_softness)
-        floor = float(haze_floor)
+        floor, shutter = float(haze_floor), float(motion_blur)
         follow = haze > 0.0 and haze_mode == HAZE_MODES[1]
         deep = haze > 0.0 and haze_mode == HAZE_MODES[2]
-        if (deep or floor > 0.0) and painted_masks is not None and painted_masks.shape[0] not in (1,) and painted_masks.shape[0] < n:
+        wide = deep or floor > 0.0 or shutter > 0.0                 # these read painted_masks
+        if wide and painted_masks is not None and painted_masks.shape[0] not in (1,) and painted_masks.shape[0] < n:
             raise ValueError(f"painted_masks has {painted_masks.shape[0]} frames, the clip has {n}: give one mask per "
                              "frame, or a single mask for all of them.")
         haze_note, skin_masks = "", cropped_masks
         air, margins = None, None
-        if haze > 0.0 or fire > 0.0 or soft > 0.0 or floor > 0.0:
+        if haze > 0.0 or fire > 0.0 or soft > 0.0 or floor > 0.0 or shutter > 0.0:
             if cropped_masks is None:
                 haze_note = "haze match: not applied - connect cropped_masks, it learns just inside the mask edge."
             else:
@@ -963,7 +972,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                         masks.append(_resize_mask(cropped_masks[i].float(), w, h))
                     use, done, notes = steady or masks, crops, []
                     where = use
-                    if deep or floor > 0.0:
+                    if wide:
                         if painted_masks is not None:
                             where = [_resize_mask(painted_masks[min(i, painted_masks.shape[0] - 1)].float(), w, h)
                                      .to(crops[0].device) for i in range(len(boxes))]
@@ -990,6 +999,12 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                         done, note = run_with_cpu_fallback(
                             lambda dev: match_floor(done, plates, where, floor, device=dev, linear=plate_linear),
                             device=device, label="H3 Subject Uncrop haze floor")
+                        notes.append(note)
+                    if shutter > 0.0:                               # L9.695: a camera smears the picture with its haze
+                        done, note = run_with_cpu_fallback(
+                            lambda dev: add_motion_blur(done, plates, where, shutter, boxes=boxes, device=dev,
+                                                        linear=plate_linear),
+                            device=device, label="H3 Subject Uncrop motion blur")
                         notes.append(note)
                     haze_note = "\n".join(notes)
                     return done

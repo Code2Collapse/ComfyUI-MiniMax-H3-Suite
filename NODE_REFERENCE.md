@@ -1396,6 +1396,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `crop_colour` | `COMBO` | default `same as original`, options `same as original`, `SDR sRGB, on a linear EXR plate`, `SDR ACES Rec.709, on a linear EXR plate` | Only for pasting an ordinary video clip into an EXR plate (linear Rec.709). The clip is turned into the light of the plate before pasting; pixels outside the mask keep the EXR values exactly. |
 | `painted_masks` | `MASK` | optional | Only for `haze_mode` `stronger towards the middle`: the mask the sampler painted in, cropped like the crop. Not connected: `cropped_masks` is used. |
 | `haze_floor` | `FLOAT` | optional, 0 | Lifts the blacks of the new part to the blacks of the original video (haze and smoke lie over everything). Only tones near black change. Works alone or after `haze_match`, reads `painted_masks` when connected. 0 = off. |
+| `motion_blur` | `FLOAT` | optional, 0 | Smears fast parts of the new part along their own motion, like a film camera; places that stand still keep their exact values. The value is the shutter: 0.5 = 180 degrees. Follows the crop's own movement over the plate, never smears across a cut, works in scene-linear light. Needs OpenCV. 0 = off. |
 
 **Outputs**
 
