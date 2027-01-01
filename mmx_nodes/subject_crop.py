@@ -747,8 +747,8 @@ _SKIN_INPUTS = [
                            "starting point, 1.0 = full plate-matched detail and grain.",
                    extra_dict={"c2c_section": "Skin (experimental)", "c2c_show_if": _SKIN_ON}),
     io.Boolean.Input("skin_colour", default=True, optional=True,
-                     tooltip="Nudges the generated skin's average tone toward the plate's: one value per shot, with the "
-                             "red-green shift limited to +-3 (8-bit) so real lighting and blush stay intact. New actor: "
+                     tooltip="Nudges the generated skin's average tone toward the plate's: one value per shot that follows "
+                             "its light, with the red-green shift limited to +-3 (8-bit) so real lighting and blush stay intact. New actor: "
                              "every channel is limited to +-3, so another skin colour stays what it is.",
                      extra_dict={"c2c_section": "Skin details", "c2c_show_if": _SKIN_ON}),
     io.Boolean.Input("protect_mouth_eyes", default=True, optional=True,

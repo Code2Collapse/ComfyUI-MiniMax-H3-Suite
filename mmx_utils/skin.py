@@ -9,8 +9,8 @@ bands 4-32 px come out 8-13 % stronger than the plate. So, per frame, inside the
 3. same actor: replace b1-b2 with plate b1-b2 warped onto the generated face (flow gen -> plate; dark features
    such as eyes, brows and the mouth opening are left alone when protect_mouth_eyes is on), b3 gained to the plate;
    new actor: gain b1-b3 so their energy matches the plate's skin region,
-4. colour (optional): move the generated skin mean to the plate's, one value per shot, the R-G change clamped to +-3
-   code values (new actor: every channel),
+4. colour (optional): move the generated skin mean to the plate's, one value per shot that follows the light, the
+   R-G change clamped to +-3 code values (new actor: every channel),
 5. fresh grain last: what the plate's luma-dependent noise level has and the result lacks, new seed per frame,
 6. mix the change by strength,
 7. settle b0-b3 to the energy the strength asks for (mixing unaligned textures lost ~8 % in b0-b1).
@@ -215,11 +215,13 @@ def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, 
 
 
 def _colour_gap(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor | None:
-    """[3] on the CPU: how far the plate's mean colour lies from the generated one in the region. None = too small."""
+    """[5] on the CPU: how far the plate's mean colour lies from the generated one in the region, and the usual
+    brightness (median) of the generated and of the plate's region. None = too small."""
     sel = alpha > 0.5
     if int(sel.sum()) < MIN_REGION_PX:
         return None
-    return (plate[..., :3][sel].float().mean(0) - gen[..., :3][sel].float().mean(0)).cpu()
+    g, p = gen[..., :3][sel].float(), plate[..., :3][sel].float()
+    return torch.cat([p.mean(0) - g.mean(0), torch.stack([_luma(g).median(), _luma(p).median()])]).cpu()
 
 
 def _limit_shift(d: torch.Tensor, same: bool) -> torch.Tensor:
@@ -355,15 +357,25 @@ def b0_frame_corr(frames_y: list[torch.Tensor], region: torch.Tensor) -> float:
 
 
 def _shot_gaps(gaps: list[torch.Tensor | None], plate: torch.Tensor, hdr: bool) -> list[torch.Tensor | None]:
-    """One colour gap per shot, the median over its frames: measured per frame it followed the actor's mouth and eyes."""
+    """One colour gap per shot, the median over its frames: measured per frame it followed the actor's mouth and eyes.
+    It is scaled with the light of each frame, so a fade or a flicker does not leave a colour error that comes and goes.
+    Only a change that both clips show counts as light; a mouth that opens in one of them does not."""
     from .seam_lock import scene_cuts, shot_numbers
     n = len(gaps)
     shot = shot_numbers(scene_cuts(plate[:n], hdr), n)
     value = {}
     for s in set(shot.tolist()):
-        have = [g for g, k in zip(gaps, shot) if k == s and g is not None]
-        value[s] = torch.quantile(torch.stack(have), 0.5, dim=0) if have else None
-    return [value[s] for s in shot.tolist()]
+        at = [i for i, k in enumerate(shot) if k == s and gaps[i] is not None]
+        if not at:
+            continue
+        have = torch.stack([gaps[i] for i in at])
+        level = have[:, 3:].clamp_min(1e-4)
+        level = level / level.quantile(0.5, dim=0)
+        up, down = level.amin(1).clamp_min(1.0), level.amax(1).clamp_max(1.0)      # the smaller change of the two
+        light = up * down
+        gap = (have[:, :3] / light[:, None]).quantile(0.5, dim=0)
+        value.update({i: gap * k for i, k in zip(at, light)})
+    return [value.get(i) for i in range(n)]
 
 
 def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alphas: list[torch.Tensor], mode: str,
@@ -425,7 +437,7 @@ def skin_report(infos: list[dict], mode: str) -> str:
              f"  band RMS b0-b3  plate {f(avg('bands_plate'))} | H3 {f(avg('bands_before'))} | "
              f"after {f(avg('bands_after'))}",
              f"  gains b1-b3 {' '.join(f'{x:.2f}' for x in avg('gains')[1:4])}; colour shift RGB "
-             f"{sh[0]:+.1f} {sh[1]:+.1f} {sh[2]:+.1f} (8-bit, one value per shot, "
+             f"{sh[0]:+.1f} {sh[1]:+.1f} {sh[2]:+.1f} (8-bit, one value per shot that follows its light, "
              + ("R-G change" if mode == SKIN_MODES[1] else "every channel") + " limited to +-3)"]
     if len(done) < len(infos):
         lines.append(f"  {len(infos) - len(done)} frames skipped: skin area too small to measure.")
