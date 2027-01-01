@@ -9,7 +9,8 @@ bands 4-32 px come out 8-13 % stronger than the plate. So, per frame, inside the
 3. same actor: replace b1-b2 with plate b1-b2 warped onto the generated face (flow gen -> plate; dark features
    such as eyes, brows and the mouth opening are left alone when protect_mouth_eyes is on), b3 gained to the plate;
    new actor: gain b1-b3 so their energy matches the plate's skin region,
-4. colour (optional): move the generated skin mean to the plate's, the R-G change clamped to +-3 code values,
+4. colour (optional): move the generated skin mean to the plate's, one value per shot, the R-G change clamped to +-3
+   code values (new actor: every channel),
 5. fresh grain last: what the plate's luma-dependent noise level has and the result lacks, new seed per frame,
 6. mix the change by strength,
 7. settle b0-b3 to the energy the strength asks for (mixing unaligned textures lost ~8 % in b0-b1).
@@ -51,6 +52,7 @@ LEVELS = 5
 GAIN_MIN, GAIN_MAX = 0.5, 2.0
 GAIN_MIN_NEW = 0.82             # New actor: never soften the new texture further than this
 RG_CLAMP = 3.0 / 255.0          # R-G change limit, code values on the 8-bit scale
+NEW_CLAMP = 3.0 / 255.0         # New actor: limit of every channel, another skin must not become the plate's
 MIN_REGION_PX = 256             # below this the plate skin is "not measurable"
 _LUMA_W = (0.2126, 0.7152, 0.0722)
 
@@ -209,11 +211,31 @@ def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, 
     return res
 
 
+def _colour_gap(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor | None:
+    """[3] on the CPU: how far the plate's mean colour lies from the generated one in the region. None = too small."""
+    sel = alpha > 0.5
+    if int(sel.sum()) < MIN_REGION_PX:
+        return None
+    return (plate[..., :3][sel].float().mean(0) - gen[..., :3][sel].float().mean(0)).cpu()
+
+
+def _limit_shift(d: torch.Tensor, same: bool) -> torch.Tensor:
+    d = d.clone()
+    rg = float(d[0] - d[1])
+    if abs(rg) > RG_CLAMP:
+        excess = (rg - math.copysign(RG_CLAMP, rg)) / 2.0
+        d[0] -= excess
+        d[1] += excess
+    return d if same else d.clamp(-NEW_CLAMP, NEW_CLAMP)
+
+
 def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode: str, *, strength: float = 0.8,
                colour: bool = True, protect_mouth_eyes: bool = True, grain: bool = True, seed: int = 0,
-               flow_fn: FlowFn | None = None, settle: bool = True, hdr: bool | None = None) -> tuple[torch.Tensor, dict]:
+               flow_fn: FlowFn | None = None, settle: bool = True, hdr: bool | None = None,
+               shift: torch.Tensor | None = None) -> tuple[torch.Tensor, dict]:
     """One frame: gen / plate [H,W,C] float 0-1 at the same size, alpha [H,W] = the paste weight. Returns the new
-    gen (outside alpha > 0 unchanged) and a measured info dict. hdr: scene-linear clip (None = decide from this frame)."""
+    gen (outside alpha > 0 unchanged) and a measured info dict. hdr: scene-linear clip (None = decide from this frame).
+    shift: the colour gap of the whole shot (see _colour_gap); None = this frame's own."""
     if mode not in SKIN_MODES[1:]:
         raise ValueError(f"skin must be one of {SKIN_MODES}, got {mode!r}")
     region = (alpha > 0.5).float()
@@ -271,19 +293,14 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
     dy = reconstruct_pyramid(new)[0, 0] - reconstruct_pyramid(bg)[0, 0]
     out = g + dy[..., None]
 
-    shift = [0.0, 0.0, 0.0]
+    moved = [0.0, 0.0, 0.0]
     if colour:                                                    # 4: skin mean to the plate, R-G change clamped
         sel = region > 0.5
-        d = p[sel].mean(0) - out[sel].mean(0)
-        rg = float(d[0] - d[1])
-        if abs(rg) > RG_CLAMP:
-            excess = (rg - math.copysign(RG_CLAMP, rg)) / 2.0
-            d = d.clone()
-            d[0] -= excess
-            d[1] += excess
+        d = p[sel].mean(0) - out[sel].mean(0) if shift is None else shift.to(out)
+        d = _limit_shift(d, same)
         out = out + d
-        shift = [round(float(x) * 255, 2) for x in d]
-    info["colour_shift_8bit"] = shift
+        moved = [round(float(x) * 255, 2) for x in d]
+    info["colour_shift_8bit"] = moved
 
     if grain:                                                     # 5: fresh grain up to the plate's b0
         out, added = _fresh_grain(out, p, region, info["bands_plate"][0], int(seed),
@@ -333,6 +350,18 @@ def b0_frame_corr(frames_y: list[torch.Tensor], region: torch.Tensor) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
 
+def _shot_gaps(gaps: list[torch.Tensor | None], plate: torch.Tensor, hdr: bool) -> list[torch.Tensor | None]:
+    """One colour gap per shot, the median over its frames: measured per frame it followed the actor's mouth and eyes."""
+    from .seam_lock import scene_cuts, shot_numbers
+    n = len(gaps)
+    shot = shot_numbers(scene_cuts(plate[:n], hdr), n)
+    value = {}
+    for s in set(shot.tolist()):
+        have = [g for g, k in zip(gaps, shot) if k == s and g is not None]
+        value[s] = torch.quantile(torch.stack(have), 0.5, dim=0) if have else None
+    return [value[s] for s in shot.tolist()]
+
+
 def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alphas: list[torch.Tensor], mode: str,
                 *, strength: float, colour: bool, protect_mouth_eyes: bool, fresh_grain: bool, grain_seed: int,
                 flow_fn: FlowFn | None = None) -> tuple[torch.Tensor, list[dict]]:
@@ -341,10 +370,23 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
     infos = []
     ih, iw = int(out.shape[1]), int(out.shape[2])
     hdr = is_scene_linear(plate, out)          # once per clip, from full frames: per crop, highlights popped on and off
+
+    def visible(b):
+        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
+        return x, y, max(0, x), max(0, y), min(iw, x + w), min(ih, y + h)
+
+    shifts: list[torch.Tensor | None] = [None] * len(boxes)
+    if colour and float(strength) != 0.0 and mode in SKIN_MODES[1:]:
+        for i, b in enumerate(boxes):
+            _c2c_interrupt_check()
+            x, y, x0, y0, x1, y1 = visible(b)
+            if x1 > x0 and y1 > y0:
+                shifts[i] = _colour_gap(out[i, y0:y1, x0:x1], plate[i, y0:y1, x0:x1].to(out.device),
+                                        alphas[i][y0 - y:y1 - y, x0 - x:x1 - x])
+        shifts = _shot_gaps(shifts, plate, hdr)
     for i, b in enumerate(boxes):
         _c2c_interrupt_check()  # L9.525 Stop button
-        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "width", "height"))
-        x0, y0, x1, y1 = max(0, x), max(0, y), min(iw, x + w), min(ih, y + h)
+        x, y, x0, y0, x1, y1 = visible(b)
         if x1 <= x0 or y1 <= y0:
             infos.append({"frame": i, "skipped": "out_of_bounds"})
             continue
@@ -354,7 +396,7 @@ def skin_frames(out: torch.Tensor, plate: torch.Tensor, boxes: list[dict], alpha
         a_sub = alphas[i][sy0:sy1, sx0:sx1]
         new, info = skin_frame(out[i, y0:y1, x0:x1], pl, a_sub, mode,
                                strength=strength, colour=colour, protect_mouth_eyes=protect_mouth_eyes, grain=True,
-                               seed=seed, flow_fn=flow_fn, hdr=hdr)
+                               seed=seed, flow_fn=flow_fn, hdr=hdr, shift=shifts[i])
         res[i, y0:y1, x0:x1] = new
         info["frame"] = i
         infos.append(info)
@@ -377,7 +419,8 @@ def skin_report(infos: list[dict], mode: str) -> str:
              f"  band RMS b0-b3  plate {f(avg('bands_plate'))} | H3 {f(avg('bands_before'))} | "
              f"after {f(avg('bands_after'))}",
              f"  gains b1-b3 {' '.join(f'{x:.2f}' for x in avg('gains')[1:4])}; colour shift RGB "
-             f"{sh[0]:+.1f} {sh[1]:+.1f} {sh[2]:+.1f} (8-bit, R-G change clamped to +-3)"]
+             f"{sh[0]:+.1f} {sh[1]:+.1f} {sh[2]:+.1f} (8-bit, one value per shot, "
+             + ("R-G change" if mode == SKIN_MODES[1] else "every channel") + " limited to +-3)"]
     if len(done) < len(infos):
         lines.append(f"  {len(infos) - len(done)} frames skipped: skin area too small to measure.")
     return "\n".join(lines)
