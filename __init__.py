@@ -810,6 +810,12 @@ class MiniMaxH3Extension(ComfyExtension):
     @override
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         nodes = _load_nodes()
+        try:
+            from .mmx_utils.exec_notices import attach
+
+            attach(nodes)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("on-node warnings not installed: %s", exc)
         # One menu root for every Code2Collapse pack: "🐺 C2C/<pack>/<family>"
         # (see _c2c_menu.py). V3 categories come from define_schema, so it is
         # wrapped there. Guarded: a menu placement must never cost the nodes.
