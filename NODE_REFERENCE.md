@@ -3724,6 +3724,12 @@ Measures the camera grain of the plate OUTSIDE the mask (size and strength per b
 | `temporal` | `BOOLEAN` | default `True` | On: fresh grain every frame (like film). Off: one static grain field. |
 | `feather_px` | `INT` | default `8`, range 0…256 | Soft edge of the grain region in pixels. It reaches outward too, so above 0 some pixels outside the mask get grain as well (the report says how many). 0 = every pixel outside the mask stays exactly as it is. |
 
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `plate_light` | choice: `auto`, `display 0..1`, `scene-linear` | default `"auto"` | What both clips hold. auto looks for light above 1. A dark camera EXR without a bright lamp looks like video to it: choose scene-linear there, or its dark grain is measured in one single band. |
+
 **Outputs**
 
 | # | Name | Type | What it is |
@@ -4431,7 +4437,7 @@ Saves linear HDR frames as an OpenEXR sequence (half or float32, ZIP) in a new f
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `colour_space` | choice: `as is, no colour tag`, `linear Rec.709`, `ACEScg`, `ACES2065-1` | default `"as is, no colour tag"` | Converts the linear Rec.709 frames and writes the colour tag. For Nuke with an ACES config choose ACEScg (Read node on its default) or ACES2065-1. Without a tag Nuke takes the file for ACEScg and colours look too strong. |
-| `undo_aces_view` | `BOOLEAN` |  | Turn on when the SDR clip came from Nuke as ACES 'Output - Rec.709'. Brings the frames back to the light of the ACES plate; without it shadows are about 1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips. |
+| `undo_aces_view` | `BOOLEAN` |  | Turn on when the SDR clip came from Nuke as ACES 'Output - Rec.709'. Brings the frames back to the light of the ACES plate; without it shadows are about 1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips. The input must be linear light (for example from Gain Map Join); a 0..1 picture wired in directly comes out far wrong: for that use Gain Map Join, match_sdr_scene, ACES view. |
 
 **Outputs**
 
