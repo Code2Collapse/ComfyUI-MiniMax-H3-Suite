@@ -1242,6 +1242,9 @@ def lock_report(info: dict, s: LockSettings, has_mask: bool) -> str:
                          "nearest frame of the same shot, or stay as they were.")
         unit = "log-linear x100" if info.get("scene_linear") else "Oklab x100"
         lines.append(f"  colour error on the unchanged ring ({unit}): {info['seam_before']:.2f} -> {info['seam_after']:.2f}")
+        if has_mask:
+            lines.append("  inside the mask: not measured, there is no unchanged pixel to compare with. An error there "
+                         "does not show in these numbers - look at the picture.")
         if info.get("rgb_before") and info.get("rgb_after"):
             rb, ra = info["rgb_before"], info["rgb_after"]
             lines.append(f"  per-channel ring MAE R/G/B: "
