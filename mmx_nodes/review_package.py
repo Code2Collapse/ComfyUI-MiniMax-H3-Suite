@@ -137,6 +137,7 @@ class _View:
             raise ValueError(f"{WHO}: unknown view_space {space!r}. Choose one of: {', '.join(VIEW_SPACES)}.")
         self.view, self.space = view, space
         self.peak = {"original": 0.0, "generated": 0.0}
+        self.broken = {"original": set(), "generated": set()}      # positions with NaN or Inf pixels
         if view == VIEW_ACES or (view == VIEW_SRGB and space != "linear Rec.709"):
             # one pixel now: a missing OpenColorIO must stop the node before it writes a folder
             try:
@@ -148,6 +149,7 @@ class _View:
                     "with view_space 'linear Rec.709'. No other look was used instead.") from exc
 
     def _frame(self, f: torch.Tensor) -> torch.Tensor:
+        f = torch.nan_to_num(f, nan=0.0, posinf=65504.0, neginf=-65504.0)   # an Inf light would come out black
         if self.view == VIEW_ACES:
             return torch.from_numpy(ocio_bridge.apply_display_transform(f.numpy(), VIEW_SPACES[self.space],
                                                                         ACES_DISPLAY, ACES_VIEW)).clamp(0, 1)
@@ -159,7 +161,8 @@ class _View:
     def read(self, source: _Source, side: str, positions: list[int]) -> torch.Tensor:
         """The raw frames; ``show`` converts them (after a resize, which belongs in linear light)."""
         x = source.read(positions)
-        self.peak[side] = max(self.peak[side], float(torch.nan_to_num(x, nan=0.0, posinf=float("inf")).max()))
+        self.broken[side].update(p for p, f in zip(positions, x) if not bool(torch.isfinite(f).all()))
+        self.peak[side] = max(self.peak[side], float(torch.nan_to_num(x, nan=0.0, posinf=0.0).max()))
         return x
 
     def show(self, x: torch.Tensor) -> torch.Tensor:
@@ -187,6 +190,11 @@ class _View:
             out.append(f"Only {side} goes above 1; {other} stops at {self.peak[other]:.4g}. The same view was used for "
                        f"both. If {other} is an ordinary display picture, it is shown wrong here: convert it to "
                        f"{self.space} first.")
+        for side, where in self.broken.items():
+            if where:
+                more = ", ..." if len(where) > 20 else ""
+                out.append(f"{side}: {len(where)} of the frames read hold NaN or Inf pixels (position "
+                           f"{', '.join(map(str, sorted(where)[:20]))}{more}). NaN is shown black.")
         return out
 
 
@@ -206,6 +214,17 @@ def _start_tc(text: str, base: int) -> int:
     return ((hh * 60 + mm) * 60 + ss) * base + ff
 
 
+def _frame_step(media, numbers: list[int]) -> int:
+    """Source frames per position. One frame alone has no neighbour to measure, so its clip's own steps count."""
+    if len(numbers) > 1:
+        return grid_step(numbers)
+    step = grid_step(source_numbers(media))
+    for t in media.transforms:
+        if t.op == "step":
+            step *= t.args[0]
+    return step
+
+
 def _clock(mode: str, start: str, media, numbers: list[int], rate: Fraction):
     """(position -> timecode text, warning or ""). A clip that skips frames still counts real source time."""
     def by_number(p):
@@ -217,7 +236,7 @@ def _clock(mode: str, start: str, media, numbers: list[int], rate: Fraction):
         raise ValueError(f"{WHO}: unknown timecode_source {mode!r}. Choose one of: {TC_NUMBER}, {TC_CLIP}, {TC_START}.")
     rec = SM.record(media, media) if media is not None else {}
     exact = bool(rec.get("exact"))
-    source_fps = float(rate * grid_step(numbers)) if exact else float(rate)
+    source_fps = float(rate * _frame_step(media, numbers)) if exact else float(rate)
     if mode == TC_START:
         steady = exact and rec["step"] > 0
         first = _start_tc(start, SM.tc_base(source_fps if steady else float(rate)))
@@ -236,11 +255,14 @@ def _clock(mode: str, start: str, media, numbers: list[int], rate: Fraction):
     return by_number, f"Timecode from the clip: {why}. The timecode shown is counted from the frame number instead."
 
 
-def _bad_frames(title: str, qcs: dict, n: int, numbers: list[int], tc, difference: str, scores) -> tuple[str, str, dict]:
-    """(text file, Nuke script, manifest entry). Failed QC and high scores stay apart: the score has no limit."""
+def _bad_frames(title: str, qcs: dict, n: int, numbers: list[int], tc, difference: str, scores,
+                broken: dict) -> tuple[str, str, dict]:
+    """(text file, Nuke script, manifest entry). Failed QC and high scores stay apart: the score has no limit.
+    Frames with NaN or Inf pixels (``broken``) have no usable score, so they get their own list."""
     failed = [p for p in qcs["failed_frames"] if 0 <= p < n]
     outside = [p for p in qcs["failed_frames"] if not 0 <= p < n]
-    worst = sorted(((s, p) for p, s in scores.items() if s > 1e-6), key=lambda t: (-t[0], t[1]))[:WORST_COUNT]
+    nans = sorted(set().union(*broken.values()))
+    worst = sorted(((s, p) for p, s in scores.items() if s > 1e-6 and p not in nans), key=lambda t: (-t[0], t[1]))[:WORST_COUNT]
 
     def number(p):
         return numbers[p] if numbers[p] >= 0 else p
@@ -263,16 +285,22 @@ def _bad_frames(title: str, qcs: dict, n: int, numbers: list[int], tc, differenc
         lines.append("QC passed.")
     if outside:
         lines.append(f"QC also named positions outside this range (0-{n - 1}): {', '.join(map(str, outside))}")
+    if nans:
+        lines += ["", f"NaN OR INF PIXELS ({len(nans)} frames). Not scored.", head + "version"]
+        lines += [row(p, ", ".join(side for side, where in broken.items() if p in where)) for p in nans]
     lines += ["", f"PART 2: HIGHEST DIFFERENCE SCORE ({len(worst)} frames). Highest score, not a fail."]
     if worst:
         lines.append(head + f"{difference} score (all {n} frames measured)")
         lines += [row(p, f"{s:.4f}") for s, p in worst]
     else:
-        lines.append("difference is 'none', so nothing was measured." if difference == "none" else "No frame differs.")
+        lines.append("difference is 'none', so nothing was measured." if difference == "none" else
+                     "No other frame differs." if nans else "No frame differs.")
 
     def curve(values):
         """A Nuke key only where the value changes, held until the next one."""
-        known = dict(values)
+        known = {}
+        for f, v in values:                     # a held frame has its number twice: the higher value counts
+            known[f] = max(v, known.get(f, v))
         keys = {min(map(number, range(n))): 0}
         keys.update({f + 1: 0 for f in known})
         keys.update(known)
@@ -284,9 +312,11 @@ def _bad_frames(title: str, qcs: dict, n: int, numbers: list[int], tc, differenc
         f' label "failed QC: {len(failed)}\\nhighest score, not a fail: {len(worst)}"',
         ' addUserKnob {20 bad_frames l "Bad frames"}',
         ' addUserKnob {7 failed_qc l "failed QC" R 0 1}', f" failed_qc {curve(fail_keys)}",
+        ' addUserKnob {7 nan_or_inf l "NaN or Inf pixels" R 0 1}',
+        f" nan_or_inf {curve([(number(p), 1) for p in nans])}",
         ' addUserKnob {7 highest_score l "highest score, not a fail" R 0 1}', f" highest_score {curve(score_keys)}",
         "}", ""])
-    return "\n".join(lines) + "\n", nk, {"failed_qc": failed, "failed_outside_range": outside,
+    return "\n".join(lines) + "\n", nk, {"failed_qc": failed, "failed_outside_range": outside, "nan_or_inf": nans,
                                          "highest_score_not_a_fail": [{"frame": p, "score": round(s, 6)} for s, p in worst]}
 
 
@@ -451,7 +481,8 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                                 extra_dict={'c2c_section': 'View', 'c2c_show_if': {'timecode_source': [TC_START]}}),
                 io.Boolean.Input("bad_frames_list", default=False, optional=True,
                                  tooltip="Write bad_frames.txt and bad_frames.nk (a Nuke node with a key on each frame): "
-                                         "first the frames that failed QC, then the 10 highest difference scores, "
+                                         "first the frames that failed QC, then frames with NaN or Inf pixels, then "
+                                         "the 10 highest difference scores, "
                                          "which are not fails. Measures every compared frame, so it takes longer.",
                                  extra_dict={'c2c_section': 'Output'}),
             ],
@@ -558,8 +589,14 @@ class MiniMaxH3_ReviewPackage(io.ComfyNode):
                 idx = list(range(s, min(n, s + 2)))
                 a, b = look.read(A, "original", idx), look.read(B, "generated", idx)
                 a, b = look.show(a), look.show(_fit(b, a.shape[2], a.shape[1]))
-                scores.update(zip(idx, compare_chunk(a, b, difference, None)[0].tolist()))
-            txt, nk, bad = _bad_frames(title, qcs, n, A.numbers, tc, difference, scores)
+                got = compare_chunk(a, b, difference, None)[0].tolist()
+                # ssim of two equal pictures is off 0 by rounding: that is not a difference
+                scores.update((p, 0.0 if torch.equal(x, y) else v) for p, x, y, v in zip(idx, a, b, got))
+            if difference == "none":            # nothing was scored, so look for NaN and Inf here
+                for p in range(n):
+                    _c2c_interrupt_check()
+                    look.read(A, "original", [p]), look.read(B, "generated", [p])
+            txt, nk, bad = _bad_frames(title, qcs, n, A.numbers, tc, difference, scores, look.broken)
             (folder / "bad_frames.txt").write_text(txt, encoding="utf-8")
             (folder / "bad_frames.nk").write_text(nk, encoding="utf-8", newline="\n")
             files += ["bad_frames.txt", "bad_frames.nk"]
