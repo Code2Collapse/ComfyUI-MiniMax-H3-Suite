@@ -179,6 +179,8 @@ SAME_TONE = 0.15
 SAME_LINEAR = 2.5                  # the same limits for scene-linear light, where haze shifts a dark colour further
 DEPTH_VEIL = (-0.01, 0.20)
 MAX_SCATTER_DEPTH = 0.035          # points this far off the model are a new subject, not haze
+MIN_SAME_PATTERN = 0.9             # light and dark must lie at the same places in both pictures (correlation), or the
+#                                    fitted contrast is too low by that factor: redrawn hair alone looked like x0.43
 
 
 def _depth(m: torch.Tensor) -> torch.Tensor:
@@ -209,6 +211,18 @@ def _depth_points(gen, plate, mask, linear: bool):
     if int(ok.sum()) < MIN_PIXELS:
         return None
     return g[ok].double(), p[ok].double(), d[ok].double() * k
+
+
+def _same_pattern(g, p, where) -> float:
+    """Correlation of brightness between the two pictures in the deeper half of the mask, each depth step for itself."""
+    a, b = g.mean(1), p.mean(1)
+    num = va = vb = 0.0
+    for i in range(DEPTH_BINS // 2, DEPTH_BINS):
+        at = where == i
+        if bool(at.any()):
+            x, y = a[at] - a[at].mean(), b[at] - b[at].mean()
+            num, va, vb = num + float((x * y).sum()), va + float((x * x).sum()), vb + float((y * y).sum())
+    return num / max((va * vb) ** 0.5, 1e-18)
 
 
 def _solve_depth(g, p, d, linear: bool = False):
@@ -258,6 +272,8 @@ def _solve_depth(g, p, d, linear: bool = False):
         if moved < 1e-5:
             break
     share = float((w > 0.05).double().mean())
+    if _same_pattern(g, p, where) < MIN_SAME_PATTERN:
+        return None
     if (scale > (MAX_SCATTER if linear else MAX_SCATTER_DEPTH) or not lo < t < hi or share < MIN_AGREE
             or float(veil.min()) < DEPTH_VEIL[0] or float(veil.max()) > DEPTH_VEIL[1]):
         return None
@@ -287,7 +303,8 @@ def match_haze_depth(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: 
         have = [points[i] for i in known if a <= i < b]
         got = _solve_depth(*(torch.cat([x[j] for x in have]) for j in range(3)), linear) if have else None
         if got is None:
-            notes.append("frames %d-%d: not applied, what changed there is not haze" % (a, b - 1))
+            notes.append("frames %d-%d: not applied, what changed there is not haze, or H3 redrew hair and skin so "
+                         "that it cannot be measured (haze_floor works there)" % (a, b - 1))
             a = b
             continue
         t, veil, centre, s, share = got
@@ -357,6 +374,8 @@ def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[
             return list(gen), "haze floor: not applied - the plate is black."
         scale = GREY / level
     floor = view(torch.stack(floors) * scale).numpy()
+    # Is there anything dark at all? A dark shot is not brightened for this question, or its blacks would count as grey.
+    dark = view(torch.stack(floors) * min(scale, 1.0)).amax(1).tolist()
     tone = view(torch.stack(means) * scale)
     jumps = (tone[1:] - tone[:-1]).abs().amax(1)
     cuts = [i + 1 for i, v in enumerate(jumps.tolist()) if v > CUT]
@@ -369,7 +388,7 @@ def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[
         _c2c_check_interrupt()
         f = torch.from_numpy(floor[i]).float().to(device)
         m = masks[i].to(device).float()
-        if float(f.max()) > FLOOR_MAX or not bool((m > 0.5).any()):
+        if dark[i] > FLOOR_MAX or not bool((m > 0.5).any()):
             skipped += 1
             continue
         k = max(1, min(m.shape) // 300)
