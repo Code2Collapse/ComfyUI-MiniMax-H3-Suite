@@ -45,6 +45,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils import hdr_a29_io as HIO  # noqa: E402
 from mmx_utils import hdr_aces as HA  # noqa: E402
 from mmx_utils import hdr_math as HM  # noqa: E402
+from mmx_utils import hdr_match as HX  # noqa: E402
 from mmx_utils.hdr_model_light import model_light_join  # noqa: E402
 from mmx_utils import hdr_tonemap_preview as _TMP  # noqa: E402
 
@@ -337,7 +338,7 @@ def gain_map_join(draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3):
 
 
 HYBRID_MODES = ["full_gain", "masked_luminance_only", "masked_full_color", "dual_end_32bit_creative",
-                "model_light", "model_light_plate_colour"]
+                "model_light", "model_light_plate_colour", "match_sdr_scene", "match_sdr_display"]
 
 
 def _gauss_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -458,7 +459,12 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                        "lamps; uses only highlight_headroom_stops and dither. "
                                        "model_light_plate_colour: shape and colour of the flame, lamp or sky stay the "
                                        "picture's; the draft gives only the extra brightness. Choose it when model_light "
-                                       "turns fire red or leaves dark holes in it."),
+                                       "turns fire red or leaves dark holes in it. "
+                                       "match_sdr_scene: exact light of the SDR picture: viewed through sdr_view again "
+                                       "it is the same picture, pixel for pixel; the draft adds light only where the "
+                                       "picture is clipped. For compositing and EXR. match_sdr_display: for an HDR "
+                                       "screen: same nits as the SDR screen up to highlight_knee, only highlights "
+                                       "above it get brighter. For Save HDR10."),
                 io.Float.Input("mask_threshold", default=2.0, min=0.5, max=6.0, step=0.05, optional=True,
                                tooltip="Masked modes: the mask covers gain-joined luma above this (linear, 1.0 = "
                                        "diffuse white)."),
@@ -480,7 +486,7 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                tooltip="dual_end_32bit_creative: linear luma below which crushed/banded SDR blacks "
                                        "transition smoothly into 32-bit reconstructed shadow detail."),
                 io.Float.Input("highlight_headroom_stops", default=0.0, min=-2.0, max=4.0, step=0.1, optional=True,
-                               tooltip="dual_end_32bit_creative and both model_light modes: creative highlight expansion (+EV) above "
+                               tooltip="dual_end_32bit_creative, both model_light modes and match_sdr_scene: creative highlight expansion (+EV) above "
                                        "1.0x diffuse white (leaves midtones untouched)."),
                 io.Float.Input("highlight_color_purity", default=0.35, min=0.0, max=1.0, step=0.05, optional=True,
                                tooltip="dual_end_32bit_creative: restores rich hue saturation inside >1.0x super-white "
@@ -494,6 +500,29 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                        "colour, light and pixels, so compression blocks and colour shifts of the edited "
                                        "clip are gone; only the new part (hair, face) comes from the picture. Same size "
                                        "as the picture = pixels too; another size = colour and light only."),
+                # 2027-01-01 SDR match (owner: "pin to pin") - appended; used only by the two match_sdr modes
+                io.Combo.Input("sdr_view", options=HX.VIEWS, default=HX.VIEWS[0], optional=True,
+                               tooltip="match_sdr modes: how the SDR picture was made. sRGB for most clips; BT.1886 for "
+                                       "broadcast Rec.709 masters; ACES for clips written by Nuke with 'Output - Rec.709' "
+                                       "(then leave undo_aces_view off in Save EXR)."),
+                io.Combo.Input("highlight_detail", options=HX.DETAIL, default=HX.DETAIL[0], optional=True,
+                               tooltip="match_sdr modes: 'inside clipped areas' takes lost highlight light from draft_hdr, "
+                                       "and nothing else. 'off' ignores draft_hdr: with no HDR render, connect the SDR "
+                                       "clip to both image inputs."),
+                io.Float.Input("clip_level", default=0.985, min=0.8, max=1.0, step=0.001, optional=True,
+                               tooltip="match_sdr modes: a channel at or above this SDR value counts as clipped. Lower it "
+                                       "when compression left blown areas slightly below white."),
+                io.Boolean.Input("smooth_steps", default=True, optional=True,
+                                 tooltip="match_sdr modes: removes 8- and 10-bit banding, always by less than half a code "
+                                         "value, so the match still holds. Off = every pixel exactly as it came in."),
+                io.Float.Input("highlight_knee", default=0.5, min=0.0, max=0.95, step=0.01, optional=True,
+                               tooltip="match_sdr_display: highlights grow above this share of SDR white (light, not code "
+                                       "value: 0.5 = half the nits). Everything darker keeps its nits."),
+                io.Float.Input("sdr_white_nits", default=100.0, min=50.0, max=1000.0, step=1.0, optional=True,
+                               tooltip="match_sdr_display: brightness of white on the SDR screen you match (100 = grading "
+                                       "monitor). Set paper_white_nits in Save HDR10 Video to the same number."),
+                io.Float.Input("peak_nits", default=1000.0, min=100.0, max=10000.0, step=10.0, optional=True,
+                               tooltip="match_sdr_display: brightest light in the result."),
             ],
             outputs=[io.Image.Output("image", tooltip="Linear HDR at the 'regen' resolution (sRGB-decoded regen x "
                                                       "upsampled gain), one frame per input frame; not clamped. Save "
@@ -507,12 +536,28 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
     def execute(cls, draft_hdr, regen, eps=1e-3, radius=4, guide_eps=1e-3, hybrid_mode="full_gain",
                 mask_threshold=2.0, mask_grow_px=6, mask_blur_sigma=10.0, sdr_clip_mask=False,
                 dither=False, black_floor_clean=0.55, shadow_blend_knee=0.04,
-                highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0, source=None) -> io.NodeOutput:
+                highlight_headroom_stops=0.0, highlight_color_purity=0.35, shadow_depth=1.0, source=None,
+                sdr_view=HX.VIEWS[0], highlight_detail=HX.DETAIL[0], clip_level=0.985, smooth_steps=True,
+                highlight_knee=0.5, sdr_white_nits=100.0, peak_nits=1000.0) -> io.NodeOutput:
         mode = hybrid_mode or "full_gain"
         if source is not None and mode not in ("model_light", "model_light_plate_colour"):
             raise ValueError(f"'source' works only with hybrid_mode 'model_light' (now {mode!r}). Choose model_light, or "
                              "disconnect 'source'.")
-        if mode == "dual_end_32bit_creative":
+        if mode in ("match_sdr_scene", "match_sdr_display"):
+            r = _img(regen, "regen")
+            detail = (highlight_detail or HX.DETAIL[0]) == HX.DETAIL[0]
+            d = _img(draft_hdr, "draft_hdr") if detail else None
+            if detail and d.shape[0] != r.shape[0]:
+                raise ValueError(f"frame counts differ: draft HDR {d.shape[0]}, picture {r.shape[0]}. Trim them to the "
+                                 "same frames, or set highlight_detail to 'off'.")
+            with torch.no_grad():
+                out, first = HX.match_join(
+                    d, r, sdr_view or HX.VIEWS[0], screen=mode == "match_sdr_display", detail=detail,
+                    headroom=float(highlight_headroom_stops), knee=float(highlight_knee), peak_nits=float(peak_nits),
+                    white_nits=float(sdr_white_nits), smooth=bool(smooth_steps), clip=float(clip_level),
+                    check=_c2c_interrupt_check)
+            report = f"{first}\n{out.shape[0]} frames; output {_stats(out)}"
+        elif mode == "dual_end_32bit_creative":
             d = _img(draft_hdr, "draft_hdr")
             r = _img(regen, "regen")
             if d.shape[0] != r.shape[0]:

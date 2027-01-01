@@ -45,6 +45,35 @@ jobs panel.
 **HDR Eval Report** compares decoded HDR with the ground truth and prints the error in stops for each brightness band
 (the same table as the H3HDR test node).
 
+## 7. Make HDR that matches the SDR picture exactly
+Use **HDR Gain Map Join**. Put the SDR clip on `regen` and the decoded H3 HDR render on `draft_hdr`. No HDR render? Put the
+SDR clip on both and set `highlight_detail` to **off**.
+
+| You want | `hybrid_mode` | Then |
+|---|---|---|
+| Linear light for comp | `match_sdr_scene` | Save EXR Sequence, `undo_aces_view` off |
+| A video for an HDR screen | `match_sdr_display` | Save HDR10 Video, `paper_white_nits` = `sdr_white_nits` |
+
+Set `sdr_view` to how the SDR clip was made: sRGB, BT.1886, or ACES for clips written by Nuke with "Output - Rec.709".
+
+- **match_sdr_scene**: look at the result through the same view and you get the input picture back. Brightness, contrast, grade
+  and colour are the input's. The HDR render adds light only inside clipped pixels, starting from zero at their edge.
+- **match_sdr_display**: everything up to `highlight_knee` has the nits of the SDR screen. Only brighter parts grow, smoothly,
+  up to `peak_nits`, with the same hue.
+- `smooth_steps` removes 8- and 10-bit banding by less than half a code value, so rounding gives the input back.
+- Blown areas that compression left slightly below white: lower `clip_level` (for example 0.95).
+
+Measured on synthetic pictures (CPU, 2027-01-01; error in 16-bit steps, 257 steps = one 8-bit code):
+
+| View | Error in float32, steps not smoothed | Extra error of a half-float EXR |
+|---|---|---|
+| sRGB | max 0.01 | max 10 |
+| BT.1886 | max 0.01 | max 48 |
+| ACES | mean 0.1-0.6; 99.9 % of pixels under 14; worst pixel 942 (0.005 % of pixels above half an 8-bit code) | up to about 920 in very saturated colours: save ACES clips as **float32** |
+
+Time for one 4K frame: about 3 s (sRGB, BT.1886) or 13 s (ACES). ACES never shows pure black: code 0 comes back 14 steps higher.
+Not tested yet: a real H3 HDR render, and a look on a real HDR screen.
+
 ## What was tested, and what was not
 - Tested on this computer with made-up (synthetic) pictures: the curve round trip (error < 0.0001 relative from
   0.001x to 16384x white), EXR keeps values above 1, the bias table, gamut, PQ, the gain-map join, file writing.
