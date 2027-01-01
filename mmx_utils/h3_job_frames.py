@@ -157,16 +157,13 @@ def save_attempt(d: str, keep: torch.Tensor, tail: torch.Tensor, first: int) -> 
 
 
 def clear_attempt(d: str) -> None:
-    """A changed plan can number an attempt like an older one: its frames must not mix with the new ones."""
+    """A changed plan can number an attempt like an older one: its frames must not mix with the new ones
+    (they would be in the movie)."""
     for folder in (d, os.path.join(d, "tail")):
         if os.path.isdir(folder):
             for f in os.listdir(folder):
                 if f.startswith("frame_") and f.endswith((".png", ".exr")):
                     os.remove(os.path.join(folder, f))
-    forget(d)
-
-
-def forget(d: str) -> None:
     try:
         os.remove(os.path.join(d, MANIFEST))
     except FileNotFoundError:

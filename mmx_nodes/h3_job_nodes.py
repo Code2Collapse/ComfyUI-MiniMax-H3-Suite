@@ -1271,9 +1271,7 @@ def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, lat
     if exr:
         JF.check_space(d, JF.segment_bytes(keep.shape[0] + tail.shape[0], keep.shape[2], keep.shape[1]),
                        f"segment {sid}")
-        JF.clear_attempt(d)
-    else:
-        JF.forget(d)
+    JF.clear_attempt(d)
     for k in range(keep.shape[0]):
         cut.add(keep[k])
         _write_png16(os.path.join(d, f"frame_{a0 + k:07d}.png"), keep[k])
