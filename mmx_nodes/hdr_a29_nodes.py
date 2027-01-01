@@ -461,8 +461,8 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                        "picture's; the draft gives only the extra brightness. Choose it when model_light "
                                        "turns fire red or leaves dark holes in it. "
                                        "match_sdr_scene: exact light of the SDR picture: viewed through sdr_view again "
-                                       "it is the same picture, pixel for pixel; the draft adds light only where the "
-                                       "picture is clipped. For compositing and EXR. match_sdr_display: for an HDR "
+                                       "it is the same picture; the draft adds light only where the picture is clipped "
+                                       "(see clip_level). For compositing and EXR. match_sdr_display: for an HDR "
                                        "screen: same nits as the SDR screen up to highlight_knee, only highlights "
                                        "above it get brighter. For Save HDR10."),
                 io.Float.Input("mask_threshold", default=2.0, min=0.5, max=6.0, step=0.05, optional=True,
@@ -510,19 +510,23 @@ class MiniMaxH3_HDRGainMapJoin(io.ComfyNode):
                                        "and nothing else. 'off' ignores draft_hdr: with no HDR render, connect the SDR "
                                        "clip to both image inputs."),
                 io.Float.Input("clip_level", default=0.985, min=0.8, max=1.0, step=0.001, optional=True,
-                               tooltip="match_sdr modes: a channel at or above this SDR value counts as clipped. Lower it "
-                                       "when compression left blown areas slightly below white."),
+                               tooltip="match_sdr modes: a channel at or above this SDR value counts as clipped and may get "
+                                       "light from draft_hdr; it then comes back as full white (0.985: at most 3 codes of 255 "
+                                       "brighter). 1.0 = every pixel comes back exactly. Lower it when compression left "
+                                       "blown areas slightly below white and they stay flat."),
                 io.Boolean.Input("smooth_steps", default=True, optional=True,
                                  tooltip="match_sdr modes: removes 8- and 10-bit banding, always by less than half a code "
                                          "value, so the match still holds. Off = every pixel exactly as it came in."),
                 io.Float.Input("highlight_knee", default=0.5, min=0.0, max=0.95, step=0.01, optional=True,
-                               tooltip="match_sdr_display: highlights grow above this share of SDR white (light, not code "
-                                       "value: 0.5 = half the nits). Everything darker keeps its nits."),
+                               tooltip="match_sdr_display: highlights grow above this share of SDR white (luminance, not "
+                                       "code value: 0.5 = half the nits). Everything darker keeps its nits, also strong "
+                                       "colours: pure red has 21 % of white's nits, so lower this to brighten neon and fire."),
                 io.Float.Input("sdr_white_nits", default=100.0, min=50.0, max=1000.0, step=1.0, optional=True,
                                tooltip="match_sdr_display: brightness of white on the SDR screen you match (100 = grading "
                                        "monitor). Set paper_white_nits in Save HDR10 Video to the same number."),
                 io.Float.Input("peak_nits", default=1000.0, min=100.0, max=10000.0, step=10.0, optional=True,
-                               tooltip="match_sdr_display: brightest light in the result."),
+                               tooltip="match_sdr_display: brightest light in the result. With highlight_detail on, white "
+                                       "gets half of the way in stops (316 of 1000 nits) and the draft's highlights use the rest."),
             ],
             outputs=[io.Image.Output("image", tooltip="Linear HDR at the 'regen' resolution (sRGB-decoded regen x "
                                                       "upsampled gain), one frame per input frame; not clamped. Save "

@@ -5,7 +5,8 @@ scene:   the exact inverse of the SDR view. Shown through the same view again, t
 display: light on a screen, 1.0 = the SDR screen's white. Below the knee the nits are the SDR nits; above it highlights grow
          smoothly up to the peak with the hue kept.
 An HDR render (the H3 draft) may add light, and only inside clipped pixels: every other pixel is never touched, so it
-stays bit for bit what it is without the draft. Everything is float32; one frame in work at a time, in row strips.
+stays bit for bit what it is without the draft. The added light is pinned to zero where a clipped area meets the picture,
+so a render with another contrast or level leaves no outline. Everything is float32, one frame in work at a time.
 """
 from __future__ import annotations
 
@@ -52,24 +53,66 @@ def display_light(code: torch.Tensor, view: str) -> torch.Tensor:
     return HM.srgb_to_linear(code) if view == VIEWS[0] else code.clamp(0.0, 1.0).pow(2.4)
 
 
+def above_knee(lum: torch.Tensor, knee: float) -> torch.Tensor:
+    """0 up to the knee, 1 at SDR white; starts and ends with zero slope, so there is no visible joint."""
+    u = ((lum - knee) / max(1e-4, 1.0 - knee)).clamp(0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
 def expand(lin: torch.Tensor, knee: float, stops: float, extra=None) -> torch.Tensor:
-    """Display light -> display light with highlights above 'knee' lifted by up to 'stops'. The lift is one factor for R, G
-    and B (hue kept) and starts with zero slope, so there is no visible joint. Driven by half luma, half brightest channel:
-    a pure red shirt is not a highlight."""
-    if stops <= 0 and extra is None:
-        return lin
-    u = ((0.5 * (_luma(lin) + lin.amax(-1)) - knee) / max(1e-4, 1.0 - knee)).clamp(0.0, 1.0)
-    ev = max(0.0, stops) * u * u * (3.0 - 2.0 * u)
-    if extra is not None:
-        ev = ev + extra
-    return lin * torch.exp2(ev)[..., None]
+    """Display light -> display light with everything brighter than 'knee' (luminance, so nits) lifted by up to 'stops', plus
+    'extra' stops from the render. One factor for R, G and B: hue kept. At or below the knee nothing changes."""
+    ev = stops if extra is None else stops + extra
+    return lin * torch.exp2(above_knee(_luma(lin), knee) * ev)[..., None]
+
+
+_CROSS = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], np.float32)
+
+
+def edge_level(ev: np.ndarray, area: np.ndarray, pin: np.ndarray, reach: float) -> np.ndarray:
+    """What to take off 'ev' inside 'area' so that it is 0 where 'pin' is 1: a smooth sheet through the pinned values that
+    fades to 0 over about 'reach' pixels (screened Laplace, solved coarse to fine). pin 0 = leave that edge free."""
+    m = area.astype(np.float32)
+    w = pin / (1.0 - pin + 1e-5)
+    levels, r = [(m, w, w * ev)], float(reach)
+    while min(m.shape) > 8 and r > 1.5:
+        size = ((m.shape[1] + 1) // 2, (m.shape[0] + 1) // 2)
+        m, w, v = (cv2.resize(x, size, interpolation=cv2.INTER_AREA) for x in levels[-1])
+        levels.append((m, 4.0 * w, 4.0 * v))
+        m, r = levels[-1][0], r / 2
+    q, above = np.zeros(m.shape, np.float32), None                       # q = area share x sheet
+    for k in range(len(levels) - 1, -1, -1):
+        m, w, v = levels[k]
+        size = (m.shape[1], m.shape[0])
+        if above is not None:
+            q = cv2.resize(q, size, interpolation=cv2.INTER_LINEAR)
+            q *= m / np.maximum(cv2.resize(above, size, interpolation=cv2.INTER_LINEAR), 1e-6)
+        scale = cv2.filter2D(m, -1, _CROSS, borderType=cv2.BORDER_CONSTANT)
+        scale += w + (2.0 ** k / reach) ** 2 * m + 1e-12
+        cv2.divide(m, scale, dst=scale)
+        tmp = np.empty_like(q)
+        for _ in range(40 if above is None else 8):                     # in place: 4K stays quick
+            cv2.filter2D(q, -1, _CROSS, dst=tmp, borderType=cv2.BORDER_CONSTANT)
+            cv2.add(tmp, v, dst=tmp)
+            cv2.multiply(tmp, scale, dst=tmp)
+            cv2.addWeighted(q, 0.2, tmp, 0.8, 0.0, dst=q)
+        above = m
+    return q / np.maximum(above, 1e-6)
+
+
+def _hard_edge(x: np.ndarray, r: int) -> np.ndarray:
+    """0 where the picture runs smoothly (under 0.7 stops within r pixels), 1 at an edge of its own (1.5 stops and more)."""
+    low = cv2.erode(x, np.ones((2 * r + 1, 2 * r + 1), np.uint8), borderType=cv2.BORDER_REPLICATE)
+    return _smooth(torch.from_numpy((np.log2(x / low) - 0.7) / 0.8)).numpy()
 
 
 class _Draft:
     """The H3 render, matched to the SDR picture's exposure at the render's own size."""
 
-    def __init__(self, draft, pic, clip, check):
-        self.draft, self.pic, self.clip = draft, pic, clip
+    def __init__(self, draft, pic, clip, check, view=VIEWS[0], screen=False):
+        self.draft, self.pic, self.clip, self.view = draft, pic, clip, view
+        self.aces = view == VIEWS[2] and not screen
+        self.single = screen or self.aces           # one factor for R, G and B: hue kept
         h, w = pic.shape[1:3]
         dh, dw = draft.shape[1:3]
         if abs(dw / dh - w / h) > 0.02 * w / h:
@@ -102,10 +145,22 @@ class _Draft:
             self.pull.append(min(2.0, max(0.5, num / den / lift[i])) if lift[i] > 0.02 else 1.0)
 
     def _small(self, i):
+        """(light of the SDR picture, share of clipped pixels) at the render's size."""
         p = _pic(self.pic, i)
-        lin = HM.srgb_to_linear(p).permute(2, 0, 1)[None]
-        a = (p.amax(-1) >= self.clip).float()[None, None]
-        return F.interpolate(lin, size=self.size, mode="area"), F.interpolate(a, size=self.size, mode="area")
+        a = self._over(p).any(-1).float()[None, None]
+        if self.aces:               # the view is undone on the small picture: fast, and the same light as the full-size result
+            code = HM.linear_to_srgb(F.interpolate(HM.srgb_to_linear(p).permute(2, 0, 1)[None], size=self.size, mode="area"))
+            light = HA.undo_aces_view_exact(code[0].permute(1, 2, 0).numpy())[0]
+            lin = torch.from_numpy(light).clamp_min(0.0).permute(2, 0, 1)[None]
+        else:
+            lin = F.interpolate(display_light(p, self.view).permute(2, 0, 1)[None], size=self.size, mode="area")
+        return lin, F.interpolate(a, size=self.size, mode="area")
+
+    def _over(self, p):
+        """Clipped channels. ACES mixes the channels, so there only a pixel clipped in all three has lost its light; the
+        others still tell it, and more light would change the channels that are not clipped."""
+        over = p >= self.clip
+        return over.all(-1, keepdim=True).expand_as(over) if self.aces else over
 
     def matched(self, i, p):
         d = torch.nan_to_num(self.draft[i, ..., :3].detach().cpu().float(), nan=0.0, posinf=16384.0, neginf=0.0)
@@ -122,44 +177,69 @@ class _Draft:
             num, den = num + k * _blur(gap * m, s), den + k * _blur(m, s).clamp_min(0.0)
         return d * torch.exp2((num / den).clamp(-3.0, 3.0))
 
-    def gain(self, i, p, headroom):
-        """(row index, column index, factor per channel) of the clipped pixels; None when nothing is clipped."""
-        over = p >= self.clip
-        ys, xs = torch.nonzero(over.any(-1), as_tuple=True)
+    def _coloured(self, d, p):
+        """Where only some channels are clipped the others are the truth: the render is scaled to them, so it gives the
+        clipped ones by its hue. That scale runs on smoothly into the fully clipped area, or the colour would turn there."""
+        size = d.shape[-2:]
+        code = F.interpolate(p.permute(2, 0, 1)[None], size=size, mode="area")[0]
+        over = code >= self.clip
+        some = over.any(0)
+        if not bool((some & ~over.all(0)).any()):
+            return d
+        plate = display_light(code, self.view).clamp_min(1e-4)
+        light = d.clamp_min(1e-5)
+        held = (1.0 - _smooth((code - 0.8) / max(1e-3, self.clip - 0.8))).clamp_min(1e-6) * ~over
+        share = held * light / light.sum(0)
+        k = ((share * torch.log2(plate / light)).sum(0) / share.sum(0).clamp_min(1e-12)).clamp(-3.0, 3.0)
+        k = k * _smooth((share.sum(0) / held.sum(0).clamp_min(1e-12) - 0.05) / 0.15)      # a nearly black channel tells nothing
+        near = min(size)
+        pin = (some & ~over.all(0)).float().numpy() * (1.0 - _hard_edge(plate.amax(0).numpy(), max(2, round(near / 360.0))))
+        k = edge_level(k.numpy(), some.numpy(), pin, max(4.0, near / 16.0))
+        return d * torch.exp2(torch.from_numpy(k))
+
+    def gain(self, i, p, base, headroom):
+        """(rows, columns, stops) to add to 'base', the light of the picture 'p', in its clipped pixels: [N, 3], or [N, 1] when
+        one factor serves all channels. None when nothing is clipped."""
+        over = self._over(p).numpy()
+        ys, xs = np.nonzero(over.any(-1))
         if not len(ys):
             return None
         h, w = p.shape[:2]
-        soft = max(2.0, min(h, w) / 180.0)
-        ramp = []
-        for c in range(3):                      # 0 at the edge of the clipped area, 1 a few pixels inside; 0 everywhere else
-            m = np.ascontiguousarray(over[..., c].numpy().astype(np.uint8))
-            if m.all():
-                ramp.append(torch.ones(len(ys)))
-            elif not m.any():
-                ramp.append(torch.zeros(len(ys)))
-            else:
-                ramp.append(_smooth(torch.from_numpy(cv2.distanceTransform(m, cv2.DIST_L2, 5))[ys, xs] / soft))
-        ramp = torch.stack(ramp, -1)
-        d = self.matched(i, self._small(i)[0])
-        fy, fx = (h / d.shape[-2]), (w / d.shape[-1])
-        light = []
-        for a in range(0, len(ys), 1 << 20):                                            # bilinear, only where needed
-            y = ((ys[a:a + (1 << 20)] + 0.5) / fy - 0.5).clamp(0, d.shape[-2] - 1)
-            x = ((xs[a:a + (1 << 20)] + 0.5) / fx - 0.5).clamp(0, d.shape[-1] - 1)
-            y0, x0 = y.long(), x.long()
-            y1, x1 = (y0 + 1).clamp_max(d.shape[-2] - 1), (x0 + 1).clamp_max(d.shape[-1] - 1)
-            v, u = y - y0, x - x0
-            light.append(((d[0][:, y0, x0] * (1 - u) + d[0][:, y0, x1] * u) * (1 - v)
-                          + (d[0][:, y1, x0] * (1 - u) + d[0][:, y1, x1] * u) * v).T)
-        light = torch.cat(light)
-        plate = HM.srgb_to_linear(p[ys, xs]).clamp_min(1e-4)
-        # a channel that is not clipped is the truth: the render is scaled to it and gives the clipped one by its hue
-        held = 1.0 - ramp
-        have, made = (held * plate).sum(-1), (held * light).sum(-1)
-        trust = _smooth((made / light.sum(-1).clamp_min(1e-6) - 0.1) / 0.25)
-        light = light * torch.exp2((torch.log2(have.clamp_min(1e-5) / made.clamp_min(1e-5))).clamp(-3, 3) * trust)[:, None]
-        ev = torch.log2(light.clamp_min(1e-6) / plate).clamp_min(0.0) * self.pull[i] + headroom
-        return ys, xs, torch.exp2(ramp * ev.clamp_min(0.0)), plate
+        d = self.matched(i, self._small(i)[0])[0]
+        if self.single:
+            d, over = _luma(d.permute(1, 2, 0))[None], over.any(-1, keepdims=True)
+        else:
+            d = self._coloured(d, p)
+        reach, r = max(4.0, min(h, w) / 16.0), max(2, round(min(h, w) / 360.0))
+        ev, made = np.zeros((len(ys), len(d)), np.float32), np.zeros((len(ys), len(d)), np.float32)
+        for c in range(len(d)):
+            yc, xc = np.nonzero(over[..., c])
+            if not len(yc):
+                made[:, c] = cv2.resize(d[c].numpy(), (w, h), interpolation=cv2.INTER_LINEAR)[ys, xs]
+                continue
+            box = (slice(max(0, yc.min() - r), yc.max() + r + 1), slice(max(0, xc.min() - r), xc.max() + r + 1))
+            area = np.ascontiguousarray(over[..., c][box].astype(np.uint8))
+            plate = (_luma(base[box]) if self.single else base[box][..., c]).clamp_min(1e-4).numpy()
+            light = cv2.resize(d[c].numpy(), (w, h), interpolation=cv2.INTER_LINEAR)
+            made[:, c], light = light[ys, xs], light[box]
+            e = np.log2(np.maximum(light, 1e-6) / plate).clip(-1.0, 14.0) * self.pull[i] + headroom
+            # Pinned where the picture runs smoothly into the clipped area. Where it has a hard edge of its own (a window in
+            # a dark wall) the light really does jump: that edge stays free, or the window would get a dull rim.
+            edge = area - cv2.erode(area, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_REPLICATE)
+            pin = edge * (1.0 - _hard_edge(plate, r))
+            e = np.maximum(e - edge_level(e, area, pin, reach), 0.0) * area
+            inside = over[ys, xs, c]
+            ev[inside, c] = e[ys[inside] - box[0].start, xs[inside] - box[1].start]
+        ys, xs, ev = torch.from_numpy(ys), torch.from_numpy(xs), torch.from_numpy(ev)
+        if not self.single:
+            # One channel can be held down alone (compression specks just below white): then the others may rise only as far
+            # as the render's colour allows, or white would turn cyan or pink there. A nearly black channel has no say.
+            made = torch.from_numpy(made).clamp_min(1e-5)
+            over_made = torch.log2(base[ys, xs].clamp_min(1e-4) / made)
+            say = _smooth((made / made.sum(-1, keepdim=True) - 0.05) / 0.15)
+            least = (over_made + ev + 14.0 * (1.0 - say)).amin(-1, keepdim=True)
+            ev = torch.minimum(ev, (least + 0.1 - over_made).clamp_min(0.0))
+        return ys, xs, ev
 
 
 def _pic(pic, i):
@@ -176,10 +256,11 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
                          "sdr_white_nits to the brightness of the SDR screen.")
     n, h, w = pic.shape[:3]
     out = torch.empty((n, h, w, 3), dtype=torch.float32)
-    render = _Draft(draft, pic, clip, check) if detail else None
+    render = _Draft(draft, pic, clip, check, view, screen) if detail else None
     stops = math.log2(peak_nits / white_nits) if screen else 0.0
     aces = view == VIEWS[2] and not screen
     worst, total, count, lost, touched, outside, steps = 0.0, 0.0, 0, 0, 0, 0, set()
+    white = 0.0
     for i in range(n):
         if check:
             check()
@@ -189,25 +270,10 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
         step = code_step(p) if smooth else 0.0
         steps.add(step)
         s = smooth_steps(p, step) if step else p
-        add = render.gain(i, p, 0.0 if screen else float(headroom)) if render else None
-        ev = None
-        if add is not None:
-            ys, xs, gain, plate = add
-            touched += len(ys)
-            if screen or aces:                 # one factor for all channels: hue kept, and ACES mixes the channels anyway
-                one = torch.log2(_luma(plate * gain) / _luma(plate)).clamp_min(0.0)
-                if screen:
-                    half = 0.5 * stops
-                    one = half * (1.0 - torch.exp(-one / max(half, 1e-4)))          # runs into the peak, never over it
-                    ev = torch.zeros(h, w)
-                    ev[ys, xs] = one
-                else:
-                    gain = torch.exp2(one)[:, None]
         for a in range(0, h, STRIP):
             b = min(h, a + STRIP)
             if screen:
-                out[i, a:b] = expand(display_light(s[a:b], view), knee, 0.5 * stops if render else stops,
-                                     None if ev is None else ev[a:b])
+                out[i, a:b] = display_light(s[a:b], view)
             elif aces:
                 got, err = HA.undo_aces_view_exact(s[a:b].numpy(), check=check)
                 out[i, a:b] = torch.from_numpy(got)
@@ -219,8 +285,24 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
                 back = HM.linear_to_srgb(x[::4, ::4]) if view == VIEWS[0] else x[::4, ::4].pow(1 / 2.4)
                 err = (back - s[a:b][::4, ::4]).abs().amax(-1)
                 worst, total, count = max(worst, float(err.max())), total + float(err.sum()), count + err.numel()
-        if add is not None and not screen:
-            out[i, ys, xs] = out[i, ys, xs] * gain
+        extra = None
+        add = render.gain(i, p, out[i], 0.0 if screen else float(headroom)) if render else None
+        if add is not None:
+            ys, xs, ev = add
+            lit = ev > 1e-4
+            touched += int(lit.any(-1).sum())
+            if screen:
+                half = 0.5 * stops                                                       # runs into the peak, never over it
+                extra = torch.zeros(h, w)
+                extra[ys, xs] = half * (1.0 - torch.exp(-ev[:, 0] / max(half, 1e-4)))
+            else:
+                out[i, ys, xs] = out[i, ys, xs] * torch.exp2(ev)
+                if bool(lit.any()):
+                    white = max(white, float((1.0 - p[ys, xs])[lit.expand(-1, 3)].max()))
+        if screen:
+            for a in range(0, h, STRIP):
+                b = min(h, a + STRIP)
+                out[i, a:b] = expand(out[i, a:b], knee, 0.5 * stops if render else stops, None if extra is None else extra[a:b])
     size = float(n * h * w)
     if screen:
         rep = (f"match_sdr_display: 1.0 = SDR white = {white_nits:g} nits. Up to {knee * white_nits:g} nits the light is the SDR "
@@ -238,6 +320,11 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
     rep += "".join(f"; {names[x]}" for x in sorted(steps) if x)
     if render:
         rep += f"; the HDR render adds light in {100 * touched / size:.2f} % of the area (clipped pixels only)"
+        if white > 1e-4:
+            rep += (f"; clipped pixels just below white come back as white, up to {white * 255:.1f} codes of 255 brighter "
+                    "(clip_level 1.0 = none)")
+        if screen:
+            rep += f"; white without extra light in the render is {white_nits * 2 ** (stops / 2):.0f} nits"
     if outside:
         rep += f"; {100 * outside / size:.3f} % of pixels were outside 0..1 and held at the edge, as an SDR screen does"
     return out, rep

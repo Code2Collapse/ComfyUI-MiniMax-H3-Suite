@@ -57,11 +57,20 @@ SDR clip on both and set `highlight_detail` to **off**.
 Set `sdr_view` to how the SDR clip was made: sRGB, BT.1886, or ACES for clips written by Nuke with "Output - Rec.709".
 
 - **match_sdr_scene**: look at the result through the same view and you get the input picture back. Brightness, contrast, grade
-  and colour are the input's. The HDR render adds light only inside clipped pixels, starting from zero at their edge.
-- **match_sdr_display**: everything up to `highlight_knee` has the nits of the SDR screen. Only brighter parts grow, smoothly,
-  up to `peak_nits`, with the same hue.
+  and colour are the input's. The HDR render adds light only inside clipped pixels (`clip_level`). It starts from zero where
+  the picture runs smoothly into the clipped area, so a render with another contrast or level leaves no outline. A hard edge
+  in the picture itself (a window in a dark wall) stays a hard edge.
+- Clipped channels come back as full white. With `clip_level` 0.985 that can be 3 codes of 255 brighter than the input; with
+  **1.0** every pixel comes back exactly. Without a render nothing is added at all.
+- ACES view: the render adds light only where all three channels are clipped. The other channels still tell the light there.
+- **match_sdr_display**: everything up to `highlight_knee` has the nits (luminance) of the SDR screen, also strong colours and
+  clipped ones. Only brighter parts grow, smoothly, up to `peak_nits`, with the same hue. Pure red is only 21 nits on a
+  100-nit screen: lower the knee if neon or fire must grow.
+- With a render connected, white that the render does not make brighter reaches 316 nits of 1000: the render's own highlights
+  use the rest. With `highlight_detail` **off**, white goes to `peak_nits`.
 - `smooth_steps` removes 8- and 10-bit banding by less than half a code value, so rounding gives the input back.
-- Blown areas that compression left slightly below white: lower `clip_level` (for example 0.95).
+- Blown areas that compression left slightly below white: lower `clip_level` (for example 0.95), or they stay flat. The same
+  goes for a noisy sky that flickers around the clip level: every pixel below it pins the light to the input.
 
 Measured on synthetic pictures (CPU, 2027-01-01; error in 16-bit steps, 257 steps = one 8-bit code):
 
@@ -71,7 +80,7 @@ Measured on synthetic pictures (CPU, 2027-01-01; error in 16-bit steps, 257 step
 | BT.1886 | max 0.01 | max 48 |
 | ACES | mean 0.1-0.6; 99.9 % of pixels under 14; worst pixel 942 (0.005 % of pixels above half an 8-bit code) | up to about 920 in very saturated colours: save ACES clips as **float32** |
 
-Time for one 4K frame: about 3 s (sRGB, BT.1886) or 13 s (ACES). ACES never shows pure black: code 0 comes back 14 steps higher.
+Time for one 4K frame: 1-5 s (sRGB, BT.1886) or 7-17 s (ACES; very colourful pictures take longest). ACES never shows pure black: code 0 comes back 14 steps higher.
 Not tested yet: a real H3 HDR render, and a look on a real HDR screen.
 
 ## What was tested, and what was not
