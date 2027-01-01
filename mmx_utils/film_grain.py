@@ -486,9 +486,12 @@ def grain_match(
     temporal: bool = True,
     feather_px: float = 8.0,
     alpha: torch.Tensor | None = None,
+    linear: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
     """Measure plate grain outside ``mask``; add the missing grain inside it.
 
+    linear: True = the clips are scene light, False = display 0..1, None = look at the clips (a dark camera EXR
+    without a light above 1 looks like display video).
     alpha: an already-feathered composite alpha to use instead of feathering
     ``mask`` (PlateRestore passes its restore_mask). Returns
     (image, grain_only RGB delta actually added, report dict).
@@ -511,8 +514,11 @@ def grain_match(
     p_max = float(plate[..., :3].max().item()) if plate.numel() else 0.0
     g_max = float(generated[..., :3].max().item()) if generated.numel() else 0.0
     raw_peak = max(p_max, g_max)
-    gen_linear = is_scene_linear(generated)  # clip-wide: a share of the pixels, not one overshooting pixel
-    shared_peak = raw_peak if raw_peak > 1.001 and (gen_linear or is_scene_linear(plate)) else 1.0
+    # clip-wide: a share of the pixels, not one overshooting pixel
+    gen_linear = is_scene_linear(generated) if linear is None else linear
+    shared_peak = raw_peak if raw_peak > 1.001 and (gen_linear or (linear is None and is_scene_linear(plate))) else 1.0
+    if linear:
+        shared_peak = max(raw_peak, 2.0)  # only says "scene light" to the bands, its size is not used
     plate_prof = measure_profile(plate, outside, luma_peak=shared_peak, flat=True)
     if plate_prof["pixels"] < MIN_BAND_PIXELS:
         return generated, zeros, {"skipped": "no plate pixels outside the mask to measure grain on",

@@ -41,6 +41,10 @@ class MiniMaxH3_FilmGrainMatch(io.ComfyNode):
                              tooltip="Soft edge of the grain region in pixels. It reaches outward too, so above 0 some "
                                      "pixels outside the mask get grain as well (the report says how many). 0 = every "
                                      "pixel outside the mask stays exactly as it is."),
+                io.Combo.Input("plate_light", options=["auto", "display 0..1", "scene-linear"], default="auto", optional=True,
+                               tooltip="What both clips hold. auto looks for light above 1. A dark camera EXR without "
+                                       "a bright lamp looks like video to it: choose scene-linear there, or its dark "
+                                       "grain is measured in one single band."),
             ],
             outputs=[
                 io.Image.Output("images", tooltip="Generated image with matched grain inside the mask."),
@@ -50,8 +54,9 @@ class MiniMaxH3_FilmGrainMatch(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, plate, generated, mask, strength=1.0, seed=0, temporal=True, feather_px=8) -> io.NodeOutput:
+    def execute(cls, plate, generated, mask, strength=1.0, seed=0, temporal=True, feather_px=8,
+                plate_light="auto") -> io.NodeOutput:
         out, grain, rep = grain_match(plate, generated, mask, float(strength), int(seed), bool(temporal),
-                                      float(feather_px))
+                                      float(feather_px), linear={"display 0..1": False, "scene-linear": True}.get(plate_light))
         text = json.dumps(rep, separators=(",", ":")) + "\n\n" + summary_text(rep)
         return io.NodeOutput(out, (grain + 0.5).clamp(0.0, 1.0), text)
