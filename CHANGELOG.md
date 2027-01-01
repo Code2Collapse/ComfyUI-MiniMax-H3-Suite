@@ -12,14 +12,20 @@ New inputs, both optional and last; the defaults give the same picture as before
 Results change in saved graphs that use these:
 - **H3 Detail Match grain, Subject Uncrop skin grain:** the darkest pixels and one band near the top got no grain at all, and
   the grain of every brightness was read half a step off. A brightness that was not measured now takes its neighbour's value.
+  Detail Match also takes a colour drift of the crop out before it compares the grain: on an even background a drift of a few
+  codes made it add the plate's grain a second time.
 - **H3 Plate Restore, colour correction on scene-linear clips:** was fitted through the sRGB curve. Now fitted in light.
 - **Subject Uncrop skin, New actor:** the last step could still soften the new texture down to about a tenth in the worst
   case. It now keeps the limit of .82 for the 4-16 px bands; the 2-4 px band still falls lower (.62 in the worst test),
   because the finest band next to it is matched to the plate.
-- **Subject Uncrop skin colour:** one shift per shot. It was measured per frame and moved with the actor's mouth. New actor:
+- **Subject Uncrop skin colour:** one shift per shot. It was measured per frame and moved with the actor's mouth. The shift
+  grows and falls with the light of the shot (fade, flicker, fire) when plate and crop both show that change. Where only one
+  of them changes it stays constant, and a colour error that changes for another reason stays in the picture. New actor:
   every channel is limited to +-3 code values.
 - **Subject Uncrop `haze_mode` "follow the plate":** refuses a shot whose new part is another subject (a brown muzzle over a grey
-  beard was recoloured) and says so. Fire and softness still work there.
+  beard was recoloured) and says so. Fire and softness still work there. Blue or cool haze over the same kind of part is
+  followed. A new part of the same hue that is only lighter or darker can not always be told from haze. Limits set on
+  synthetic clips, not yet on footage.
 - **H3 Film Grain Match on scene-linear clips:** the brightness bands are fixed around a grey card. They were stretched up to the
   brightest pixel, so one glint moved all of them.
 - **H3 Reference Colour Match, histogram mode:** the table is interpolated; a gradient no longer breaks into steps.
