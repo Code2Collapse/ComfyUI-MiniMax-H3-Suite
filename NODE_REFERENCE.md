@@ -1335,6 +1335,7 @@ Crops a region around the masked subject from every frame, sized so the whole ba
 | `bboxes_first_frame` | `INT` | default `0`, range 0…10000000 | Which of the given per-frame boxes is this batch's first frame (the window's start in the whole clip). Ignored for a single box. |
 | `mask_threshold` | `FLOAT` | default `0.1`, range 0.0…1.0, step 0.01 | Mask values above this count as subject when measuring extents. Near 0 even faint feathered edges steer the crop; near 1 only solid mask cores do. |
 | `clip_matte` | `C2C_VIDEO` |  | For jobs that run in segments: wire the whole matte (the one going into H3 Job Controller). Every segment then uses one crop that holds the subject in the whole clip, so the frames a segment continues from line up. Without it each segment plans its own crop. Works with mode combined. If the subject travels far, the crop gets larger. |
+| `enlarge_method` | choice: `bicubic`, `lanczos` | default `"bicubic"` | How `upscale_megapixels` makes the picture larger. bicubic: as before, a little softer. lanczos: keeps more fine detail, in full float precision, HDR light included. Making it smaller always uses lanczos. Masks are not affected. |
 
 **Outputs**
 
@@ -1385,7 +1386,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `rim_colour_cleanup` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Off by default. Takes a thin coloured halo out of the outermost 4-8 pixels inside the mask. It only acts where that colour is found neither deeper inside the subject nor around the mask in the generated picture. A REAL trim or piping that exists only on the rim looks the same and is faded too. A halo in a colour the subject also has is left alone. Raise it only when you see a halo, and check the edge. |
 | `skin` | choice: `Off`, `Same actor (keep plate skin)`, `New actor (match plate grain)` | default `"Off"` | Experimental (A/B not done yet). Replaces H3's frozen finest skin texture with plate-matched detail and fresh grain inside the pasted region. Off: untouched (exact original output). Same actor (keep plate skin): warps the plate's own fine skin detail onto the new face and matches grain. New actor (match plate grain): keeps the new face's detail, matched to the plate's contrast and grain. The report shows the before/after numbers. |
 | `skin_strength` | `FLOAT` | default `0.8`, range 0.0…1.0, step 0.05 | How strongly the skin pass is blended in over the pasted area. 0 = no change, 0.8 = safe starting point, 1.0 = full plate-matched detail and grain. |
-| `skin_colour` | `BOOLEAN` | default `True` | Nudges the generated skin's average tone toward the plate's, with the red-green shift clamped to +-3 (8-bit) so real lighting and blush stay intact. |
+| `skin_colour` | `BOOLEAN` | default `True` | Nudges the generated skin's average tone toward the plate's: one value per shot, with the red-green shift limited to +-3 (8-bit) so real lighting and blush stay intact. New actor: every channel is limited to +-3, so another skin colour stays what it is. |
 | `protect_mouth_eyes` | `BOOLEAN` | default `True` | Same actor only. Leaves eyes, brows, nostrils and the mouth opening as generated instead of warping plate detail over them (found by darkness, not a face parser). |
 | `fresh_grain` | `BOOLEAN` | default `True` | Uses a new grain seed on every frame, like a real camera. Off keeps the same grain pattern fixed across every frame (does not disable grain). |
 | `grain_seed` | `INT` | default `0`, range 0…4294967295 | Starting seed for the plate-matched grain (advances by 1 per frame when fresh_grain is on). Change it to re-roll the grain pattern. |
@@ -1397,6 +1398,7 @@ Pastes processed crops back into the original frames with a feathered border, op
 | `painted_masks` | `MASK` | optional | Only for `haze_mode` `stronger towards the middle`: the mask the sampler painted in, cropped like the crop. Not connected: `cropped_masks` is used. |
 | `haze_floor` | `FLOAT` | optional, 0 | Lifts the blacks of the new part to the blacks of the original video (haze and smoke lie over everything). Only tones near black change. Works alone or after `haze_match`, reads `painted_masks` when connected. 0 = off. |
 | `motion_blur` | `FLOAT` | optional, 0 | Smears fast parts of the new part along their own motion, like a film camera; places that stand still keep their exact values. The value is the shutter: 0.5 = 180 degrees. Follows the crop's own movement over the plate, never smears across a cut, works in scene-linear light. Needs OpenCV. 0 = off. |
+| `plate_light` | choice: `auto`, `display 0..1`, `scene-linear` | default `"auto"` | What `original_images` and the crop hold. auto: values above 1 mean linear light. A dark linear EXR has none and is then blended as ordinary video: choose scene-linear for it. display 0..1: ordinary video, never treated as light. Used by the paste, `colour_lock`, haze and skin. |
 
 **Outputs**
 
@@ -3718,7 +3720,7 @@ Measures the camera grain of the plate OUTSIDE the mask (size and strength per b
 | `strength` | `FLOAT` | default `1.0`, range 0.0…2.0, step 0.01 | 1.0 = match the plate; 0 = off. |
 | `seed` | `INT` | default `0`, range 0…4294967295 | Grain pattern seed (same seed = same grain). |
 | `temporal` | `BOOLEAN` | default `True` | On: fresh grain every frame (like film). Off: one static grain field. |
-| `feather_px` | `INT` | default `8`, range 0…256 | Soft edge of the grain region in pixels. |
+| `feather_px` | `INT` | default `8`, range 0…256 | Soft edge of the grain region in pixels. It reaches outward too, so above 0 some pixels outside the mask get grain as well (the report says how many). 0 = every pixel outside the mask stays exactly as it is. |
 
 **Outputs**
 

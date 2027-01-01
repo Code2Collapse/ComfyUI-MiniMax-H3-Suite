@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Colour, grain and haze faults (L9.695, 2027-01-01)
+New inputs, both optional and last; the defaults give the same picture as before:
+- **H3 Subject Uncrop `plate_light`** (`auto`, `display 0..1`, `scene-linear`): a linear EXR plate without values above 1 was
+  blended as ordinary video. `scene-linear` sets it right for the paste, colour lock, haze and skin. Together with a
+  `crop_colour` for EXR plates, `display 0..1` is an error.
+- **H3 Subject Crop `enlarge_method`** (`bicubic`, `lanczos`): used when `upscale_megapixels` enlarges the picture.
+
+Results change in saved graphs that use these:
+- **H3 Detail Match grain, Subject Uncrop skin grain:** the darkest pixels and one band near the top got no grain at all, and
+  the grain of every brightness was read half a step off. A brightness that was not measured now takes its neighbour's value.
+- **H3 Plate Restore, colour correction on scene-linear clips:** was fitted through the sRGB curve. Now fitted in light.
+- **Subject Uncrop skin, New actor:** the last step could still soften the new texture down to about a tenth in the worst
+  case. It now keeps the limit of .82 for the 4-16 px bands; the 2-4 px band still falls lower (.62 in the worst test),
+  because the finest band next to it is matched to the plate.
+- **Subject Uncrop skin colour:** one shift per shot. It was measured per frame and moved with the actor's mouth. New actor:
+  every channel is limited to +-3 code values.
+- **Subject Uncrop `haze_mode` "follow the plate":** refuses a shot whose new part is another subject (a brown muzzle over a grey
+  beard was recoloured) and says so. Fire and softness still work there.
+- **H3 Film Grain Match on scene-linear clips:** the brightness bands are fixed around a grey card. They were stretched up to the
+  brightest pixel, so one glint moved all of them.
+- **H3 Reference Colour Match, histogram mode:** the table is interpolated; a gradient no longer breaks into steps.
+- **H3 Color QC:** scene-linear input is an error. The numbers were wrong.
+- **H3 Latent Colour Anchor:** an error stops the run. It was only logged, and sampling went on without the anchor.
+
+Text only:
+- **Colour lock report:** says that the inside of the mask is not measured.
+- **H3 Film Grain Match:** the report counts the pixels outside the mask that got grain (the soft edge, `feather_px` 8 by
+  default); the tooltip says that 0 leaves them untouched.
+
 ### Attention nodes: honest reports (2027-01-01)
 - **H3 Accelerator Conflict Guard, H3 Identity Fusion, H3 NegPiP:** warn when core's Model Sparse Attention, or a Model
   Attention Backend placed last, switches Identity Fusion, TARA, NegPiP, TST or the Q/K lock off. Nothing is stopped.
