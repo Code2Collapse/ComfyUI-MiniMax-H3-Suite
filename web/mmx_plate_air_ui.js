@@ -32,8 +32,10 @@ const STYLE_ID = "mmx-plate-air-ui-v1";
 const WIDGET_NAME = "mmx_plate_air_ui";
 const MARGIN = 4;
 
-const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness", "haze_floor", "motion_blur"];
+const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness", "haze_floor", "haze_floor_mode", "motion_blur"];
 const HAZE_MODE_MIDDLE = "stronger towards the middle";
+const HAZE_MODE_STEADY = "towards the middle, steady fit";
+const HAZE_MODES_MIDDLE = new Set([HAZE_MODE_MIDDLE, HAZE_MODE_STEADY]);
 
 const PRESETS = [
   {
@@ -65,11 +67,12 @@ const PRESETS = [
   {
     id: "deep_haze",
     label: "Large in haze",
-    title: "Large replaced area in haze: haze 1, stronger towards the middle, floor 1, motion blur 0.5, fire 0, softness 0. Wire painted_masks for best result.",
+    title: "Large replaced area in haze: haze 1, towards the middle (steady fit), floor 1, keep texture, motion blur 0.5, fire 0, softness 0. Wire painted_masks for best result.",
     values: {
       haze_match: 1.0,
-      haze_mode: HAZE_MODE_MIDDLE,
+      haze_mode: HAZE_MODE_STEADY,
       haze_floor: 1.0,
+      haze_floor_mode: "keep texture",
       motion_blur: 0.5,
       fire_in_front: 0.0,
       match_softness: 0.0,
@@ -276,15 +279,16 @@ function matchPresetId(node) {
   if (haze <= 1e-6 && floor <= 1e-6 && blur <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
   if (
     Math.abs(haze - 1.0) < 0.01 &&
-    mode === HAZE_MODE_MIDDLE &&
+    mode === HAZE_MODE_STEADY &&
     Math.abs(floor - 1.0) < 0.01 &&
+    strVal(node, "haze_floor_mode", "smooth curve") === "keep texture" &&
     Math.abs(blur - 0.5) < 0.01 &&
     fire <= 1e-6 &&
     soft <= 1e-6
   ) {
     return "deep_haze";
   }
-  if (mode === HAZE_MODE_MIDDLE) return "custom";
+  if (HAZE_MODES_MIDDLE.has(mode)) return "custom";
   if (
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
@@ -462,7 +466,7 @@ function buildDom(node) {
       b.classList.toggle("is-active", id === active);
     }
     const mode = strVal(node, "haze_mode", "one value per shot");
-    const isMiddle = mode === HAZE_MODE_MIDDLE;
+    const isMiddle = HAZE_MODES_MIDDLE.has(mode);
     customBadge.textContent = isMiddle ? "Middle haze" : "Custom";
     customBadge.style.display = active === "custom" ? "inline-flex" : "none";
 
