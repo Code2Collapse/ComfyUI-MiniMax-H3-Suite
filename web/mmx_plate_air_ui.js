@@ -32,18 +32,19 @@ const STYLE_ID = "mmx-plate-air-ui-v1";
 const WIDGET_NAME = "mmx_plate_air_ui";
 const MARGIN = 4;
 
-const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness", "haze_floor"];
+const AIR_WIDGETS = ["haze_match", "haze_mode", "fire_in_front", "match_softness", "haze_floor", "motion_blur"];
 const HAZE_MODE_MIDDLE = "stronger towards the middle";
 
 const PRESETS = [
   {
     id: "smoke_fire",
     label: "Smoke & fire",
-    title: "Follow drifting haze, keep plate fire in front, and match smoke softness (haze 1, follow, floor 0, fire 1, softness 1).",
+    title: "Follow drifting haze, keep plate fire in front, and match smoke softness (haze 1, follow, floor 0, blur 0, fire 1, softness 1).",
     values: {
       haze_match: 1.0,
       haze_mode: "follow the plate",
       haze_floor: 0.0,
+      motion_blur: 0.0,
       fire_in_front: 1.0,
       match_softness: 1.0,
     },
@@ -51,11 +52,12 @@ const PRESETS = [
   {
     id: "haze_only",
     label: "Haze only",
-    title: "Follow drifting haze and lift blacks to plate floor without fire cutout or softness blur (haze 1, follow, floor 1, fire 0, softness 0).",
+    title: "Follow drifting haze and lift blacks to plate floor without fire cutout or blur (haze 1, follow, floor 1, blur 0, fire 0, softness 0).",
     values: {
       haze_match: 1.0,
       haze_mode: "follow the plate",
       haze_floor: 1.0,
+      motion_blur: 0.0,
       fire_in_front: 0.0,
       match_softness: 0.0,
     },
@@ -63,11 +65,12 @@ const PRESETS = [
   {
     id: "deep_haze",
     label: "Large in haze",
-    title: "Large replaced area in haze: haze 1, stronger towards the middle, floor 1, fire 0, softness 0. Wire painted_masks for best result.",
+    title: "Large replaced area in haze: haze 1, stronger towards the middle, floor 1, motion blur 0.5, fire 0, softness 0. Wire painted_masks for best result.",
     values: {
       haze_match: 1.0,
       haze_mode: HAZE_MODE_MIDDLE,
       haze_floor: 1.0,
+      motion_blur: 0.5,
       fire_in_front: 0.0,
       match_softness: 0.0,
     },
@@ -75,11 +78,12 @@ const PRESETS = [
   {
     id: "off",
     label: "Off",
-    title: "Turn off plate air matching (haze 0, floor 0, fire 0, softness 0).",
+    title: "Turn off plate air matching (haze 0, floor 0, blur 0, fire 0, softness 0).",
     values: {
       haze_match: 0.0,
       haze_mode: "one value per shot",
       haze_floor: 0.0,
+      motion_blur: 0.0,
       fire_in_front: 0.0,
       match_softness: 0.0,
     },
@@ -215,6 +219,27 @@ export function parsePlateAirReport(reportText) {
     }
   }
 
+  const blurLine = lines.find((l) => /^motion blur\b/i.test(l));
+  if (blurLine) {
+    rawLines.push(blurLine);
+    const notApplied = blurLine.match(/^motion blur:\s*not applied\s*[-–—:]\s*(.+)$/i);
+    if (notApplied) {
+      warns.push({ label: "Motion blur", reason: notApplied[1].trim(), line: blurLine });
+    } else {
+      const medM = blurLine.match(/\bmedian frame\s+([\d.]+)/i);
+      const maxM = blurLine.match(/\blongest\s+([\d.]+)\s+on frame\s+(\d+)/i);
+      if (medM && maxM) {
+        chips.push({
+          k: "Motion blur",
+          v: `${medM[1]}px (max ${maxM[1]}@f${maxM[2]})`,
+          title: blurLine,
+        });
+      } else if (medM) {
+        chips.push({ k: "Motion blur", v: `${medM[1]}px`, title: blurLine });
+      }
+    }
+  }
+
   if (chips.length === 0 && warns.length > 0) {
     return { kind: "warn", reason: warns.map((w) => w.reason).join("; "), raw: rawLines.join("\n") };
   }
@@ -244,14 +269,16 @@ function matchPresetId(node) {
   const haze = numVal(node, "haze_match", 0);
   const mode = strVal(node, "haze_mode", "one value per shot");
   const floor = numVal(node, "haze_floor", 0);
+  const blur = numVal(node, "motion_blur", 0);
   const fire = numVal(node, "fire_in_front", 0);
   const soft = numVal(node, "match_softness", 0);
 
-  if (haze <= 1e-6 && floor <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
+  if (haze <= 1e-6 && floor <= 1e-6 && blur <= 1e-6 && fire <= 1e-6 && soft <= 1e-6) return "off";
   if (
     Math.abs(haze - 1.0) < 0.01 &&
     mode === HAZE_MODE_MIDDLE &&
     Math.abs(floor - 1.0) < 0.01 &&
+    Math.abs(blur - 0.5) < 0.01 &&
     fire <= 1e-6 &&
     soft <= 1e-6
   ) {
@@ -262,6 +289,7 @@ function matchPresetId(node) {
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
     floor <= 1e-6 &&
+    blur <= 1e-6 &&
     Math.abs(fire - 1.0) < 0.01 &&
     Math.abs(soft - 1.0) < 0.01
   ) {
@@ -271,6 +299,7 @@ function matchPresetId(node) {
     Math.abs(haze - 1.0) < 0.01 &&
     mode === "follow the plate" &&
     Math.abs(floor - 1.0) < 0.01 &&
+    blur <= 1e-6 &&
     fire <= 1e-6 &&
     soft <= 1e-6
   ) {
