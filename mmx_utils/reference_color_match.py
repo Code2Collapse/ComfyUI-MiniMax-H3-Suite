@@ -103,7 +103,7 @@ def _apply_lut_1d(src: torch.Tensor, lo: float, hi: float, lut: torch.Tensor) ->
     """Linear between the bin centres, flat beyond the ends: the nearest entry turned a gradient into 256 steps."""
     bins = int(lut.shape[0])
     pos = ((src - lo) / (hi - lo + 1e-8) * bins - 0.5).clamp(0, bins - 1)
-    i0 = pos.long().clamp(max=bins - 2)
+    i0 = pos.long().clamp(0, bins - 2)          # 0: a NaN pixel stays NaN, it does not stop the run
     return torch.lerp(lut[i0], lut[i0 + 1], (pos - i0).to(lut.dtype))
 
 
