@@ -321,7 +321,8 @@ def _ridge_lstsq(aug: torch.Tensor, p: torch.Tensor, ridge: float = 1e-3) -> tor
     return torch.linalg.solve(ata + reg, a.T @ p.double() + reg @ prior).to(aug.dtype)
 
 
-def _fit_affine_3x4(plate_lin: torch.Tensor, gen_lin: torch.Tensor, ring: torch.Tensor) -> tuple[torch.Tensor, str]:
+def _fit_affine_3x4(plate_lin: torch.Tensor, gen_lin: torch.Tensor, ring: torch.Tensor,
+                    scene_linear: bool = False) -> tuple[torch.Tensor, str]:
     sel = ring > 0.5
     n = int(sel.sum().item())
     if n < 12:
@@ -337,6 +338,11 @@ def _fit_affine_3x4(plate_lin: torch.Tensor, gen_lin: torch.Tensor, ring: torch.
         n = g.shape[0]
     ones = torch.ones(g.shape[0], 1, device=g.device, dtype=g.dtype)
     aug = torch.cat([g, ones], dim=1)
+    if scene_linear:                     # count errors relative to the light: one lamp of 20 outweighed the whole ring
+        luma = linear_luma(p).abs()
+        w = (1.0 / (luma + 0.1 * luma.median() + 1e-6))[:, None]
+        w = w / w.mean()
+        aug, p = aug * w, p * w
     try:
         coeffs = _ridge_lstsq(aug, p)
     except RuntimeError:
@@ -511,6 +517,8 @@ def restore_frames(
 
     no_edit_mask = edit_mask is None
     scene_linear = is_scene_linear(original_images[:n], cropped_images[:n])  # once per clip, not per frame
+    to_light = (lambda v: v.float()) if scene_linear else srgb_to_linear     # an HDR clip already holds light
+    from_light = (lambda v: v) if scene_linear else linear_to_srgb
     per_frame: list[dict[str, Any]] = []
     raw_coeffs: list[torch.Tensor] = []
     ring_means: list[float] = []
@@ -537,8 +545,8 @@ def restore_frames(
         interior = interior_mask(h, w).to(cd)
         ring, ring_count, ring_ok = _build_ring(em, grow_px, interior)
 
-        plate_lin = srgb_to_linear(plate_crop[..., :3])
-        gen_lin = srgb_to_linear(gen_crop[..., :3])
+        plate_lin = to_light(plate_crop[..., :3])
+        gen_lin = to_light(gen_crop[..., :3])
         plate_luma = linear_luma(plate_lin)
         gen_luma = linear_luma(gen_lin)
 
@@ -590,7 +598,7 @@ def restore_frames(
                 # report would claim an offset was corrected.
 
         if ring_ok and colour == "affine":
-            mat, mode = _fit_affine_3x4(plate_lin, gen_lin, ring)
+            mat, mode = _fit_affine_3x4(plate_lin, gen_lin, ring, scene_linear)
             rec["colour_mode"] = mode
             raw_coeffs.append(mat)
         elif ring_ok and colour == "mean":
@@ -657,10 +665,10 @@ def restore_frames(
             mat = _median_filter_coeffs(raw_coeffs, i)
             if streaming:
                 mat = mat.to(cd)
-            gen_lin = srgb_to_linear(working[..., :3])
+            gen_lin = to_light(working[..., :3])
             corrected_lin = _apply_affine_3x4(gen_lin, mat)
-            rec["colour_magnitude_linear"] = _colour_magnitude(srgb_to_linear(plate_crop[..., :3]), corrected_lin, ring)
-            corrected_rgb = linear_to_srgb(corrected_lin)
+            rec["colour_magnitude_linear"] = _colour_magnitude(to_light(plate_crop[..., :3]), corrected_lin, ring)
+            corrected_rgb = from_light(corrected_lin)
             if working.shape[-1] > 3:
                 working = torch.cat([corrected_rgb.to(working.dtype), working[..., 3:]], dim=-1)
             else:
