@@ -40,6 +40,8 @@ from mmx_utils.seam_lock import LOCK_MODES, VIEWS, LockSettings, lock_report, lo
 from mmx_utils.subject_crop_planner import plan
 
 CATEGORY = "MiniMax H3/Crop"
+# L9.695: "lanczos" is the float one of mmx_utils/resample.py, not core's 8-bit PIL
+ENLARGE_METHODS = ("bicubic", "lanczos")
 
 
 def _resize_image(img_hwc, w, h, method="lanczos"):
@@ -271,7 +273,7 @@ def _masks_for_given_boxes(masks, n: int, first_frame: int):
 
 def _plan_and_crop(original_images, masks, sel, p, divisible_by,
                    mask_threshold, upscale_megapixels=0.0, plan_masks=None, room_masks=None, head_line="",
-                   fixed=None, room_pad: int = 0):
+                   fixed=None, room_pad: int = 0, enlarge_method: str = ENLARGE_METHODS[0]):
     """plan_masks: what the planner keeps in the window (default: masks). room_masks: cropped like the masks and
     returned last (Head Size Mode, C2C D8.21). fixed: (boxes, size or None) from given_boxes - no planning, the
     crops are cut exactly there (one plan for a whole job)."""
@@ -325,7 +327,7 @@ def _plan_and_crop(original_images, masks, sel, p, divisible_by,
         up = _upscale_size(*(size or (bw, bh)), upscale_megapixels, divisible_by)
         if up is not None:
             size = up
-            img_method, mask_method = "bicubic", "bilinear"
+            img_method, mask_method = enlarge_method, "bilinear"
 
     report = _debug_summary(binary, boxes, p["crop_scale"],
                             f"{sel} (full frame)" if full_frame else ("given boxes" if fixed is not None else sel),
@@ -610,6 +612,13 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
                             "Controller). Every segment then uses one crop that holds the subject in the whole clip, "
                             "so the frames a segment continues from line up. Without it each segment plans its own "
                             "crop. Works with mode combined. If the subject travels far, the crop gets larger."),
+                # L9.695, appended last
+                io.Combo.Input("enlarge_method", options=list(ENLARGE_METHODS), default=ENLARGE_METHODS[0], optional=True,
+                               tooltip="How upscale_megapixels makes the picture larger. bicubic: as before, a little "
+                                       "softer. lanczos: keeps more fine detail, in full float precision, HDR light "
+                                       "included. Making it smaller always uses lanczos. Masks are not affected.",
+                               extra_dict={"c2c_section": "Output",
+                                           "c2c_show_if": {"upscale_megapixels": {"not": [0]}}}),
             ],
             outputs=_OUTPUTS,
         )
@@ -618,7 +627,9 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
     def execute(cls, original_images, masks, mode, divisible_by, upscale_megapixels=0.0,
                 head_size_mode=HEAD_SIZE_MODES[0], head_scale=0.0, original_pose=None,
                 reference_pose=None, bboxes=None, bboxes_first_frame=0, mask_threshold=0.1,
-                clip_matte=None) -> io.NodeOutput:
+                clip_matte=None, enlarge_method=ENLARGE_METHODS[0]) -> io.NodeOutput:
+        if enlarge_method not in ENLARGE_METHODS:
+            raise ValueError(f"enlarge_method must be one of {', '.join(ENLARGE_METHODS)}, got {enlarge_method!r}")
         sel = mode["mode"]
         threshold = 0.1 if mask_threshold is None else float(mask_threshold)
         if sel.endswith(ADVANCED_SUFFIX):
@@ -654,7 +665,7 @@ class MiniMaxH3_SubjectCrop(io.ComfyNode):
             fixed, line = ([dict(box)] * int(original_images.shape[0]), None), f"{line}\n{note}" if line else note
         return _plan_and_crop(original_images, masks, sel, p,
                               divisible_by, threshold, upscale_megapixels, plan_masks, room, line, fixed=fixed,
-                              room_pad=room_pad)
+                              room_pad=room_pad, enlarge_method=enlarge_method)
 
 
 def _lock_device(like: torch.Tensor) -> torch.device:
