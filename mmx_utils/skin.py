@@ -49,6 +49,7 @@ def _c2c_interrupt_check():
 SKIN_MODES = ("Off", "Same actor (keep plate skin)", "New actor (match plate grain)")
 LEVELS = 5
 GAIN_MIN, GAIN_MAX = 0.5, 2.0
+GAIN_MIN_NEW = 0.82             # New actor: never soften the new texture further than this
 RG_CLAMP = 3.0 / 255.0          # R-G change limit, code values on the 8-bit scale
 MIN_REGION_PX = 256             # below this the plate skin is "not measurable"
 _LUMA_W = (0.2126, 0.7152, 0.0722)
@@ -175,11 +176,12 @@ def _fresh_grain(result: torch.Tensor, plate: torch.Tensor, region: torch.Tensor
 
 def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, info: dict,
                   strength: float, levels: tuple[int, ...] = (0, 1, 2, 3),
-                  prot: torch.Tensor | None = None) -> torch.Tensor:
+                  prot: torch.Tensor | None = None, gain_min: float = GAIN_MIN) -> torch.Tensor:
     """Step 7: mixing by strength blends two textures that do not line up, so the energies add in quadrature and
     bands 0-1 ended ~8 % below the plate at strength 0.8 (measured on the 32 NASA frames, 2026-12-14). Gain b0-b3
     of the mixed result (b0 only when grain is on) to the energy the strength asks for
-    (H3 -> plate, linear in RMS), only where pasted."""
+    (H3 -> plate, linear in RMS), only where pasted. ``gain_min``: the lower limit step 3 used; above GAIN_MIN it also
+    limits the energy asked for in b1-b3, or the passes together would take away what step 3 had kept."""
     if strength <= 0:
         return res
     w = alpha.float().clamp(0, 1)[..., None]
@@ -188,9 +190,12 @@ def _settle_bands(res: torch.Tensor, region: torch.Tensor, alpha: torch.Tensor, 
         corr = []
         new = [b.clone() for b in bands]
         for lvl in levels:
-            want = info["bands_before"][lvl] * (1 - strength) + info["bands_plate"][lvl] * strength
+            aim = info["bands_plate"][lvl]
+            if gain_min > GAIN_MIN and lvl > 0:
+                aim = max(aim, gain_min * info["bands_before"][lvl])
+            want = info["bands_before"][lvl] * (1 - strength) + aim * strength
             have = _band_rms(bands[lvl], region)
-            k = 1.0 if have < 1e-6 else min(max(want / have, GAIN_MIN), GAIN_MAX)
+            k = 1.0 if have < 1e-6 else min(max(want / have, gain_min if lvl > 0 else GAIN_MIN), GAIN_MAX)
             corr.append(round(k, 4))
             scaled = new[lvl] * k
             if prot is not None and k < 1.0:
@@ -251,7 +256,7 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
         gain_levels = (1, 2, 3)
     # In New actor mode, never crush crisp replacement texture (e.g. simian pores/fangs) below 0.82x
     # to match a dark smooth beard plate, and always shield protected mouth/eye features from softening!
-    g_min = 0.82 if (not same) else GAIN_MIN
+    g_min = GAIN_MIN_NEW if (not same) else GAIN_MIN
     for lvl in gain_levels:                                       # 3: band energy to the plate's skin
         pr, gr = info["bands_plate"][lvl], _band_rms(new[lvl], region)
         gains[lvl] = 1.0 if gr < 1e-6 else min(max(pr / gr, g_min), GAIN_MAX)
@@ -291,7 +296,7 @@ def skin_frame(gen: torch.Tensor, plate: torch.Tensor, alpha: torch.Tensor, mode
         res = _settle_bands(
             res, region, alpha, info, float(strength),
             (0, 1, 2, 3) if grain else (1, 2, 3),
-            prot=prot if protect_mouth_eyes else None,
+            prot=prot if protect_mouth_eyes else None, gain_min=g_min,
         )
     info["bands_after"] = [_band_rms(b, region) for b in _bands(_luma(res))]
     return _finish(res, gen, p, hdr), info
