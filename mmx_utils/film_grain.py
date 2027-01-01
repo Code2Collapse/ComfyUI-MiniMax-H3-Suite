@@ -15,7 +15,7 @@ Each component's grain is Gaussian-filtered white noise: an isotropic Gaussian
 kernel of standard deviation ``sigma`` px (the "grain size"; the autocorrelation
 of such grain is a Gaussian of std ``sigma * sqrt(2)``). Its amplitude depends
 on brightness: one std per luminance band (8 equal bands of the *denoised*
-plate luma). Luma and chroma grain are assumed independent of each other.
+plate luma; on scene-linear clips 8 bands of 1.5 stops around 0.18). Luma and chroma grain are assumed independent of each other.
 
 Estimator (cheap, deterministic)
 --------------------------------
@@ -77,6 +77,8 @@ _LUMA_W = (0.2126, 0.7152, 0.0722)
 _COMPONENTS = ("Y", "Cb", "Cr")
 _SIGMA_GRID = (0.0, 0.25, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.25, 2.5, 2.75, 3.0)
 _MAD_K = 1.4826
+GREY = 0.18               # scene-linear clips: the bands are fixed, this many stops to each side of a grey card
+HDR_STOPS = 6.0
 
 
 # ── filters ────────────────────────────────────────────────────────────────
@@ -226,10 +228,12 @@ def retention_for_sigma(sigma: float) -> float:
 # ── profile measurement ────────────────────────────────────────────────────
 
 def _norm_luma_01(luma: torch.Tensor, luma_peak: float = 1.0) -> torch.Tensor:
+    """Brightness as 0..1 for the bands. A peak above 1 says the clip is scene-linear: then the bands are 1.5 stops wide
+    around a grey card. They used to be stretched up to the brightest pixel, so one glint moved all of them."""
     if float(luma_peak) <= 1.001:
         return luma.clamp(0.0, 1.0)
-    denom = max(math.log1p(float(luma_peak)), 1e-6)
-    return (torch.log1p(luma.clamp_min(0.0)) / denom).clamp(0.0, 1.0)
+    stops = torch.log2(luma.clamp_min(1e-8) / GREY)
+    return ((stops + HDR_STOPS) / (2 * HDR_STOPS)).clamp(0.0, 1.0)
 
 
 def _band_index(luma: torch.Tensor, luma_peak: float = 1.0) -> torch.Tensor:
