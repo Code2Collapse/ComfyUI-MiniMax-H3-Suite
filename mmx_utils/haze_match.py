@@ -337,6 +337,9 @@ FLOOR_SHARE = 0.005                # the darkest share of the plate around the n
 FLOOR_SOFT = 0.025                 # view steps (6 of 255) over which the curve bends; above it a tone stays as it is
 FLOOR_UNDER = 0.01                 # the curve ends this far below the measured floor, where the plate's own grain reaches
 FLOOR_MAX = 0.30                   # lighter than this is no haze over black, the picture just has nothing dark
+FLOOR_MODES = ("smooth curve", "keep texture")
+FLOOR_SHARP = (0.004, 0.008)       # "keep texture": the same two numbers as FLOOR_UNDER and FLOOR_SOFT, tighter
+FLOOR_TEXTURE = (0.006, 0.02)      # "keep texture": window (share of the short side) and contrast of what counts as texture
 FLOOR_TIME = 6.0                   # frames; drifting smoke is followed, one frame's noise is not
 
 
@@ -349,15 +352,32 @@ def _plate_floor(plate: torch.Tensor) -> torch.Tensor:
     return x[x.mean(1).topk(max(8, round(len(x) * FLOOR_SHARE)), largest=False).indices].mean(0).double().cpu()
 
 
+def _without_texture(v: torch.Tensor) -> torch.Tensor:
+    """v [H, W, 3] without its faint fine texture; strong edges (a tooth in a dark mouth) stay where they are (guided
+    filter on itself)."""
+    r = max(1, round(FLOOR_TEXTURE[0] * min(v.shape[:2])))
+    x = v.movedim(-1, 0)[None]
+    box = lambda z: F.avg_pool2d(F.pad(z, (r, r, r, r), mode="replicate"), 2 * r + 1, 1)  # noqa: E731
+    mean = box(x)
+    d = x - mean                                                     # small numbers: the squares keep their digits
+    near = box(d)
+    a = (box(d * d) - near * near).clamp_min(0)
+    a = a / (a + FLOOR_TEXTURE[1] ** 2)
+    return (box(a) * d + box((1 - a) * near) + mean)[0].movedim(0, -1)
+
+
 def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[torch.Tensor], strength: float,
-                device=None, linear: bool | None = None) -> tuple[list[torch.Tensor], str]:
+                device=None, linear: bool | None = None, mode: str = FLOOR_MODES[0]) -> tuple[list[torch.Tensor], str]:
     """Nothing in the new part may be darker than black looks through the plate's air.
 
     Haze lies over everything at one distance, so the darkest place of the plate (an open mouth, a beard in shadow) shows
     its colour. match_haze learns from content both pictures share; an open mouth that is new has none and stayed half as
     dark again as the plate (measured: 21/29/35 against 30/41/45). A smooth curve lifts only tones near or under the floor
     and leaves every other tone as it is. All of the plate crop counts as evidence, also what was replaced: the darkest
-    place found is the careful choice."""
+    place found is the careful choice.
+
+    "smooth curve" also lifts tones that already sit on the floor (by 3 of 255) and presses the texture of a dark place
+    flat. "keep texture" reads the tone without its fine texture, lifts that, and leaves tones on the floor nearly alone."""
     device = device or gen[0].device
     linear = is_scene_linear(*plate) if linear is None else linear
     view = _view if linear else (lambda x: x)
@@ -398,7 +418,9 @@ def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[
         q = (q * (m / 0.1).clamp(0, 1))[..., None] * float(strength)
         x = gen[i][..., :3].to(device).float()
         v = view(x * scale)
-        lift = q * FLOOR_SOFT * F.softplus((f - FLOOR_UNDER - v) / FLOOR_SOFT)
+        under, bend = (FLOOR_UNDER, FLOOR_SOFT) if mode == FLOOR_MODES[0] else FLOOR_SHARP
+        tone_of = v if mode == FLOOR_MODES[0] else _without_texture(v)
+        lift = q * bend * F.softplus((f - under - tone_of) / bend)
         y = v + lift
         if linear:
             y = torch.sign(y) * y.abs().pow(2.4) / scale
@@ -420,4 +442,4 @@ def match_floor(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[
     return out, note + (" (%d of %d frames left alone: nothing dark in the plate)" % (skipped, len(gen)) if skipped else "")
 
 
-__all__ = ["match_haze", "match_haze_depth", "match_floor"]
+__all__ = ["FLOOR_MODES", "match_haze", "match_haze_depth", "match_floor"]

@@ -24,7 +24,7 @@ if str(_PKG) not in sys.path:
 from mmx_utils.device import output_device, run_with_cpu_fallback
 from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 from mmx_utils.color_space import is_scene_linear
-from mmx_utils.haze_match import match_floor, match_haze, match_haze_depth
+from mmx_utils.haze_match import FLOOR_MODES, match_floor, match_haze, match_haze_depth
 from mmx_utils.plate_air import HAZE_MODES, match_air
 from mmx_utils.motion_blur import motion_blur as add_motion_blur
 from mmx_utils import hdr_aces as _HA, hdr_math as _HM
@@ -907,6 +907,12 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                                        "scene-linear for it (an EXR choice in crop_colour does this by itself). display 0..1: "
                                        "ordinary video, never treated as light. Used by the paste, colour_lock, haze and skin.",
                                extra_dict=_AIR),
+                # L9.695 edges, appended: the first choice is haze_floor as before
+                io.Combo.Input("haze_floor_mode", options=list(FLOOR_MODES), default=FLOOR_MODES[0], optional=True,
+                               tooltip="How haze_floor lifts the blacks. smooth curve: as before; it also lifts tones that "
+                                       "already fit, by about 3 of 255, and a dark mouth looks flat. keep texture: lifts only "
+                                       "what is darker than the blacks of the original video and keeps its fine texture.",
+                               extra_dict={**_AIR, "c2c_show_if": {"haze_floor": {"gt": 0}}}),
             ],
             outputs=[
                 io.Image.Output(display_name="images", tooltip="Original frames with the crops blended back in."),
@@ -926,7 +932,7 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                 protect_mouth_eyes=True, fresh_grain=True, grain_seed=0, haze_match=0.0,
                 haze_mode=HAZE_MODES[0], fire_in_front=0.0, match_softness=0.0,
                 crop_colour=CROP_LIGHT[0], painted_masks=None, haze_floor=0.0, motion_blur=0.0,
-                plate_light=PLATE_LIGHT[0]) -> io.NodeOutput:
+                plate_light=PLATE_LIGHT[0], haze_floor_mode=FLOOR_MODES[0]) -> io.NodeOutput:
         if isinstance(bboxes, dict):
             frames = None
         elif isinstance(bboxes, list) and bboxes and all(isinstance(f, list) and f for f in bboxes):
@@ -966,6 +972,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
             raise ValueError(f"haze_mode must be one of {', '.join(HAZE_MODES)}, got {haze_mode!r}")
         if crop_colour not in CROP_LIGHT:
             raise ValueError(f"crop_colour must be one of {', '.join(CROP_LIGHT)}, got {crop_colour!r}")
+        if haze_floor_mode not in FLOOR_MODES:
+            raise ValueError(f"haze_floor_mode must be one of {', '.join(FLOOR_MODES)}, got {haze_floor_mode!r}")
         to_linear = crop_colour != CROP_LIGHT[0]
         if plate_light not in PLATE_LIGHT:
             raise ValueError(f"plate_light must be one of {', '.join(PLATE_LIGHT)}, got {plate_light!r}")
@@ -1030,7 +1038,8 @@ class MiniMaxH3_SubjectUncrop(io.ComfyNode):
                             skin_masks = torch.stack([m if f is None else m * (1 - f.to(m)) for m, f in zip(masks, fires)])
                     if floor > 0.0:                                 # L9.695: last, on what the steps above left too dark
                         done, note = run_with_cpu_fallback(
-                            lambda dev: match_floor(done, plates, where, floor, device=dev, linear=plate_linear),
+                            lambda dev: match_floor(done, plates, where, floor, device=dev, linear=plate_linear,
+                                                    mode=haze_floor_mode),
                             device=device, label="H3 Subject Uncrop haze floor")
                         notes.append(note)
                     if shutter > 0.0:                               # L9.695: a camera smears the picture with its haze
