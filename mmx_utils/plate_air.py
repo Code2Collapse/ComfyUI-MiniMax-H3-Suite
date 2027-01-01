@@ -31,6 +31,8 @@ WARM_FIT = 0.22                    # more red-minus-blue than the new part by th
 FIRE = (0.12, 0.40)                # red-minus-blue gain where a flame starts to cover / covers fully
 SAME_PATTERN = (0.3, 0.6)          # scene-linear: likeness of the old part to itself: a flame hides it / only lit brighter
 NEW_SUBJECT = (0.02, 0.04, 0.08)   # a new subject: points this far off the line, and "haze" that takes this much light away / is this much bluer than red
+NEW_COLOUR = 0.14                  # ... and its colour changes from dark to light in another way by this much
+NEW_DARKER = 0.07                  # "haze" that takes this much light away is a new subject whatever its colour
 GREY = 0.18
 SMOOTH_FRAMES = 1.5
 MAX_BLUR = 5.0
@@ -115,13 +117,27 @@ def _fit(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
     return np.array([t, *veil.tolist()])
 
 
+def _shading(x: torch.Tensor) -> torch.Tensor:
+    """[3]: how much each channel rises when the part gets lighter, 1 = with the mean. Brown hair gains more red than blue,
+    grey hair gains all alike. Haze of any colour and thickness leaves this as it is: it scales all channels by the same
+    factor and adds a constant."""
+    x = x.double()
+    y = x.mean(1)
+    ends = y.quantile(torch.tensor([0.02, 0.98], dtype=y.dtype, device=y.device))
+    x = x[(y >= ends[0]) & (y <= ends[1])]
+    x = x - x.mean(0)
+    y = x.mean(1)
+    return (x * y[:, None]).sum(0) / (y * y).sum().clamp_min(1e-9)
+
+
 def _new_subject(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor, linear: bool) -> bool | None:
     """Is the new part another subject (a brown muzzle over a grey beard), so that no haze explains the difference? Small
     pictures in the view; None = cannot be told.
 
     Distance from the line alone does not tell it: strands of the same hair that do not line up lie as far off it (0.03 to
-    0.07) as a muzzle does (0.04 to 0.06). But haze only adds light, white or warm from a fire. A line that needs to take
-    light away, or to add clearly more blue than red, recolours a subject."""
+    0.07) as a muzzle does (0.04 to 0.06). But haze only adds light, mostly white or warm from a fire. A line that takes
+    light away, or adds clearly more blue than red, is a suspect: smoke at night is blue too, and a crop can come out a bit
+    too bright. So the part must also be shaded in another colour than the old one (see _shading)."""
     if linear:                                                      # an EXR has any exposure: judge a bright one as on a grey card
         level = float(_to_linear(p).mean(-1).median())
         k = min(1.0, GREY / level) ** (1 / 2.4) if level > 0 else 1.0
@@ -134,7 +150,16 @@ def _new_subject(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor, linear: bool
     scatter = 1.4826 * float((p - t * g - veil)[ok].norm(dim=1).median())
     light = veil + max(t - 1.0, 0.0) * g[ok].mean(0)                # a contrast above 1 only makes up for a lower veil
     off, dark, blue = NEW_SUBJECT
-    return scatter > off and (float(light.min()) < -dark or float(light[2] - light[0]) > blue or t <= TRANSMISSION[0])
+    if scatter <= off:
+        return False
+    if float(light.min()) < -NEW_DARKER or t <= TRANSMISSION[0]:
+        return True
+    if float(light.min()) >= -dark and float(light[2] - light[0]) <= blue:
+        return False
+    other = (_shading(g[ok]) - _shading(p[ok])).norm()
+    if linear:                                                      # haze added to the light shows there, not in the view
+        other = torch.minimum(other, (_shading(_to_linear(g[ok])) - _shading(_to_linear(p[ok]))).norm())
+    return float(other) > NEW_COLOUR
 
 
 def _fit_linear(g: torch.Tensor, p: torch.Tensor, m: torch.Tensor):
@@ -376,8 +401,8 @@ def match_air(gen: list[torch.Tensor], plate: list[torch.Tensor], masks: list[to
         y = _to_linear(y) if linear else y
         y = y.to(gen[i].device)
         out.append(y if gen[i].shape[-1] == 3 else torch.cat([y, gen[i][..., 3:].float()], dim=-1))
-    why = ("haze not applied%s - the new part is another subject than the old one (other colour, not only haze). Use "
-           "another haze_mode, or haze_match 0.")
+    why = ("haze not applied%s - the new part looks like another subject than the old one: haze alone does not explain "
+           "the colour difference. Use another haze_mode, or haze_match 0.")
     ok = ~np.isnan(fits[:, 0])
     ok_haze = ok & np.array([s not in refused for s in shot.tolist()])
     span = lambda v, k=1.0, f="%.2f": (f + " to " + f) % (v.min() * k, v.max() * k)  # noqa: E731
