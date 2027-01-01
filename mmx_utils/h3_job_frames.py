@@ -312,7 +312,14 @@ def _swap_in(part: str, out: str) -> str:
         except OSError as exc:
             raise ValueError(f"H3 Job: the earlier delivery {out} is in use ({exc}). Close the program that shows it "
                              "and queue again; the frames are kept.") from exc
-    os.replace(part, out)
+    try:
+        os.replace(part, out)
+    except OSError as exc:
+        if old:                                                 # put the earlier delivery back where job.json says it is
+            os.replace(old, out)
+        raise ValueError(f"H3 Job: the finished delivery {part} could not be renamed to {os.path.basename(out)}, it is in "
+                         f"use ({exc}). " + ("The earlier delivery is unchanged. " if old else "")
+                         + "Queue again; the frames are kept.") from exc
     if not old:
         return ""
     try:
