@@ -6675,6 +6675,11 @@ Writes a review folder: review.html (A/B wipe per frame, difference heatmaps, QC
 | `version_manifest` | `STRING` | default `""` | JSON: which versions these are. |
 | `qc` | `STRING` | default `""` | JSON: {"passed": true} / {"verdict": "fail", "checks": [{"name", "ok", "frames"}]} |
 | `annotations` | `STRING` | default `""` | JSON list: [{"frame": 12, "text": "fix the cuff"}] (frame = position). |
+| `view` | choice: `as is`, `sRGB curve`, `ACES 2.0 SDR (Rec.709)` | default `"as is"` | How both versions are shown, in every picture, heatmap and the movie. For a linear plate choose the sRGB curve (cuts above 1 to white) or ACES (rolls highlights off; needs OpenColorIO). Both versions must be in `view_space`. Only the review is converted, never your clip. |
+| `view_space` | choice | default `"linear Rec.709"` | The linear space both versions are in. It is not guessed. |
+| `timecode_source` | choice: `frame number`, `from the clip`, `start timecode` | default `"frame number"` | Where the timecode comes from. If the clip has none, the page says so and the frame number is used. |
+| `start_timecode` | `STRING` | default `""` | HH:MM:SS:FF of the first compared frame, non-drop only. |
+| `bad_frames_list` | `BOOLEAN` | default `False` | Write bad_frames.txt and bad_frames.nk (Nuke keys): failed QC, NaN or Inf pixels, then the 10 highest difference scores. Measures every compared frame, so it takes longer. |
 
 **Outputs**
 
