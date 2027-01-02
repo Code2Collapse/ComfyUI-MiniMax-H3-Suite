@@ -123,7 +123,7 @@ def _shown(inp, new_id: str, tip: str | None, optional: bool | None):
 
 @dataclass
 class Signal:
-    """How the clips of one run are measured. ``tone`` / ``log`` are None for display frames, else functions frame ->
+    """How the clips of one run are measured. ``tone_view`` / ``log_view`` are None for display frames, else functions frame ->
     picture that work on one frame (or a small chunk) at a time."""
     linear: bool = False
     primaries: str = "rec709"
@@ -134,11 +134,11 @@ class Signal:
         return HM.gamut_convert(x, self.primaries, "rec709")
 
     @property
-    def tone(self):
+    def tone_view(self):
         return (lambda x: HM.tonemap_preview(self._to709(x))) if self.linear else None
 
     @property
-    def log(self):
+    def log_view(self):
         return (lambda x: HM.encode(self._to709(x), LOG_VIEW)) if self.linear else None
 
     def said(self, how: str) -> str:
@@ -269,7 +269,7 @@ def _look_out(images, reference, sig):
     """(report, strip, metrics dict) of H3 Color QC."""
     from . import color_qc
     if sig.linear:
-        out = color_qc.measure(images, reference, view=sig.tone)
+        out = color_qc.measure(images, reference, view=sig.tone_view)
     else:
         out = _cls("color_qc:MiniMaxH3_ColorQC").execute(images, reference)
     metrics = json.loads(out.args[2])
@@ -343,7 +343,7 @@ def _diff(m, v, on_fail):
     sig = _signal(v, seen)
     pixel = v.get("method", "ssim") == "pixel"
     if sig.linear and not pixel:
-        out = _cls(m.old).measure(**v, view=sig.log)
+        out = _cls(m.old).measure(**v, view=sig.log_view)
         said = sig.said(f"Compared on a log copy ({LOG_VIEW}).")
     else:
         out = _old(m, v)
@@ -370,7 +370,7 @@ def _diff(m, v, on_fail):
 def _drift(m, v, on_fail):
     sig = _signal(v, {"original": v["original"], "edited": v["edited"]})
     if sig.linear:
-        out = _cls(m.old).measure(**_old_args(m, v), view=sig.log)
+        out = _cls(m.old).measure(**_old_args(m, v), view=sig.log_view)
     else:
         out = _old(m, v)
     _per, heat, passed, report, placement = out.args
@@ -467,7 +467,7 @@ def _lips(m, v, on_fail):
         for i, (t, (y, x)) in enumerate(zip(frames, places)):
             _interrupt()
             f = clip[t, y:y + ch, x:x + cw, :3]
-            out[i] = (sig.tone(f) if sig.linear else f.detach().float()).cpu().numpy()
+            out[i] = (sig.tone_view(f) if sig.linear else f.detach().float()).cpu().numpy()
         return out
 
     try:
@@ -482,7 +482,7 @@ def _lips(m, v, on_fail):
             picture = torch.empty((n, h, w, 3))
             for t in range(n):
                 a, b = (c[t, ..., :3].float().cpu() for c in (original, edited))
-                picture[t] = ((sig.tone(a) + sig.tone(b)) if sig.linear else (a.clamp(0, 1) + b.clamp(0, 1))) * 0.5
+                picture[t] = ((sig.tone_view(a) + sig.tone_view(b)) if sig.linear else (a.clamp(0, 1) + b.clamp(0, 1))) * 0.5
             for name, track in tracks.items():
                 frames, places, ch, cw = _crop_places(track, h, w)
                 overlay, faces[name] = _lips_of(cut(original, frames, places, ch, cw),
@@ -580,7 +580,7 @@ def _hdr(m, v, on_fail):
     if true is not None:
         more.update(read_ref=read(true), n_ref=int(true.shape[0]))
     rep = HQ.run_stream(read(images), int(images.shape[0]), gamut_name=primaries, white_nits=float(v.get("white_nits", 100.0)),
-                        tick=_interrupt, **more)
+                        **more)
     verdict = rep["verdict"]
     passed = verdict["status"] != "FAIL"
     no_range = [f for f in verdict["fail"] if f.startswith("no highlight range")]
@@ -761,8 +761,8 @@ def _segment(m, v, on_fail):
     if sig.linear:
         ref = v.get("reference_face")
         if ref is not None and is_scene_linear(ref):
-            v["reference_face"] = torch.stack([sig.tone(f) for f in ref])
-        out = _cls(m.old).judge(**v, view=sig.tone)
+            v["reference_face"] = torch.stack([sig.tone_view(f) for f in ref])
+        out = _cls(m.old).judge(**v, view=sig.tone_view)
     else:
         out = _old(m, v)
     text = out.args[0]

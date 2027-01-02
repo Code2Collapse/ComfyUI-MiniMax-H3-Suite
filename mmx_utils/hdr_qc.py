@@ -18,6 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import hdr_log as H
+from .interrupt_check import check as _c2c_interrupt_check
 
 LIMITS = {"stops_above_white_min": 1.0, "quantised_levels_max": 300, "plateau_max": 0.2, "highlight_texture_min": 0.02,
           "negative_light_max": 0.001, "exposure_flicker_max": 0.05, "exposure_pumping_max": 0.15,
@@ -278,7 +279,7 @@ class _Temporal:
     def __init__(self):
         self.mean, self.hi, self.mu, self.per, self._last = [], [], [], [], None
 
-    def add(self, frame: np.ndarray, y: np.ndarray) -> None:
+    def take_frame(self, frame: np.ndarray, y: np.ndarray) -> None:
         y = y.reshape(-1).astype(np.float64)
         lit = y >= 1e-3
         uv = H.uv_prime(frame).reshape(-1, 2).astype(np.float64)
@@ -316,7 +317,7 @@ class _Compare:
         s, c = self.sums.get(key, (0.0, 0))
         return s / c if c >= least else None
 
-    def add(self, lin: np.ndarray, y: np.ndarray, ref: np.ndarray) -> None:
+    def take_frame(self, lin: np.ndarray, y: np.ndarray, ref: np.ndarray) -> None:
         if lin.shape != ref.shape:
             raise ValueError(f"output {lin.shape[:2]} and reference {ref.shape[:2]} differ in size")
         yr = H.luminance(ref)
@@ -338,7 +339,7 @@ class _Compare:
         self.out_mean.append(lo.mean())
         self.ref_mean.append(lr.mean())
         self.shifts.append(_shift(lr, lo))
-        self.ref_t.add(ref, yr)
+        self.ref_t.take_frame(ref, yr)
 
     def report(self, out_t: _Temporal, total: int, total_ref: int) -> dict:
         top = np.sort(self.top).astype(np.float64)
@@ -359,7 +360,7 @@ class _Compare:
 
 
 def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=None, footroom=None, read_ref=None,
-               n_ref: int = 0, white_nits: float = 100.0, tick=None) -> dict:
+               n_ref: int = 0, white_nits: float = 100.0) -> dict:
     """``run`` for clips of any length, with one frame (and the one before it) in memory.
 
     ``read_frame(i)`` -> frame i as scene-linear [H, W, 3] in ``gamut_name``. ``read_codes(i)`` -> its log codes and
@@ -383,8 +384,7 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
         return src, _convert(src, gamut_name, "acescg"), float(1.0 - ok.mean())
 
     for i in range(n):
-        if tick:
-            tick()
+        _c2c_interrupt_check()  # L9.525 Stop button
         src, lin, broken = load(i)
         size = size or [int(lin.shape[1]), int(lin.shape[0])]
         bad += broken / n
@@ -399,7 +399,7 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
         per_frame.append(H.stops_above_white(lin[None]))
         g = gamut(lin[None])
         neg, neg2020 = neg + g["negative_ap1"] / n, neg2020 + g["negative_rec2020"] / n
-        temp.add(lin, y)
+        temp.take_frame(lin, y)
         flat, want = src.reshape(-1, 3), max(1, int(np.ceil(LEVEL_SAMPLE / n)))
         pick = slice(None) if flat.shape[0] <= want else rng.choice(flat.shape[0], want, replace=False)
         samples.append(flat[pick])
@@ -412,13 +412,12 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
             grid = grid and bool((np.abs(c - np.round(c)) < 1e-3).all())
         if read_ref is not None and i < min(n, n_ref):
             comp = comp or _Compare(min(n, n_ref), y.size, white_nits)
-            comp.add(lin, y, _convert(np.asarray(read_ref(i), np.float32)[..., :3], gamut_name, "acescg"))
+            comp.take_frame(lin, y, _convert(np.asarray(read_ref(i), np.float32)[..., :3], gamut_name, "acescg"))
     plateau = None
     if above_n >= 16:                                # a second pass: the plateau needs the brightest value of the clip
         at_top = 0
         for i in range(n):
-            if tick:
-                tick()
+            _c2c_interrupt_check()  # L9.525 Stop button
             _src, lin, _ = load(i)
             at_top += int((lin.max(-1)[H.luminance(lin) >= 1.0] >= top * (1 - 1e-3)).sum())
         plateau = at_top / above_n
