@@ -57,6 +57,9 @@ import { computeWorkflowId, normalizeAudit } from "./mmx_h3_writer_p2_core.js";
 import { createChecksController } from "./mmx_h3_writer_checks.js";
 import { createVersionsController } from "./mmx_h3_writer_versions.js";
 import { createPresetsDraftsController } from "./mmx_h3_writer_presets.js";
+import { createMediaToolsController } from "./mmx_h3_writer_media.js";
+import { createVariantsController } from "./mmx_h3_writer_variants.js";
+import { createJudgeController } from "./mmx_h3_writer_judge.js";
 
 const FAB_BTN_ID = "mmx-h3-writer-fab";
 const FAB_PREF_KEY = "mmx.h3_writer.fab.v1";
@@ -519,12 +522,22 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     tabVersionsBtn.className = "mmx-hw__seg-btn";
     tabVersionsBtn.setAttribute("aria-pressed", "false");
     tabVersionsBtn.textContent = "Versions";
+    const tabVariantsBtn = document.createElement("button");
+    tabVariantsBtn.type = "button";
+    tabVariantsBtn.className = "mmx-hw__seg-btn";
+    tabVariantsBtn.setAttribute("aria-pressed", "false");
+    tabVariantsBtn.textContent = "Variants";
+    const tabJudgeBtn = document.createElement("button");
+    tabJudgeBtn.type = "button";
+    tabJudgeBtn.className = "mmx-hw__seg-btn";
+    tabJudgeBtn.setAttribute("aria-pressed", "false");
+    tabJudgeBtn.textContent = "Judge";
     const tabSeesBtn = document.createElement("button");
     tabSeesBtn.type = "button";
     tabSeesBtn.className = "mmx-hw__seg-btn";
     tabSeesBtn.setAttribute("aria-pressed", "false");
     tabSeesBtn.textContent = "What model sees";
-    rightTabs.append(tabPromptBtn, tabVersionsBtn, tabSeesBtn);
+    rightTabs.append(tabPromptBtn, tabVersionsBtn, tabVariantsBtn, tabJudgeBtn, tabSeesBtn);
     outBar.append(rightTitle, rightTabs);
     subBar.append(modeBar, outBar);
 
@@ -574,11 +587,17 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnPrepCancel.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--danger";
     btnPrepCancel.textContent = "Cancel";
     btnPrepCancel.style.display = "none";
+    const btnCollage = document.createElement("button");
+    btnCollage.type = "button";
+    btnCollage.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnCollage.textContent = "Collage";
+    btnCollage.title = "Combine 1–9 dropped pictures into a collage (live layout preview)";
+    btnCollage.style.display = "none";
     const btnClearMedia = document.createElement("button");
     btnClearMedia.type = "button";
     btnClearMedia.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
     btnClearMedia.textContent = "Clear";
-    mediaRightTools.append(btnPrep, btnPrepCancel, btnClearMedia);
+    mediaRightTools.append(btnPrep, btnPrepCancel, btnCollage, btnClearMedia);
     mediaSecHdr.append(mediaTitles, mediaRightTools);
 
     const shotInfo = document.createElement("div");
@@ -1116,7 +1135,19 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     versionsSlot.style.minHeight = "0";
     versionsSlot.style.flexDirection = "column";
 
-    paneRight.append(chipsBar, editorWrap, versionsSlot, seesPane, metaStrip, checksSlot, dynNote, refineControlsRow, refineBar);
+    const variantsSlot = document.createElement("div");
+    variantsSlot.style.display = "none";
+    variantsSlot.style.flex = "1 1 auto";
+    variantsSlot.style.minHeight = "0";
+    variantsSlot.style.flexDirection = "column";
+
+    const judgeSlot = document.createElement("div");
+    judgeSlot.style.display = "none";
+    judgeSlot.style.flex = "1 1 auto";
+    judgeSlot.style.minHeight = "0";
+    judgeSlot.style.flexDirection = "column";
+
+    paneRight.append(chipsBar, editorWrap, versionsSlot, variantsSlot, judgeSlot, seesPane, metaStrip, checksSlot, dynNote, refineControlsRow, refineBar);
 
     // ── Footer Bar (58px: Free ComfyUI VRAM + plain status left | Undo + Apply + Generate right)
     const ftr = document.createElement("div");
@@ -1447,6 +1478,105 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     });
     presetsSlot.appendChild(presetsCtrl.el);
 
+    const mediaToolsCtrl = createMediaToolsController({
+        state,
+        api,
+        apiCall,
+        onError: (err) => setError(err),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+        onAddGeneratedFile: async (fileObj) => {
+            if (!fileObj?.name) return;
+            state.pickedFiles.push({
+                kind: fileObj.kind || "image",
+                name: fileObj.name,
+                subfolder: fileObj.subfolder ?? "",
+                type: fileObj.type || "output",
+                sound: true,
+            });
+            await syncPickedFilesToServer();
+            showStatusPill(`Added ${fileObj.name}`, "ok");
+        },
+        onSendToLoader: (result) => {
+            const cls = result?.loader?.class;
+            const inpName = result?.loader?.input;
+            const val = result?.value;
+            const rootG = app.rootGraph || app.graph;
+            const nodes = rootG?._nodes || rootG?.nodes || [];
+            const hit = nodes.find((n) => String(n?.type || n?.comfyClass || "") === cls);
+            const w = hit?.widgets?.find((x) => x && x.name === inpName);
+            if (hit && w && val) {
+                w.value = val;
+                w.callback?.(val, app.canvas, hit);
+                hit.setDirtyCanvas?.(true, true);
+                showStatusPill(`Set ${cls}.${inpName}`, "ok");
+            } else {
+                showStatusPill(`Add a ${cls || "Loader"} node or paste: ${val || ""}`, "warn");
+            }
+        },
+    });
+    win.appendChild(mediaToolsCtrl.el);
+    btnCollage.onclick = () => mediaToolsCtrl.openCollageModal();
+
+    const variantsCtrl = createVariantsController({
+        state,
+        app,
+        api,
+        apiCall,
+        buildBaseRequest: (opts) => buildRequestObject(state, opts),
+        queuePartial: (p, q) => queuePartial(p, q),
+        canRunNow: (prov) => canRunNowLane(prov),
+        getWorkflowId: () => computeWorkflowId(app),
+        onUseVariant: (v) => {
+            state.last_prompt = v.prompt || v.text || "";
+            state.last_negative = v.negative || "";
+            state.prompt_for_dynamic_box = v.prompt_for_dynamic_box || state.last_prompt;
+            state.dynamic_box_note = v.dynamic_box_note || "";
+            state.audit = v.audit || null;
+            promptTa.value = state.last_prompt;
+            setRightView("prompt");
+            syncEditorHighlights();
+            renderAudit();
+            persistMeta();
+            checksCtrl.runCheckNow();
+            presetsCtrl.scheduleDraftSave();
+            showStatusPill(`Loaded variant #${(v.n ?? 0) + 1}`, "ok");
+        },
+        onDiffVariant: (v) => {
+            setRightView("versions");
+            versionsCtrl.runDiff(v.version_id, { text: promptTa.value }, `Diff: Variant #${(v.n ?? 0) + 1} → Editor`);
+        },
+        onPickVariant: (v) => {
+            setRightView("versions");
+            versionsCtrl.openPickBuilder(v.version_id);
+        },
+        onError: (err, retry) => setError(err, retry),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+        onRefreshVersions: () => versionsCtrl.refresh(),
+    });
+    variantsSlot.appendChild(variantsCtrl.el);
+    variantsCtrl.el.hidden = false;
+
+    const judgeCtrl = createJudgeController({
+        state,
+        app,
+        api,
+        apiCall,
+        getPrompt: () => promptTa.value,
+        queuePartial: (p, q) => queuePartial(p, q),
+        canRunNow: (prov) => canRunNowLane(prov),
+        openRefineWith: (sentence) => {
+            setRightView("prompt");
+            state.refineOpen = true;
+            refineBar.hidden = false;
+            refineInp.value = sentence;
+            refineInp.focus();
+        },
+        onError: (err, retry) => setError(err, retry),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+    });
+    judgeSlot.appendChild(judgeCtrl.el);
+    judgeCtrl.el.hidden = false;
+
     function updatePeekAtCaret() {
         const tag = findRefTagAtOffset(promptTa.value, promptTa.selectionStart);
         if (!tag) {
@@ -1493,19 +1623,27 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         state.rightView = view;
         const isPrompt = view === "prompt";
         const isVersions = view === "versions";
+        const isVariants = view === "variants";
+        const isJudge = view === "judge";
         const isSees = view === "sees";
         editorWrap.style.display = isPrompt ? "" : "none";
         chipsBar.style.display = (isPrompt && chipsBar.childElementCount > 0) ? "flex" : "none";
         checksSlot.style.display = isPrompt ? "" : "none";
         versionsSlot.style.display = isVersions ? "flex" : "none";
+        variantsSlot.style.display = isVariants ? "flex" : "none";
+        judgeSlot.style.display = isJudge ? "flex" : "none";
         seesPane.hidden = !isSees;
         tabPromptBtn.setAttribute("aria-pressed", String(isPrompt));
         tabVersionsBtn.setAttribute("aria-pressed", String(isVersions));
+        tabVariantsBtn.setAttribute("aria-pressed", String(isVariants));
+        tabJudgeBtn.setAttribute("aria-pressed", String(isJudge));
         tabSeesBtn.setAttribute("aria-pressed", String(isSees));
         if (isVersions) versionsCtrl.refresh();
     }
     tabPromptBtn.onclick = () => setRightView("prompt");
     tabVersionsBtn.onclick = () => setRightView("versions");
+    tabVariantsBtn.onclick = () => setRightView("variants");
+    tabJudgeBtn.onclick = () => setRightView("judge");
     tabSeesBtn.onclick = () => runAssemble();
 
     // ── Mode Switching (with per-mode in-memory drafts) ──────────────────────────────────
@@ -1960,6 +2098,29 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             try { if (ref.tag) await navigator.clipboard.writeText(ref.tag); } catch (_e) { /* ignore */ }
         };
         cardMenu.append(mIns, mCopy);
+        if (ref.kind !== "audio" && state.capture_id && ref.n != null) {
+            const mSees = document.createElement("button");
+            mSees.type = "button";
+            mSees.append(createIcon("eye", 14), document.createTextNode("What model sees"));
+            mSees.onclick = (ev) => {
+                ev.stopPropagation();
+                cardMenu.hidden = true;
+                mediaToolsCtrl.openSeesModal(ref);
+            };
+            cardMenu.appendChild(mSees);
+        }
+        if (isPicked || ref.file || ref.name) {
+            const mEdit = document.createElement("button");
+            mEdit.type = "button";
+            mEdit.append(createIcon(ref.kind === "video" ? "scissors" : "crop", 14),
+                document.createTextNode(ref.kind === "video" ? "Trim / Crop / Frame…" : ref.kind === "audio" ? "Trim audio…" : "Crop image…"));
+            mEdit.onclick = (ev) => {
+                ev.stopPropagation();
+                cardMenu.hidden = true;
+                mediaToolsCtrl.openMediaOpModal(ref, idxInPicked, ref.kind === "video" ? "trim" : ref.kind === "audio" ? "audio" : "crop");
+            };
+            cardMenu.appendChild(mEdit);
+        }
         if (isPicked) {
             const mRm = document.createElement("button");
             mRm.type = "button";
@@ -2012,6 +2173,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         const anyNotReady = state.refs.some((r) => !r.ready);
         btnPrep.textContent = anyNotReady ? "Prepare references" : "Refresh media";
         btnPrep.style.display = (state.source === "files" || (!anyNotReady && state.refs.length === 0)) ? "none" : "";
+        btnCollage.style.display = state.pickedFiles.some((f) => f.kind === "image") ? "" : "none";
 
         if (state.keyframe_error) {
             kfWarn.style.display = "";
@@ -2835,6 +2997,9 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         presetsCtrl.destroy();
         checksCtrl.destroy();
         versionsCtrl.destroy();
+        mediaToolsCtrl.destroy();
+        variantsCtrl.destroy();
+        judgeCtrl.destroy();
         clearPoll();
         highlighter.clear();
         api.removeEventListener("mmx.h3_writer.job", onWsJob);
