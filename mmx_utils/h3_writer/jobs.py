@@ -40,7 +40,7 @@ OPEN = ("waiting", "running")
 @dataclass
 class Job:
     id: str
-    kind: str                       # write | refine
+    kind: str                       # write | refine | sequence | music
     request: service.Request
     refs: list[media.Reference]
     prompt: str = ""
@@ -58,6 +58,8 @@ class Job:
     created: float = field(default_factory=time.monotonic)
     started: float | None = None
     ended: float | None = None
+    work: Any = None                # sequence, music: work(job, hooks) -> service.Result instead of write / refine
+    extra: dict = field(default_factory=dict)       # more keys for view()
     stop: threading.Event = field(default_factory=threading.Event)
     lock: Any = field(default_factory=threading.RLock)
 
@@ -175,6 +177,8 @@ def view(job: Job, host: Host) -> dict[str, Any]:
             r = job.result
             out.update(prompt=r.prompt, negative=r.negative, report=r.report, repaired=r.repaired, usage=r.usage,
                        brief_json=r.brief_json, audit=audit_view(r.audit), **box_text(r.prompt))
+        if job.work is not None:
+            out.update(job.extra, audit=None)           # they have checks of their own
     return out
 
 
@@ -299,7 +303,9 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
                           job.may_send_to, lambda: not host.queue_items()[1])
     try:
         look()
-        if job.kind == "refine":
+        if job.work is not None:
+            result = job.work(job, hooks)
+        elif job.kind == "refine":
             result = service.refine(job.request, job.refs, job.prompt, job.instruction, hooks)
         else:
             result = service.write(job.request, job.refs, hooks)
