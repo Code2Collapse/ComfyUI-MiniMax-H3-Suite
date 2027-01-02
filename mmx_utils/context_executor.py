@@ -19,6 +19,7 @@ from .tiled_diffusion import (STEP_CACHE_KEYS, TilingUnsupported, _ramp_1d, ceil
 LOG = logging.getLogger("MiniMaxSuite.context_executor")
 KILL_SWITCH = "MMX_CONTEXT_WINDOWS"
 POSITIONS = ("global", "local (experimental)")
+REFERENCE_VIDEOS = ("whole clip in every window", "cut to each window")
 FPT = (1, 4, 4, 4, 4)
 _PREFIX = (0, 1, 5, 9, 13)              # frames before step k % 5 inside a cycle
 MAX_PLANS = 8
@@ -90,7 +91,39 @@ def axis_weights(ranges, i: int) -> torch.Tensor:
     return _ramp_1d(b - a, max(0, left), max(0, right)).float()
 
 
-def describe_settings(window_frames: int, overlap_frames: int, positions: str) -> str:
+def warm_up_weights(ranges, i: int, warm: int) -> torch.Tensor:
+    """Weight of range i when its first `warm` entries only give the model context: they stay with the window before,
+    then this window fades in over the rest of the overlap. At least one entry of the overlap is left for the fade."""
+    w = axis_weights(ranges, i)
+    left = ranges[i - 1][1] - ranges[i][0] if i > 0 else 0
+    warm = min(int(warm), left - 1)
+    if i == 0 or warm <= 0:
+        return w
+    w[:warm] = 1e-6                                   # not 0: the fusion divides by the summed weight
+    n = left - warm
+    w[warm:left] = (torch.arange(n, dtype=torch.float32) + 1) / (n + 1)
+    return w
+
+
+def cut_reference_videos(refs, s: int, e: int, a0: int, a1: int, total_steps: int):
+    """(references of one window, number cut): a reference video as long as the clip follows the clip's time, so the
+    window gets the same latent steps [s, e) and audio ticks [a0, a1) of it. Pictures, sounds and videos of another
+    length stay whole. Same rule as core's context windows (MiniMaxH3._window_payload)."""
+    out, n = [], 0
+    for blk in refs or ():
+        latent = blk.get("latent")
+        if blk.get("kind") in ("video", "video_audio") and latent is not None and int(latent.shape[2]) == total_steps:
+            blk = dict(blk, latent=latent[:, :, s:e], latent_t=e - s)
+            if blk.get("ref_audio_t"):
+                audio = blk["audio_latent"][..., a0:a1]
+                blk.update(audio_latent=audio if audio.shape[-1] else None, ref_audio_t=int(audio.shape[-1]))
+            n += 1
+        out.append(blk)
+    return out, n
+
+
+def describe_settings(window_frames: int, overlap_frames: int, positions: str,
+                      reference_videos: str = REFERENCE_VIDEOS[0], warm_up_frames: int = 0) -> str:
     wf, of = snap_legal(window_frames), snap_legal(overlap_frames)
     lw, ow = steps_for_frames(wf), steps_for_frames(of)
     if ow >= lw:
@@ -98,10 +131,17 @@ def describe_settings(window_frames: int, overlap_frames: int, positions: str) -
                          "snapping) so the windows can advance.")
     stride = lw - ow
     exact = frames_before(stride) % 3 == 0 and wf % 3 == 0
+    cut = reference_videos == REFERENCE_VIDEOS[1]
+    if cut:
+        positions = POSITIONS[1]
     return (f"windows of {wf} frames ({lw} latent steps), overlap {of} frames, stride {frames_before(stride)} frames; "
             f"{positions} positions; audio edges "
             + ("exact" if exact else "within half a 1/40 s tick (exact when the stride is a multiple of 51 frames "
                                      "and the window a multiple of 3)")
+            + (". Reference videos as long as the clip are cut to each window, which is laid out as a clip of its own "
+               "(positions = local)" if cut else "")
+            + (f". The first {min(int(warm_up_frames), of - 1)} frames of every later window only give context"
+               if int(warm_up_frames) > 0 else "")
             + f". A clip of {wf} frames or less runs untouched. Kill switch: {KILL_SWITCH}=off.")
 
 
@@ -185,9 +225,16 @@ class H3ContextWindows:
     """model_function_wrapper (ModelPatcher.set_model_unet_function_wrapper) running every call as time windows."""
 
     def __init__(self, window_frames: int, overlap_frames: int, positions: str = POSITIONS[0], inner=None,
-                 layout_factory: Callable | None = None):
+                 layout_factory: Callable | None = None, reference_videos: str = REFERENCE_VIDEOS[0],
+                 warm_up_frames: int = 0):
         if positions not in POSITIONS:
             raise ValueError(f"positions must be one of {POSITIONS}")
+        if reference_videos not in REFERENCE_VIDEOS:
+            raise ValueError(f"reference_videos must be one of {REFERENCE_VIDEOS}")
+        self.warm_up_frames = max(0, int(warm_up_frames))
+        self.cut_refs = reference_videos == REFERENCE_VIDEOS[1]
+        if self.cut_refs:
+            positions = POSITIONS[1]                  # a cut reference has no rows in the whole clip's layout
         self.window_frames, self.overlap_frames = int(window_frames), int(overlap_frames)
         self.positions = positions
         self.inner = inner
@@ -197,6 +244,13 @@ class H3ContextWindows:
 
     def cleanup(self):
         self._plans.clear()
+
+    def warm_steps(self) -> int:
+        """Latent steps that lie fully inside the warm-up frames (a window starts on a cycle: 1, 4, 4, 4, 4)."""
+        k = 0
+        while frames_before(k + 1) <= self.warm_up_frames:
+            k += 1
+        return k
 
     def _factory(self):
         if self.layout_factory is None:
@@ -217,25 +271,29 @@ class H3ContextWindows:
         full = payload.get("layout")
         if full is None or getattr(full, "signature", None) != (text_len, T, Hp, Wp, audio_t):
             full = self._factory()(text_len, T, Hp, Wp, audio_t, keyframes=keyframes, refs=refs)
-        payloads = []
+        payloads, n_cut = [], 0
         for (s, e), (a0, a1) in zip(wins, aud):
             p = dict(payload)
             if self.positions == POSITIONS[0]:
                 p["layout"] = WindowLayoutT(full, T, Hp, Wp, audio_t, s, e, a0, a1, text_len)
             else:
                 kfs = local_keyframes(keyframes, frames_before(s), frames_before(e), a0=a0, a1=a1)
+                refs_w = refs
+                if self.cut_refs and len(wins) > 1:
+                    refs_w, n_cut = cut_reference_videos(refs, s, e, a0, a1, T)
+                    p["refs"] = refs_w
                 p["keyframes"] = kfs
                 p["cond_video_latents"] = [k["latent"] for k in kfs if k.get("latent") is not None] + \
-                    [r["latent"] for r in (refs or ()) if r.get("latent") is not None]
+                    [r["latent"] for r in (refs_w or ()) if r.get("latent") is not None]
                 p["cond_audio_latents"] = [k["audio_latent"] for k in kfs if k.get("audio_latent") is not None] + \
-                    [r["audio_latent"] for r in (refs or ()) if r.get("audio_latent") is not None]
-                p["layout"] = self._factory()(text_len, e - s, Hp, Wp, a1 - a0, keyframes=kfs, refs=refs)
+                    [r["audio_latent"] for r in (refs_w or ()) if r.get("audio_latent") is not None]
+                p["layout"] = self._factory()(text_len, e - s, Hp, Wp, a1 - a0, keyframes=kfs, refs=refs_w)
             payloads.append(p)
         edges = [s for s, _e in wins[1:]] + [e for _s, e in wins[:-1]]
         exact = all(frames_before(k) % 3 == 0 for k in edges)
         plan = {"payload": payload, "windows": wins, "audio": aud, "payloads": payloads,
-                "vw": [axis_weights(wins, i) for i in range(len(wins))],
-                "aw": [axis_weights(aud, i) for i in range(len(aud))]}
+                "vw": [warm_up_weights(wins, i, self.warm_steps()) for i in range(len(wins))],
+                "aw": [warm_up_weights(aud, i, tick_for_frame(self.warm_up_frames)) for i in range(len(aud))]}
         if len(self._plans) >= MAX_PLANS:
             self._plans.clear()
         self._plans[key] = plan
@@ -243,6 +301,9 @@ class H3ContextWindows:
             f"{len(wins)} window(s) of {frames_before(lw)} frames ({lw} latent steps), overlap >= "
             f"{frames_before(ow)} frames, on a {frames_before(T)}-frame clip, {self.positions} positions; audio "
             "windows " + ("exact" if exact else "within half a 1/40 s tick (window edges not on multiples of 3 frames)"))
+        if self.cut_refs and len(wins) > 1:
+            self.last_report += (f"; {n_cut} reference video(s) cut to each window" if n_cut else
+                                 "; WARNING: no reference video is as long as the clip, so none was cut")
         if T % 5 != 2:
             self.last_report += f"; the clip's {T} latent steps are not a legal H3 length, so the last window is not one"
         LOG.info("[H3 Context Windows] %s", self.last_report)

@@ -8,14 +8,34 @@
 export const WRITER_ROUTE_PREFIX = "/mmx/h3_writer";
 
 export const WRITER_MODES = [
-    "Replacement",
     "Reference",
+    "Replacement",
     "V2VEdit",
+    "Continuation",
     "T2VA",
     "I2VA",
     "FL2VA",
     "L2VA",
-    "Continuation",
+];
+
+export const WRITER_MODE_GROUPS = [
+    ["Reference", "Replacement", "V2VEdit", "Continuation"],
+    ["T2VA", "I2VA", "FL2VA", "L2VA"],
+];
+
+export const OFFICIAL_GUIDES = [
+    {
+        id: "reference",
+        title: "MiniMax H3 Reference Prompt Guide",
+        modes: "Reference · Replacement · V2V Edit · Continuation",
+        url: "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/bfc8ed0353f5a9733be73e6b2c98ec0948195b86/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md",
+    },
+    {
+        id: "base",
+        title: "MiniMax H3 Base Video Prompt Guide",
+        modes: "T2VA · I2VA · FL2VA · L2VA",
+        url: "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/bfc8ed0353f5a9733be73e6b2c98ec0948195b86/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md",
+    },
 ];
 
 export const WRITER_PROVIDERS = [
@@ -727,9 +747,13 @@ export function canRunNowLane(provider) {
  */
 export function formatTargetOptionLabel(target) {
     if (!target) return "";
-    const rawTitle = String(target.title || target.class || target.classType || "Node")
+    let rawTitle = String(target.title || target.class || target.classType || "Node")
         .replace(/\s*\(Prompt\)\s*$/i, "")
         .trim();
+    if (/^MiniMaxH3_(?:ImageAnd)?ReferenceToVideo$/i.test(target.classType || target.class || "")
+        && /^H3 Image \+ Reference to Video$/i.test(rawTitle)) {
+        rawTitle = "H3 Ref2VA";
+    }
     const prefix = target.inSubgraph && target.label && target.label.includes("›")
         ? `${target.label.split("›")[0].trim()} › `
         : "";
@@ -759,12 +783,26 @@ export function formatApplyButtonLabel(target) {
 }
 
 /**
+ * Format a clean caption for a media reference card: filename basename + dims/frames.
+ */
+export function formatCardCaption(ref) {
+    if (!ref) return "";
+    const rawName = String(ref.shown || ref.name || "").trim();
+    const base = rawName ? rawName.split(/[\\/]/).pop() : "";
+    const dims = ref.width && ref.height ? `${ref.width}×${ref.height}` : "";
+    const frames = ref.used_frames ? `${ref.used_frames}f` : "";
+    const tech = [dims, frames].filter(Boolean).join(" · ");
+    if (base && tech) return `${base} · ${tech}`;
+    return base || tech || String(ref.kind || "");
+}
+
+/**
  * Clamp and optionally edge-snap the floating canvas launcher button within safe viewport bounds
- * so it never covers ComfyUI's left sidebar, topbar, or bottom-right minimap/zoom controls.
+ * so it never covers ComfyUI's left sidebar, topbar/toasts, or bottom-right minimap/zoom controls.
  */
 export function clampFabPosition({
     side = "right",
-    yPct = 0.14,
+    yPct = 0.50,
     x = null,
     y = null,
     viewportW = 1280,
@@ -780,7 +818,7 @@ export function clampFabPosition({
     const minLeft = vw >= 520 ? 86 : 10;
     const minRight = 14;
     const minTop = 72;
-    const minBottom = 96;
+    const minBottom = 112;
     const maxLeft = Math.max(minLeft, vw - w - minRight);
     const maxTop = Math.max(minTop, vh - h - minBottom);
 
@@ -803,7 +841,7 @@ export function clampFabPosition({
     if (y != null && Number.isFinite(Number(y))) {
         top = Math.max(minTop, Math.min(maxTop, Math.round(Number(y))));
     } else {
-        const p = Math.max(0, Math.min(1, Number.isFinite(Number(yPct)) ? Number(yPct) : 0.14));
+        const p = Math.max(0, Math.min(1, Number.isFinite(Number(yPct)) ? Number(yPct) : 0.50));
         top = Math.round(minTop + p * (maxTop - minTop));
     }
     const resolvedYPct = maxTop > minTop ? Number(((top - minTop) / (maxTop - minTop)).toFixed(4)) : 0;
