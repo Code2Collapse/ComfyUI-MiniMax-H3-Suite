@@ -269,7 +269,8 @@ def do_plan(body: dict, host: Host) -> dict:
     samples = body.get("video_samples", C.VIDEO_SAMPLES)
     if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 24:
         raise Problem("bad_request", "video_samples must be a whole number from 2 to 24.", "video_samples")
-    out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host)
+    out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host,
+                 body.get("allow_no_target") is True)
     return {**out, "waiting_for": _ahead(host)}
 
 
@@ -315,7 +316,7 @@ def do_job(body: dict, host: Host) -> dict:
         raise Problem("bad_request", "kind must be write or refine.", "kind")
     request = body.get("request")
     cap, req, refs, to = read_request(request, host, need_brief=kind == "write", sure=True)
-    graph = C.check_graph(body.get("graph"))
+    graph = C.check_graph(body.get("graph"), empty_ok=cap.target["id"] is None)
     C.require_known_nodes(graph, host)
     if body.get("allow_stale") is not True:
         C.require_fresh(cap, graph, host)

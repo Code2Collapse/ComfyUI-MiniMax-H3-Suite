@@ -119,8 +119,8 @@ def _drop_old() -> None:
 
 
 # -- reading the graph ----------------------------------------------------------------------------------------------
-def check_graph(graph: Any) -> dict[str, dict]:
-    if not isinstance(graph, dict) or not graph:
+def check_graph(graph: Any, empty_ok: bool = False) -> dict[str, dict]:
+    if not isinstance(graph, dict) or not (graph or empty_ok):
         raise Problem("bad_request", "graph must be ComfyUI's API graph (the output of graphToPrompt).", "graph")
     if len(graph) > MAX_NODES:
         raise Problem("too_large", f"The graph has {len(graph)} nodes; at most {MAX_NODES} are read.", "graph")
@@ -412,11 +412,28 @@ def _describe(graph: dict, node_id: str, video_samples: int, host: Host) -> tupl
     return target, sockets, _hash(size)
 
 
+def _without_target(graph: dict, video_samples: int, host: Host) -> dict[str, Any]:
+    """A capture with no references, for a prompt box that no Reference to Video node uses (CLIP Text Encode, T2VA).
+    Its size is only a start value: 124 frames is H3's own length for about 5 seconds."""
+    target = {"id": None, "class": "", "title": "", "width": 1920, "height": 1080, "length": 124,
+              "prompt": {"text": None, "linked_from": None, "dynamic": False}, "trigger_guess": "", "loras": []}
+    cap = Capture(secrets.token_hex(16), target, [], video_samples, target["length"])
+    with _LOCK:
+        _CAPTURES[cap.id] = cap
+        _drop_old()
+    targets = targets_of(graph)
+    return {"capture_id": cap.id, "targets": targets, **view(cap, host), "queue": None,
+            "warnings": [t["why"] for t in targets][:1]}
+
+
 def plan(graph: Any, target_id: Any = None, force: bool = False, video_samples: int = VIDEO_SAMPLES,
-         target_mode: Any = None, host: Host | None = None) -> dict[str, Any]:
-    """The reply of POST /capture/plan (without v and ok)."""
+         target_mode: Any = None, host: Host | None = None, allow_no_target: bool = False) -> dict[str, Any]:
+    """The reply of POST /capture/plan (without v and ok). allow_no_target: a graph without a usable Reference to Video
+    node gives a capture without references instead of an error; a node asked for by id must still be there."""
     host = host or Host()
-    graph = check_graph(graph)
+    graph = check_graph(graph, allow_no_target)
+    if allow_no_target and target_id in (None, "") and not any(t["supported"] for t in targets_of(graph)):
+        return _without_target(graph, max(2, min(24, int(video_samples))), host)
     if target_id in (None, ""):
         targets = targets_of(graph)
         usable = [t for t in targets if t["supported"]]
@@ -684,6 +701,8 @@ def asset(cap: Capture, n: int) -> tuple[bytes, str]:
 
 def require_fresh(cap: Capture, graph: Any, host: Host) -> None:
     """The graph still makes the references this capture shows; else say which one changed."""
+    if cap.target["id"] is None:
+        return                                                      # nothing was taken from the graph
     graph = check_graph(graph)
     node_id = _pick_target(graph, cap.target["id"], None)
     _, now, size_key = _describe(graph, node_id, cap.video_samples, host)
