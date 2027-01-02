@@ -43,6 +43,9 @@ export const WRITER_STUDIO_CSS = `
 .mmx-hw--shaded > :not(.mmx-hw__hdr) {
   display: none !important;
 }
+.mmx-hw--alt-ws {
+  grid-template-rows: 56px auto minmax(0, 1fr);
+}
 .mmx-hw--full {
   left: 10px !important;
   top: 10px !important;

@@ -60,6 +60,8 @@ import { createPresetsDraftsController } from "./mmx_h3_writer_presets.js";
 import { createMediaToolsController } from "./mmx_h3_writer_media.js";
 import { createVariantsController } from "./mmx_h3_writer_variants.js";
 import { createJudgeController } from "./mmx_h3_writer_judge.js";
+import { createSequenceWorkspace } from "./mmx_h3_writer_sequence.js";
+import { createMusicWorkspace } from "./mmx_h3_writer_music.js";
 
 const FAB_BTN_ID = "mmx-h3-writer-fab";
 const FAB_PREF_KEY = "mmx.h3_writer.fab.v1";
@@ -313,6 +315,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         lastAction: null,
         stopRequestedDuringQueue: false,
         rightView: "prompt",
+        workspace: "single",
         modelDrawerOpen: false,
         refineOpen: false,
         dragPickedIdx: null,
@@ -390,12 +393,34 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     targetMenu.hidden = true;
     targetWrap.append(targetBtn, targetMenu);
 
+    // Top-level Studio workspace switcher (Single | Sequence | Music 3)
+    const wsTabs = document.createElement("div");
+    wsTabs.className = "mmx-hw__ws-tabs";
+    wsTabs.setAttribute("role", "tablist");
+    const wsButtons = new Map();
+    for (const [wsId, wsIcon, wsLabel] of [
+        ["single", "generate", "Single"],
+        ["sequence", "film", "Sequence"],
+        ["music", "music", "Music 3"],
+    ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "mmx-hw__ws-tab";
+        b.setAttribute("role", "tab");
+        b.dataset.workspace = wsId;
+        b.setAttribute("aria-selected", String(wsId === "single"));
+        b.append(createIcon(wsIcon, 13), document.createTextNode(wsLabel));
+        b.onclick = () => setWorkspace(wsId);
+        wsButtons.set(wsId, b);
+        wsTabs.appendChild(b);
+    }
+
     const btnPull = document.createElement("button");
     btnPull.type = "button";
     btnPull.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
     btnPull.append(createIcon("pull", 15), document.createTextNode("Pull workflow"));
     btnPull.title = "Read connected references and shot settings from the active workflow";
-    hdrLeft.append(brand, targetWrap, btnPull);
+    hdrLeft.append(brand, wsTabs, targetWrap, btnPull);
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "mmx-hw__hdr-right";
@@ -1576,6 +1601,47 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     });
     judgeSlot.appendChild(judgeCtrl.el);
     judgeCtrl.el.hidden = false;
+
+    const sequenceWs = createSequenceWorkspace({
+        state,
+        app,
+        api,
+        apiCall,
+        queuePartial: (p, q) => queuePartial(p, q),
+        canRunNow: (prov) => canRunNowLane(prov),
+        onError: (err, retry) => setError(err, retry),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+    });
+    const musicWs = createMusicWorkspace({
+        state,
+        app,
+        api,
+        apiCall,
+        queuePartial: (p, q) => queuePartial(p, q),
+        canRunNow: (prov) => canRunNowLane(prov),
+        onError: (err, retry) => setError(err, retry),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+    });
+    win.insertBefore(sequenceWs.el, ftr);
+    win.insertBefore(musicWs.el, ftr);
+
+    function setWorkspace(ws) {
+        state.workspace = ws;
+        const isSingle = ws === "single";
+        const isSeq = ws === "sequence";
+        const isMusic = ws === "music";
+        win.classList.toggle("mmx-hw--alt-ws", !isSingle);
+        subBar.style.display = isSingle ? "" : "none";
+        body.style.display = isSingle ? "" : "none";
+        ftr.style.display = isSingle ? "" : "none";
+        targetWrap.style.display = isSingle ? "" : "none";
+        btnPull.style.display = isSingle ? "" : "none";
+        sequenceWs.el.hidden = !isSeq;
+        musicWs.el.hidden = !isMusic;
+        for (const [id, b] of wsButtons) b.setAttribute("aria-selected", String(id === ws));
+        if (isSeq) sequenceWs.open();
+        if (isMusic) musicWs.open();
+    }
 
     function updatePeekAtCaret() {
         const tag = findRefTagAtOffset(promptTa.value, promptTa.selectionStart);
@@ -3000,6 +3066,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         mediaToolsCtrl.destroy();
         variantsCtrl.destroy();
         judgeCtrl.destroy();
+        sequenceWs.destroy();
+        musicWs.destroy();
         clearPoll();
         highlighter.clear();
         api.removeEventListener("mmx.h3_writer.job", onWsJob);
