@@ -78,6 +78,12 @@ export const WRITER_STUDIO_CSS = `
   gap: 10px;
   min-width: 0;
 }
+.mmx-hw__hdr-left {
+  flex: 1 1 auto;
+}
+.mmx-hw__hdr-right {
+  flex: 0 0 auto;
+}
 .mmx-hw__brand {
   display: inline-flex;
   align-items: center;
@@ -109,7 +115,8 @@ export const WRITER_STUDIO_CSS = `
   position: relative;
   display: inline-flex;
   align-items: center;
-  min-width: 0;
+  flex: 0 1 280px;
+  min-width: 120px;
 }
 .mmx-hw__target-btn {
   all: unset;
@@ -118,7 +125,8 @@ export const WRITER_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   height: 34px;
-  max-width: 340px;
+  max-width: 100%;
+  min-width: 0;
   padding: 0 11px;
   border-radius: 7px;
   border: 1px solid var(--cu-edge-strong);
@@ -1405,6 +1413,7 @@ export const WRITER_STUDIO_CSS = `
 .mmx-hw__ws-tabs {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 3px;
   padding: 2px;
   border-radius: 8px;
@@ -1414,6 +1423,7 @@ export const WRITER_STUDIO_CSS = `
 .mmx-hw__ws-tab {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   height: 26px;
   padding: 0 10px;
@@ -1424,6 +1434,7 @@ export const WRITER_STUDIO_CSS = `
   font-family: var(--cu-font-ui);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .mmx-hw__ws-tab:hover { color: var(--cu-ink); }
