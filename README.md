@@ -1003,7 +1003,9 @@ floating window of the H3 Prompt Writer extension (MIT, ported; see CREDITS.md).
   progress text, and only if `downloads` allows it and the C2C setting "Never download models" is off
   (`C2C_NO_DOWNLOADS=1` and `MMX_PROMPT_WRITER_OFFLINE=1` also stop it).
 - **Keys:** the same rules as Prompt Writer v2: the key comes from the environment variable you name, is sent only to
-  localhost, its own service or `MMX_PROMPT_WRITER_HOSTS`, and never appears in the workflow, outputs or report.
+  localhost, its own service or `MMX_PROMPT_WRITER_HOSTS`, and never appears in the workflow, outputs or report. Type
+  the variable's NAME. Text that is no variable name (a pasted key) is never repeated; the report then tells you to
+  clear the box, save the workflow again and replace the key.
 - **Guides:** the official MiniMax guides are not shipped (licence, see CREDITS.md). Put
   `VIDEO_PROMPT_WRITING_GUIDE_base_en.md` and `VIDEO_PROMPT_WRITING_GUIDE_ref_en.md` in `models/LLM/h3_prompt_guides/`,
   or let a run fetch them (pinned revision, SHA-256 checked); without them a built-in format summary is used and the
@@ -1690,6 +1692,7 @@ Outputs are unchanged: measured bit-identical against the previous code.
 - (L9.669, 2026-12-27) Neon's stabilising branch is merged (Python part). HDR `dual_end_32bit_creative`: light error in a clipped synthetic fire with a perfect draft falls from 4.6 to 0.08 stops, and the new smoothing acts only where light is rebuilt (before this correction it removed 94 % of skin texture in the same picture). Reference clips and restored clips share one HDR curve. The mouth opening is measured correctly on turned heads. Region Edit `audio_mode` starts at `keep` again.
 - (L9.671, 2026-12-27) Reference pictures and videos in Tagged Reference to Video, Reference to Video HiRes and Open Regen (IC) keep full precision but stay in the 0..1 range the model knows. Since L9.669 sharp edges could reach the model as -0.33..1.37. Director stills got the same guard.
 - (L9.668, 2026-12-28) H3 HDR Gain Map Join: new optional last input `source` for `model_light`: the original camera clip an edited video was made from. Where both show the same thing, the result takes the source's colour, light and pixels; only the new part (hair, face, object) comes from the edited video, on the source's own clean background. Channels the source still holds are kept and only clipped ones are rebuilt. On one real 34-frame shot the colour difference outside the new part went from 6.9 to 0.0 of 255 and the compression blocks there were gone. Flames the edited video drew differently over the new part stay as drawn. Without `source` nothing changes.
+- **2027-01-02 (L9.701)** H3 Prompt Writer and Prompt Writer v2: a key pasted into `api_key_env` is no longer repeated in errors, reports or logs, and the report says what to do. The writer window's routes refuse requests from other web pages themselves, also with `--enable-cors-header`.
 - **2027-01-02 (L9.701)** H3 Prompt Writer window, Python side: `GET /mmx/h3_writer/options` lists every choice, limit and start value together with the value the H3 Prompt Writer node uses for it, so copied settings are always valid. New options: plate sound, prompt structure, JSON output, own system prompt, official guides. The preview never downloads.
 - **2027-01-02 (L9.701)** H3 Prompt Writer window: a workflow without a Reference to Video node can now get a prompt too (for example CLIP Text Encode).
 - **2027-01-02** H3 Image + Reference to Video: new optional `use_on_frames` (for example `5-42, 52-85`, or `not 5-42`) uses a prompt and its references only on those frames. Empty = unchanged.

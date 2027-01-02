@@ -40,7 +40,7 @@ from mmx_utils.h3_writer.providers import (  # noqa: E402
 )
 from mmx_utils.h3_writer.service import DEFAULT_NEGATIVE  # noqa: E402
 from mmx_utils.h3_writer.service import settings_for as _settings  # noqa: E402
-from mmx_utils.llm_http import OFFLINE_ENV, OLLAMA, offline, scrub  # noqa: E402
+from mmx_utils.llm_http import OFFLINE_ENV, OLLAMA, offline, pasted_key_note, scrub  # noqa: E402
 
 _LLM = [p for p in PROVIDERS if p not in (TEMPLATE, CORE_CLIP)]
 _GEN = _LLM + [CORE_CLIP]          # every provider that generates text (core_clip has no model_id / downloads)
@@ -306,6 +306,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 video_role=LG.AUTO, trigger_line="", free_vram_first=True, window_job="") -> io.NodeOutput:
         t0 = time.perf_counter()
         notes: list[str] = []
+        pasted = pasted_key_note(api_key_env)
         try:
             if task == C.WINDOW_TASK:
                 if C.parse_job(window_job)[1] == "job":
@@ -315,11 +316,13 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                                      context_tokens)
                 return _ui(io.NodeOutput("", "", said, "", J.NOT_RUN_SCORE, ""))
             mode_for(mode)
+            if pasted:
+                notes.append(pasted)
             if task == J.JUDGE:
                 return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
                                   model_id, base_url, api_key_env, timeout_s, retries, device, dtype, quantization,
                                   trust_remote_code, gguf_gpu_layers, context_tokens, downloads, seed, max_tokens,
-                                  unload_after, t0, clip=clip, two_pass=judge_passes == J.TWO_PASS,
+                                  unload_after, t0, clip=clip, two_pass=judge_passes == J.TWO_PASS, notes=notes,
                                   pictures=(images, images_2, images_3) if judge_with_references else (),
                                   free_vram_first=bool(free_vram_first))
             refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
@@ -338,13 +341,13 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             done = service.write(request, refs, service.Hooks(_interrupt_check(), _node_id(), open_provider), notes)
             return _ui(io.NodeOutput(done.prompt, done.negative, done.report, "", J.NOT_RUN_SCORE, done.brief_json))
         except WriterError as e:
-            raise RuntimeError("H3 Prompt Writer: " + e.message) from None
+            raise RuntimeError("H3 Prompt Writer: " + e.message + (f" {pasted}" if pasted else "")) from None
 
     @classmethod
     def _judge(cls, provider, brief, judge_prompt, judge_frames, samples, negative, model_preset, model_id, base_url,
                api_key_env, timeout_s, retries, device, dtype, quantization, trust_remote_code, gguf_gpu_layers,
                context_tokens, downloads, seed, max_tokens, unload_after, t0, clip=None, two_pass=False,
-               pictures=(), free_vram_first=True) -> io.NodeOutput:
+               pictures=(), free_vram_first=True, notes=()) -> io.NodeOutput:
         """Judge adherence (L9.468). Local or explicitly chosen providers only; the node never re-queues itself."""
         negative_out = negative.strip() or DEFAULT_NEGATIVE
         prompt = (judge_prompt or "").strip() or (brief or "").strip()
@@ -361,7 +364,7 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
 
         def done(rep: dict, out_prompt: str, lines: list[str], secret: str = "") -> io.NodeOutput:
             sc = rep.get("score")
-            lines = [head] + lines + [f"adherence: {rep['status'] if sc is None else f'{sc:.3f}'}"
+            lines = [head, *notes] + lines + [f"adherence: {rep['status'] if sc is None else f'{sc:.3f}'}"
                                       + (f" - {rep['reason']}" if rep.get("reason") else ""),
                                       f"time: {time.perf_counter() - t0:.2f} s"]
             return _ui(io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),

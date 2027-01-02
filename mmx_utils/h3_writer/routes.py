@@ -183,10 +183,13 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     base_url = _word(body, "base_url").strip()
     if provider in providers.HTTP_PROVIDERS:
         check_address(base_url)
-    model = _word(body, "model").strip()
+    model, key_name = _word(body, "model").strip(), _word(body, "api_key_env").strip()
+    if key_name and not L.KEY_NAME.fullmatch(key_name):             # it can be the key itself: never repeat it
+        raise Problem("bad_key_name", "Type the NAME of the environment variable, for example OPENAI_API_KEY, not the key "
+                      "itself.", "api_key_env")
     req = service.Request(
         mode=mode.label, brief=brief, duration_seconds=float(seconds), aspect_ratio=ratio, provider=provider,
-        model_id=model, base_url=base_url, api_key_env=_word(body, "api_key_env").strip(), media_to_model=sent,
+        model_id=model, base_url=base_url, api_key_env=key_name, media_to_model=sent,
         video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=O.TEXT_LIMITS["trigger_line"]),
         downloads=guides, negative=_word(body, "negative", most=O.TEXT_LIMITS["negative"]), **chosen)
     pictures = sent != MEDIA["labels"] and any(r.kind != "audio" for r in refs)
@@ -361,6 +364,21 @@ def _local(request: Any, host: Host) -> None:
     if not named or not all(_own_name(h, host.listen_names()) for h in named):
         raise Problem("not_local", "The writer window answers only under localhost, 127.0.0.1, [::1] or the --listen address. "
                       f"Open ComfyUI there, not as {(named or ['a page without a name'])[0][:100]}.")
+    if not all(_same_place(o, h) for o in request.headers.getall("Origin", []) for h in named):
+        raise Problem("not_local", "This request comes from another web page. The writer window answers only ComfyUI's own "
+                      "page.")
+
+
+def _same_place(origin: str, host: str) -> bool:
+    """Does the page that asks (Origin) come from this very server (Host)? ComfyUI's own test of this is off when it is
+    started with --enable-cors-header."""
+    try:
+        page = urlsplit(origin.strip().lower())
+        usual = {"http": 80, "https": 443}[page.scheme]
+        here = urlsplit("//" + host.strip().lower())
+        return bool(page.hostname) and (page.hostname, page.port or usual) == (here.hostname, here.port or usual)
+    except (KeyError, ValueError):                                  # "null", another scheme, not readable
+        return False
 
 
 def _own_name(value: str, listen: list[str]) -> bool:
@@ -458,7 +476,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return {}
 
     async def capture_cancel(request):
-        return await off(do_capture_cancel, C.get(request.match_info["id"]), host)
+        cap = C.get(request.match_info["id"])
+        await _body(request)                            # holds nothing, but must be JSON like every POST
+        return await off(do_capture_cancel, cap, host)
 
     async def assemble(request):
         return await off(do_assemble, await _body(request), host)
@@ -475,7 +495,7 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
 
     async def job_cancel(request):
         job_ = jobs.get(request.match_info["id"])
-        body = await _body(request) if request.can_read_body else {}
+        body = await _body(request)
         pid = _prompt_id(body) if body.get("prompt_id") is not None else None
         return {"state": await off(jobs.cancel, job_, host, pid)}
 

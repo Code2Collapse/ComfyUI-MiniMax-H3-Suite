@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -141,10 +142,25 @@ def _open(req: urllib.request.Request, url: str, timeout: float):
     return urllib.request.build_opener(*proxy, _HTTPHandler(), _HTTPSHandler()).open(req, timeout=timeout)
 
 
+KEY_NAME = re.compile(r"[A-Z][A-Z0-9_]*(API_KEY|_KEY|_TOKEN)")
+PASTED_KEY = ("api_key_env does not look like a variable name. If you pasted a key, clear the box, save the workflow again "
+              "and replace the key.")
+
+
+def shown_name(var: str) -> str:
+    """The name of a key variable for a message. Anything else can be a pasted key, so it is never repeated."""
+    return var if KEY_NAME.fullmatch(var or "") else "(not a variable name)"
+
+
+def pasted_key_note(var: str) -> str:
+    """One report line when api_key_env is filled with something that is no variable name, else ''."""
+    var = (var or "").strip()
+    return PASTED_KEY if var and not KEY_NAME.fullmatch(var) else ""
+
+
 def key_allowed(var: str, base_url: str) -> bool:
     """True when the environment variable ``var`` may be sent to ``base_url``."""
-    import re
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]*(API_KEY|_KEY|_TOKEN)", var or ""):
+    if not KEY_NAME.fullmatch(var or ""):
         return False
     host = _host(base_url)
     if not host:
@@ -155,6 +171,8 @@ def key_allowed(var: str, base_url: str) -> bool:
     for env in (HOSTS_ENV, "MINIMAX_DIRECTOR_VLM_HOSTS"):
         extra |= {h.strip().lower() for h in (os.environ.get(env) or "").split(",") if h.strip()}
     return host in extra
+
+
 PREFLIGHT_TIMEOUT = 3.0
 
 
@@ -189,7 +207,7 @@ class BackendConfig:
             return ""
         value = os.environ.get(self.api_key_env, "")
         if value and not key_allowed(self.api_key_env, self.base_url):
-            self.log.append(f"not sending {self.api_key_env} to {_host(self.base_url) or 'an unknown host'}: "
+            self.log.append(f"not sending {shown_name(self.api_key_env)} to {_host(self.base_url) or 'an unknown host'}: "
                             f"environment keys only go to localhost, the key's own service, or hosts listed in "
                             f"{HOSTS_ENV}")
             return ""
@@ -389,7 +407,8 @@ def preflight(cfg: BackendConfig) -> BackendConfig:
         if not cfg.api_key_env:
             raise BackendError("name the environment variable that holds the API key (api_key_env)")
         if not secret:
-            raise BackendError(f"the environment variable {cfg.api_key_env} is not set - set it where ComfyUI starts")
+            raise BackendError(f"the environment variable {shown_name(cfg.api_key_env)} is not set - set it where ComfyUI "
+                               f"starts")
         if not cfg.model:
             raise BackendError(f"name the {cfg.backend} model to use (model)")
     if cfg.backend == OLLAMA:
