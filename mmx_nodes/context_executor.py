@@ -12,7 +12,8 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from mmx_utils.context_executor import POSITIONS, H3ContextWindows, describe_settings  # noqa: E402
+from mmx_utils.context_executor import (  # noqa: E402
+    POSITIONS, REFERENCE_VIDEOS, H3ContextWindows, describe_settings)
 
 CATEGORY = "MiniMax H3/Long"
 
@@ -51,6 +52,14 @@ class MiniMaxH3_ContextWindowSampling(io.ComfyNode):
                                        "window is laid out as a clip of its own, keyframes inside it re-indexed and "
                                        "the others left out - for A/B tests only.",
                                        extra_dict={"c2c_section": "Advanced"}),
+                # L9.680, appended last
+                io.Combo.Input("reference_videos", options=list(REFERENCE_VIDEOS), default=REFERENCE_VIDEOS[0],
+                               optional=True,
+                               tooltip="What each window sees of <Video 1>, <Video 2>... when they are as long as the "
+                                       "clip. cut to each window: only the same moments, and each window counts time "
+                                       "from its own start. For a long replacement that drifts back to the face of the "
+                                       "source video near the end. whole clip: as before. Pictures always stay whole. "
+                                       "Experimental."),
             ],
             outputs=[
                 io.Model.Output(display_name="model", tooltip="The patched model: feed it to an H3 sampler."),
@@ -62,11 +71,13 @@ class MiniMaxH3_ContextWindowSampling(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, window_frames=141, overlap_frames=39, positions=POSITIONS[0]) -> io.NodeOutput:
-        report = describe_settings(window_frames, overlap_frames, positions)
+    def execute(cls, model, window_frames=141, overlap_frames=39, positions=POSITIONS[0],
+                reference_videos=REFERENCE_VIDEOS[0]) -> io.NodeOutput:
+        report = describe_settings(window_frames, overlap_frames, positions, reference_videos)
         patched = model.clone()
         inner = patched.model_options.get("model_function_wrapper")
-        wrapper = H3ContextWindows(window_frames, overlap_frames, positions, inner=inner)
+        wrapper = H3ContextWindows(window_frames, overlap_frames, positions, inner=inner,
+                                   reference_videos=reference_videos)
         patched.set_model_unet_function_wrapper(wrapper)
         try:
             import comfy.patcher_extension as _pe

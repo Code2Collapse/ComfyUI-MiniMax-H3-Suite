@@ -5807,6 +5807,12 @@ Experimental. Patches an H3 model so every denoising step splits the clip into o
 | `overlap_frames` | `INT` | default `39`, range 5…100000 | Smallest overlap between neighbouring windows, snapped up to 17m + 5 frames so every window starts on a 17-frame cycle. More overlap gives a softer transition and costs time. With 141 / 39 the stride is 102 frames and the audio edges are exact. |
 | `positions` | choice: `global`, `local (experimental)` | default `"global"` | global: every window keeps the clip's own time positions, so it predicts what the whole clip would there (recommended). local (experimental): every window is laid out as a clip of its own, keyframes inside it re-indexed and the others left out - for A/B tests only. |
 
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `reference_videos` | choice: `whole clip in every window`, `cut to each window` | default `"whole clip in every window"`, optional | What each window sees of <Video 1>, <Video 2>... when they are as long as the clip. cut to each window: only the same moments, and each window counts time from its own start. For a long replacement that drifts back to the face of the source video near the end. whole clip: as before. Pictures always stay whole. Experimental. |
+
 **Outputs**
 
 | # | Name | Type | What it is |
