@@ -60,6 +60,11 @@ class MiniMaxH3_ContextWindowSampling(io.ComfyNode):
                                        "from its own start. For a long replacement that drifts back to the face of the "
                                        "source video near the end. whole clip: as before. Pictures always stay whole. "
                                        "Experimental."),
+                io.Int.Input("warm_up_frames", default=0, min=0, max=100_000, optional=True,
+                             tooltip="The first frames of every window after the first only give the model context; "
+                                     "the picture there comes from the window before. Use it when lips or motion go "
+                                     "soft or shut where a window starts. Must be shorter than the overlap. 0 = off: "
+                                     "an even cross-fade over the whole overlap. Experimental."),
             ],
             outputs=[
                 io.Model.Output(display_name="model", tooltip="The patched model: feed it to an H3 sampler."),
@@ -72,12 +77,13 @@ class MiniMaxH3_ContextWindowSampling(io.ComfyNode):
 
     @classmethod
     def execute(cls, model, window_frames=141, overlap_frames=39, positions=POSITIONS[0],
-                reference_videos=REFERENCE_VIDEOS[0]) -> io.NodeOutput:
-        report = describe_settings(window_frames, overlap_frames, positions, reference_videos)
+                reference_videos=REFERENCE_VIDEOS[0], warm_up_frames=0) -> io.NodeOutput:
+        report = describe_settings(window_frames, overlap_frames, positions, reference_videos,
+                                   warm_up_frames)
         patched = model.clone()
         inner = patched.model_options.get("model_function_wrapper")
         wrapper = H3ContextWindows(window_frames, overlap_frames, positions, inner=inner,
-                                   reference_videos=reference_videos)
+                                   reference_videos=reference_videos, warm_up_frames=warm_up_frames)
         patched.set_model_unet_function_wrapper(wrapper)
         try:
             import comfy.patcher_extension as _pe

@@ -5812,6 +5812,7 @@ Experimental. Patches an H3 model so every denoising step splits the clip into o
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `reference_videos` | choice: `whole clip in every window`, `cut to each window` | default `"whole clip in every window"`, optional | What each window sees of <Video 1>, <Video 2>... when they are as long as the clip. cut to each window: only the same moments, and each window counts time from its own start. For a long replacement that drifts back to the face of the source video near the end. whole clip: as before. Pictures always stay whole. Experimental. |
+| `warm_up_frames` | `INT` | default `0`, range 0…100000, optional | The first frames of every window after the first only give the model context; the picture there comes from the window before. Use it when lips or motion go soft or shut where a window starts. Must be shorter than the overlap. 0 = off: an even cross-fade over the whole overlap. Experimental. |
 
 **Outputs**
 
