@@ -205,7 +205,7 @@ class BackendConfig:
     def key(self) -> str:
         if not self.api_key_env:
             return ""
-        value = os.environ.get(self.api_key_env, "")
+        value = os.environ.get(self.api_key_env, "").strip()
         if value and not key_allowed(self.api_key_env, self.base_url):
             self.log.append(f"not sending {shown_name(self.api_key_env)} to {_host(self.base_url) or 'an unknown host'}: "
                             f"environment keys only go to localhost, the key's own service, or hosts listed in "
@@ -256,6 +256,8 @@ def _request(method: str, url: str, headers: dict[str, str], body: Any, timeout:
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, http.client.HTTPException) as e:
         reason = getattr(e, "reason", e)
         raise BackendError(scrub(f"cannot reach {url} ({reason})", secret), retry=True) from None
+    except ValueError:                  # http.client names the whole header in its text, and that can be the key
+        raise BackendError(f"cannot ask {url}: the address or the key holds a character that cannot be sent") from None
     try:
         return json.loads(raw.decode("utf-8"))
     except ValueError:

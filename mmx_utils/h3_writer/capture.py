@@ -494,6 +494,8 @@ def plan(graph: Any, target_id: Any = None, force: bool = False, video_samples: 
             if not targets:
                 raise Problem("target_missing", "The graph has no active MiniMax H3 Reference to Video node.", "",
                               "pick_target", "Pick a node", targets=[])
+            if allow_no_target and not any(t["class"] in REFERENCE_NODES for t in targets):
+                return _without_target(graph, max(2, min(24, int(video_samples))), host)     # the page offers no choice here
             return {"capture_id": None, "targets": targets, "target": None, "refs": [], "queue": None, "ready": False,
                     "warnings": []}
     node_id = _pick_target(graph, target_id, target_mode)
@@ -688,7 +690,11 @@ def state_of(cap: Capture, host: Host) -> tuple[str, dict]:
     """(ready | waiting | running | failed | cancelled | not_queued, more keys for the reply)."""
     if cap.ready:
         return "ready", {}
-    bad = next((s for s in cap.sockets if s.error), None)
+    bad = next((s for s in cap.sockets if s.error and not s.keyframe), None)
+    key = next((s for s in cap.sockets if s.error and s.keyframe), None)
+    if bad is None and key is not None and not all(s.keyframe for s in cap.sockets) and cap.ready_for("Reference"):
+        return "ready", {"keyframe_error": f"{key.name}: {key.error}"}      # the references alone decide the prompt
+    bad = bad or key
     if bad is not None:
         return "failed", {"error": Problem("graph_failed", bad.error, bad.name, "prepare", "Prepare again").as_dict()}
     where, cap.prompt_id, before = locate(host, cap.sinks, cap.prompt_id)

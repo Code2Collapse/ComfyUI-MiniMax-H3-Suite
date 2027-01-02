@@ -371,7 +371,7 @@ def do_unload(body: dict, host: Host) -> dict:
     if (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US:
         return {"released": False, "reason": "This writer did not load it, so it is left alone."}
     job = jobs.current(host)
-    if job is not None and job.state == "running":
+    if job is not None and job.state == "running" and job.lane != "now":      # the now lane uses no local model
         raise Problem("queue_busy", "The model is writing a prompt now.", model, "cancel_job", "Stop it", job_id=job.id)
     said = ollama_life.release(base, model, {})
     return {"released": (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US, "reason": said}

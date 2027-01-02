@@ -163,7 +163,7 @@ def _sound(f: dict, length: int | None, video_samples: int, host: Host, warnings
 def _video_facts(path: str) -> tuple[int, float, int, int, int, bool]:
     """(frames, frames per second, width, height, color_trc, has sound), without decoding."""
     import av
-    with av.open(path) as file:
+    with media.open_one_file(path) as file:
         video = file.streams.video[0]
         rate = float(video.average_rate or 0)
         total = video.frames
@@ -181,7 +181,7 @@ def _heard(path: str) -> media.Reference:
     the whole file."""
     import av
     import numpy as np
-    with av.open(path) as file:
+    with media.open_one_file(path) as file:
         stream = file.streams.audio[0]
         rate = stream.codec_context.sample_rate
         seconds = float(stream.duration * stream.time_base) if stream.duration else (file.duration or 0) / av.time_base

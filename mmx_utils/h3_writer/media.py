@@ -187,14 +187,29 @@ def _seek_points(duration: float, count: int, used_frames: int | None, rate: flo
     return out
 
 
+CONTAINERS = frozenset(("mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi", "mpegts", "mpeg", "mpegvideo",
+                        "asf", "flv", "mxf", "ogg", "wav", "w64", "mp3", "flac", "aac", "aiff", "caf", "amr", "gif", "ac3",
+                        "eac3", "h264", "hevc", "m4v", "ivf", "dv", "vob", "au"))
+
+
+def open_one_file(source: Any) -> Any:
+    """av.open for a file that holds its own pictures and sound. A playlist (m3u, HLS, DASH, concat) only names other files,
+    anywhere on the disk, and FFmpeg would read those; it is told by its content, because a name can lie."""
+    import av
+    container = av.open(source, options={"format_whitelist": ",".join(sorted(CONTAINERS))})
+    if not CONTAINERS & set(container.format.name.split(",")):
+        container.close()
+        raise ValueError("not a file with its own pictures or sound")
+    return container
+
+
 def _frames_by_seeking(source: Any, count: int, used_frames: int | None = None) -> tuple[list, list[float], float, bool]:
     """Ported process_video seeking on a path or BytesIO. Raises on any failure (the caller falls back).
     used_frames (ours): sample only the first so many frames, turned upright; None = the whole clip, as the node does."""
-    import av
     if hasattr(source, "seek"):
         source.seek(0)
     frames, stamps = [], []
-    with av.open(source) as container:
+    with open_one_file(source) as container:
         video = next(iter(container.streams.video), None)
         if video is None or video.time_base is None:
             raise ValueError("no video stream")
