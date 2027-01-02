@@ -240,13 +240,14 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
 
     @classmethod
     def measure(cls, a=None, b=None, a_images=None, b_images=None, frame_map_a="", frame_map_b="", mask=None,
-                method="ssim", threshold=0.02, chunk=8, max_heatmaps=32, view=None) -> io.NodeOutput:
-        """The node's work. ``view``: see compare_chunk."""
+                method="ssim", threshold=0.02, chunk=8, max_heatmaps=32, view=None, skip_empty=False) -> io.NodeOutput:
+        """The node's work. ``view``: see compare_chunk. ``skip_empty`` (H3 QC): a frame whose mask is empty is left out
+        and named instead of scored, and every frame that was not compared is counted in one note."""
         if method not in METHODS:
             raise ValueError(f"{WHO}: method {method!r} - one of {', '.join(METHODS)}")
         A, B = _Source("a", a, a_images), _Source("b", b, b_images)
         na, nb = _numbers_from_map(frame_map_a, A.count), _numbers_from_map(frame_map_b, B.count)
-        notes = []
+        notes, why = [], ""
         if na is not None and nb is not None:
             where_b = {}
             for j, num in enumerate(nb):
@@ -257,17 +258,31 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
                 raise ValueError(f"{WHO}: the frame maps share no source frame - nothing to compare.")
             numbers = [na[i] for i, _ in pairs]
             alignment = "frame maps (by source frame number)"
+            why = "the others are not in both frame maps" if len(pairs) < max(A.count, B.count) else ""
         else:
             n = min(A.count, B.count)
             if n == 0:
                 raise ValueError(f"{WHO}: {'a' if A.count == 0 else 'b'} has no frames - nothing to compare.")
             if A.count != B.count:
-                notes.append(f"A has {A.count} frames, B {B.count}: compared the first {n}")
+                why = f"A has {A.count} frames, B {B.count}"
+                notes += [] if skip_empty else [f"{why}: compared the first {n}"]
             pairs = [(i, i) for i in range(n)]
             numbers = [(na or A.numbers)[i] for i in range(n)]
             alignment = "position"
         if mask is not None and mask.dim() == 2:
             mask = mask[None]
+        if skip_empty:
+            total, whys = max(A.count, B.count), [why] if why else []
+            if mask is not None:
+                lit = [bool(f.any()) for f in mask]
+                keep = [k for k, (i, _) in enumerate(pairs) if lit[min(i, len(lit) - 1)]]
+                if not keep:
+                    raise ValueError(f"{WHO}: the mask is empty - nothing to compare. 1 = compare here.")
+                if len(keep) < len(pairs):
+                    whys.append(f"the mask is empty in {len(pairs) - len(keep)}")
+                pairs, numbers = [pairs[k] for k in keep], [numbers[k] for k in keep]
+            if len(pairs) < total:
+                notes.append(f"compared {len(pairs)} of {total} frames: " + ("; ".join(whys) or "the others have no partner"))
         scores: list[float] = []
         worst: list[tuple[float, int, torch.Tensor]] = []          # min-heap of the worst frames' heatmaps
         resized = False
