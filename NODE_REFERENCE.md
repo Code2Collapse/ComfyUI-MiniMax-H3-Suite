@@ -10300,8 +10300,8 @@ Only the inputs of the chosen mode are shown on the node.
 | `frame_map_a` | `STRING` | default `""`, optional | h3.frame_ledger of A: with B's, frames are paired by SOURCE frame number. |
 | `frame_map_b` | `STRING` | default `""`, optional | h3.frame_ledger of B (one entry per B frame). Only used together with frame_map_a: frames are paired where both show the same SOURCE frame number; otherwise they pair by position. |
 | `mask` | `MASK` | optional | 1 = compare here (one mask for all, or one per frame). |
-| `method` | choice: `pixel`, `ssim`, `ms-ssim` | default `"ssim"` | pixel: mean \|A - B\|. ssim: 1 - block SSIM. ms-ssim: 1 - multi-scale SSIM (structure at several scales; not a learned perceptual metric). |
-| `threshold` | `FLOAT` | default `0.02`, range 0.0…1.0 | A frame whose difference is above this is 'changed'. |
+| `method` | choice: `pixel`, `ssim`, `ms-ssim` | default `"ssim"` | pixel: mean \|A - B\|, brightness and colour. ssim: 1 - block SSIM. ms-ssim: 1 - multi-scale SSIM. Both SSIM methods compare the structure of the brightness; the colour is then compared on its own, against the same threshold. None of them is a learned perceptual metric. |
+| `threshold` | `FLOAT` | default `0.02`, range 0.0…1.0 | A frame whose difference is above this is 'changed'. With ssim and ms-ssim a colour difference above it fails too. |
 | `chunk` | `INT` | default `8`, range 1…256 | Frames read at a time (memory). |
 | `max_heatmaps` | `INT` | default `32`, range 1…1000 | Heatmaps kept: the worst frames, in frame order. |
 | `signal` | choice: `auto`, `display 0-1`, `scene-linear` | default `"auto"`, optional | What the values mean. display 0-1: an ordinary picture. scene-linear: HDR light, 1.0 = white; it is then measured through a view made for this check, and your clip stays as it is. auto: HDR when the clip holds light beyond 0-1. A dark HDR shot looks like an ordinary picture to auto: set scene-linear yourself. |
@@ -10315,7 +10315,7 @@ Only the inputs of the chosen mode are shown on the node.
 | `original` | `IMAGE` |  | The source plate frames; compared frame by frame with 'edited' (the shorter batch sets the frame count). |
 | `edited` | `IMAGE` |  | The edited / generated frames, same size as 'original'. |
 | `edit_mask` | `MASK` |  | MASK, 1 = edited region (ignored); drift is averaged over the pixels outside it. One mask or one per frame. |
-| `threshold_px` | `FLOAT` | default `2.0`, range 0.0…64.0 | Pass limit in pixels for the PEAK per-frame mean exterior drift (RAFT-small flow magnitude). Keep >= 0.25: below that it measures the estimator's noise and bias. |
+| `threshold_px` | `FLOAT` | default `2.0`, range 0.0…64.0 | Limit in pixels for the background: for its average movement in the worst frame, and (plus 0.25 px, the error of the measurement) for the 2 % of it that moved most. Keep it at 0.25 or more. A background that holds another picture on more than 5 % of its area fails too. |
 | `source_subject_mask` | `MASK` | optional | Mask of the subject in the SOURCE frames (optional). With the output's subject mask it measures where the new subject sits against the old one. |
 | `output_subject_mask` | `MASK` | optional | Mask of the subject in the EDITED frames, from any segmenter run on them (e.g. the same points / prompt as the source mask). |
 | `bboxes` | `BOUNDING_BOX` | default `{"x": 0, "y": 0, "width": 512, "height": 512}`, optional | Optional crop boxes (Subject Crop) when the masks are crop-sized: the placement is then also given in original-plate pixels. |
@@ -10457,7 +10457,7 @@ Only the inputs of the chosen mode are shown on the node.
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
-| `path` | `STRING` | default `""` | A pattern (shot.####.exr, %04d, @@@@, $F4), a folder, or one frame of the sequence. |
+| `path` | `STRING` | default `""` | A pattern (shot.####.exr, %04d, @@@@, $F4), a folder, or one frame of the sequence. Every picture is read completely, so a cut file is found; a long sequence takes a while. |
 | `expected_first` | `INT` | default `-1`, range -1…10000000 | -1 = the first frame found. |
 | `expected_last` | `INT` | default `-1`, range -1…10000000 | -1 = the last frame found. |
 | `expected_width` | `INT` | default `0`, range 0…32768 | 0 = the first frame's width. |

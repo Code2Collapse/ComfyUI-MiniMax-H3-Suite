@@ -77,6 +77,45 @@ def _header(path: str):
         return None, f"unreadable: {type(exc).__name__}: {str(exc)[:80]}"
 
 
+def _decode_error(path: str) -> str | None:
+    """Reads the whole picture: None, or why it can not be read. A file that was cut off still has a good header."""
+    try:
+        import OpenImageIO as oiio  # type: ignore[import-not-found]
+    except ImportError:
+        oiio = None
+    try:
+        if oiio is not None:
+            inp = oiio.ImageInput.open(path)
+            if inp is None:
+                return f"unreadable: {oiio.geterror() or 'OpenImageIO could not open it'}"
+            try:
+                if inp.read_image() is None or inp.has_error:
+                    return f"the picture can not be decoded (a cut or damaged file?): {str(inp.geterror())[:120]}"
+            finally:
+                inp.close()
+        if oiio is None or path.lower().endswith((".jpg", ".jpeg")):     # a cut JPEG is grey at the end, without an error
+            from PIL import Image
+            with Image.open(path) as im:
+                im.load()
+    except Exception as exc:  # noqa: BLE001
+        return f"the picture can not be decoded (a cut or damaged file?): {str(exc)[:120]}"
+    return None
+
+
+def _decode_errors(files: list[str], step=None) -> dict[str, str]:
+    """path -> why it can not be decoded, for the broken ones. Four files at a time."""
+    from concurrent.futures import ThreadPoolExecutor
+    bad = {}
+    for s in range(0, len(files), 4):
+        _c2c_interrupt_check()  # Stop button
+        part = files[s:s + 4]
+        with ThreadPoolExecutor(4) as pool:
+            bad.update({p: why for p, why in zip(part, pool.map(_decode_error, part)) if why})
+        if step:
+            step(len(part))
+    return bad
+
+
 def _fingerprint(path: str, full: bool) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -165,6 +204,13 @@ class MiniMaxH3_SequenceAuditor(io.ComfyNode):
     @classmethod
     def execute(cls, path="", expected_first=-1, expected_last=-1, expected_width=0, expected_height=0,
                 checksums=False, contact_frames=8) -> io.NodeOutput:
+        return cls.measure(path, expected_first, expected_last, expected_width, expected_height, checksums,
+                           contact_frames)
+
+    @classmethod
+    def measure(cls, path="", expected_first=-1, expected_last=-1, expected_width=0, expected_height=0,
+                checksums=False, contact_frames=8, decode=None) -> io.NodeOutput:
+        """The node's work. ``decode`` (H3 QC): files -> {file: why it can not be decoded}; None = headers only."""
         if not str(path).strip():
             raise ValueError("H3 Sequence Auditor: 'path' is empty - give a pattern, a folder or one frame.")
         try:
@@ -184,9 +230,11 @@ class MiniMaxH3_SequenceAuditor(io.ComfyNode):
         missing = [n for n in range(lo, hi + 1) if n not in by_num] if lo is not None and hi is not None else []
         outside = [n for n in nums if lo is not None and (n < lo or n > hi)]
         unreadable, size_bad, sizes = {}, {}, {}
+        broken = decode([f for n in nums for f in by_num[n]]) if decode else {}
         for n in nums:
             for f in by_num[n]:
                 hdr, err = _header(f)
+                err = err or broken.get(f)
                 if err:
                     unreadable[n] = err
                 else:

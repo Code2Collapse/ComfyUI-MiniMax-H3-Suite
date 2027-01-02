@@ -151,6 +151,15 @@ def _parse_drift_report(raw: str | None) -> tuple[float | None, float | None]:
     return peak, threshold
 
 
+def _drift_check_failed(raw: str | None) -> bool:
+    """True for a report_json of H3 QC whose own verdict is a failure."""
+    try:
+        d = json.loads(str(raw or ""))
+    except ValueError:
+        return False
+    return isinstance(d, dict) and d.get("c2c_contract") == "h3.qc" and d.get("passed") is False
+
+
 def validate_edit_package(
     *,
     prompt: str,
@@ -227,6 +236,10 @@ def validate_edit_package(
             f"drift_report peak {peak:.4f}px exceeds threshold {threshold:g}px — "
             "fix tracking or tighten the edit mask before sampling."
         )
+
+    elif _drift_check_failed(drift_report):
+        issues.append("drift_report: H3 QC's background drift check failed for a reason its peak does not show (part of the "
+                      "background moved or holds other content, or frames could not be measured). Read its report.")
 
     # L9.447: a drift_report that could not be judged used to read exactly like a passed check
     note = ""

@@ -132,8 +132,9 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
     @classmethod
     def measure(cls, original, edited, edit_mask, threshold_px=2.0, source_subject_mask=None,
                 output_subject_mask=None, bboxes=None, gnm_lipsync_qc=False, gnm_models_dir="",
-                view=None) -> io.NodeOutput:
-        """The node's work. ``view`` (H3 QC, scene-linear clips): frame -> 0..1 picture for RAFT; None = as always."""
+                view=None, details=None) -> io.NodeOutput:
+        """The node's work. ``view`` (H3 QC, scene-linear clips): frame -> 0..1 picture for RAFT; ``details`` (H3 QC): see
+        measure_exterior_drift. None = as always."""
         dev = original.device
         if mm is not None:
             try:
@@ -142,6 +143,8 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
                 dev = original.device
 
         def _work(device: torch.device) -> tuple:
+            if details is not None:
+                details.clear()             # a second try on the CPU starts again
             result = measure_exterior_drift(
                 original,
                 edited,
@@ -149,6 +152,7 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
                 threshold_px=float(threshold_px),
                 raft_size="small",
                 view=view,
+                details=details,
                 device=device,              # one pair of frames there at a time, not the clips
             )
             return result

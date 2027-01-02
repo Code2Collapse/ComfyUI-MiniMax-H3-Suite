@@ -43,6 +43,8 @@ OUTPUTS = ("passed", "report", "report_json", "picture", "chart") + PASS_THROUGH
 DISPLAY, LINEAR, AUTO, LOG = "display 0-1", "scene-linear", "auto", "log code"
 LOG_VIEW = "logc3_ei800"                    # log picture for motion and structure: even contrast from shadow to highlight
 PSNR_FAIL, PSNR_LOOK = 20.0, 35.0           # dB against true_hdr: another picture / worth a look
+LEFT_OUT = 0.1                              # more than this share of the longer clip not compared: no pass
+MOST_MOVED, CHANGED_PART = 0.25, 0.05       # px on top of the limit (RAFT's own error) / share of the background
 EVAL_PIXELS = 50_000_000                    # "against the true HDR": pixels per table, so a long clip fits in memory
 
 
@@ -232,6 +234,21 @@ def _lengths(**clips) -> tuple[int, list]:
     return min(x, y), _compared(min(x, y), max(x, y), f"{a} has {x}, {b} has {y}")
 
 
+def _left_out(n: int, total: int, unit: str = "frames") -> list:
+    """The failure for clips of very different length: a pass must not speak for what nobody compared."""
+    return [] if n >= (1 - LEFT_OUT) * total else [
+        f"FAIL: only {n:g} of {total:g} {unit} could be compared, because one side is shorter. That is no pass for the rest."]
+
+
+def _finite(clip: torch.Tensor) -> bool:
+    """No NaN or Inf. One frame at a time: a check of the whole clip needs more memory than the clip."""
+    for f in clip:
+        _interrupt()
+        if not torch.isfinite(f).all():
+            return False
+    return True
+
+
 def _same_size(**clips) -> None:
     (a, x), (b, y) = clips.items()
     if x.shape[1:3] != y.shape[1:3]:
@@ -323,7 +340,7 @@ def _look(m, v, on_fail):
 def _look_out(images, reference, sig):
     """(report, strip, metrics dict) of H3 Color QC."""
     from . import color_qc
-    if not torch.isfinite(images).all():
+    if not _finite(images):
         raise ValueError(f"{WHO}: the clip holds NaN or Inf, so these numbers can not be measured.")
     if sig.linear:
         out = color_qc.measure(images, reference, view=sig.tone_view)
@@ -340,13 +357,16 @@ _TONED = "Measured on a tone-mapped copy."
 
 def _look_made(images, reference, sig):
     report, strip, metrics = _look_out(images, reference, sig)
-    text = json.dumps(metrics)
+    text = json.dumps(_clean(metrics))
+    warnings = list(sig.warnings) if sig.linear else []
+    if reference is not None and not _finite(reference):
+        warnings.append("reference_images holds NaN or Inf: the colour distance to it is not reliable")
     if sig.linear:
         report = f"{sig.said(_TONED)} To check the HDR itself use the mode 'hdr: range and detail'.\n{report}"
     return {"passed": None, "report": report, "report_json": text, "chart": strip, "images": images,
             "headline": f"colourfulness {metrics['colourfulness']:.1f}, {metrics['dynamic_range_stops']:.1f} stops, "
                         f"{metrics['clipped_fraction']:.2%} clipped",
-            "warnings": sig.warnings if sig.linear else [], "ui": {"mmx_color_qc": [text]}}
+            "warnings": warnings, "ui": {"mmx_color_qc": [text]}}
 
 
 def _ab(m, v, on_fail):
@@ -358,12 +378,13 @@ def _ab(m, v, on_fail):
     sig = _signal(v, {f"images_{s}": c for s, c in clips.items()})
     if sig.warnings and not sig.linear:
         raise ValueError(f"{WHO}: {sig.warnings[0]} These numbers are defined for a picture in 0-1.")
-    warnings, view = list(sig.warnings), clips
+    warnings, view, left = list(sig.warnings), clips, []
     if None not in clips.values():
         n, short = _lengths(images_a=clips["a"], images_b=clips["b"])
         warnings += short
+        left = _left_out(n, max(len(c) for c in clips.values()))
         view = {s: c[:n] for s, c in clips.items()}
-    broken = [f"images_{s}" for s, c in view.items() if c is not None and not torch.isfinite(c).all()]
+    broken = [f"images_{s}" for s, c in view.items() if c is not None and not _finite(c)]
     if broken:
         report = f"FAIL: {' and '.join(broken)} holds NaN or Inf. There is nothing to compare."
         return {"passed": False, "report": report, "json": {"pass": False}, "headline": report, "warnings": warnings,
@@ -385,13 +406,13 @@ def _ab(m, v, on_fail):
     table, vj, ok, golden_ok, golden = out.args
     d = json.loads(vj)
     with_golden = v.get("golden_mode", "off") != "off"
-    passed = bool(ok) and (bool(golden_ok) or not with_golden)
-    report = (sig.said(_TONED) + "\n" if sig.linear else "") + table
+    passed = bool(ok) and (bool(golden_ok) or not with_golden) and not left
+    report = "".join(f"{x}\n" for x in left) + (sig.said(_TONED) + "\n" if sig.linear else "") + table
     if with_golden:
         g = json.loads(golden) if golden.lstrip().startswith("{") else {"summary": golden}
         d["golden"] = {"pass": bool(golden_ok), **g}
         report += f"\n\nGolden: {'pass' if golden_ok else 'FAIL'}. {g.get('summary', '')}"
-    return {"passed": passed, "report": report, "json": d, "headline": _first(d["summary"]), "warnings": warnings,
+    return {"passed": passed, "report": report, "json": d, "headline": _first(left[0] if left else d["summary"]), "warnings": warnings,
             "ui": {**(out.ui or {}), "mmx_quality_ab": [vj]}, **({"images": clips["b"]} if clips["b"] is not None else {})}
 
 
@@ -408,7 +429,8 @@ def _diff(m, v, on_fail):
                 looked.append(f"auto looked at {len(at)} of {src.count} frames of {k} to tell HDR from an ordinary picture.")
     sig = _signal(v, seen)
     pixel = v.get("method", "ssim") == "pixel"
-    out = _cls(m.old).measure(**v, view=None if pixel else sig.log_view, skip_empty=True)
+    colour = None if pixel else []                                      # both SSIM methods look at the brightness only
+    out = _cls(m.old).measure(**v, view=None if pixel else sig.log_view, skip_empty=True, colour=colour)
     if sig.linear and not pixel:
         said = sig.said(f"Compared on a log copy ({LOG_VIEW}).")
     else:
@@ -419,18 +441,32 @@ def _diff(m, v, on_fail):
     rep["notes"] += sig.past_the_log_copy()
     broken = any("hold NaN or Inf" in x for x in rep["notes"])      # never "the same", whatever the threshold
     rep["changed_intervals"], rep["measured_on"] = runs, said
-    lines = [said, *looked, f"{rep['compared']} frames compared ({rep['method']}, by {rep['alignment']}"
+    counts = [len(v[k]) if v.get(k) is not None else int(v[f"{k}_images"].shape[0]) for k in "ab"]
+    left = _left_out(min(counts), max(counts)) if rep["alignment"] == "position" else []
+    lines, head = [*left], f"{rep['changed']} of {rep['compared']} frames differ, largest {rep['max']:.4f}"
+    if colour is not None:
+        colour = [x if math.isfinite(x) else 1.0 for x in colour]
+        over = [n for n, x in zip(rep["frames"], colour) if x > rep["threshold"]]
+        rep["colour_max"], rep["colour_changed"] = max(colour), over
+        if over:
+            lines.append(f"FAIL: the colour differs in {len(over)} frames: {_ranges(over)}. Largest {max(colour):.5f}, limit "
+                         f"{rep['threshold']:g}.")
+            head = f"the colour differs in {len(over)} of {rep['compared']} frames" if not rep["changed"] else head
+    lines += [said, *looked, f"{rep['compared']} frames compared ({rep['method']}, by {rep['alignment']}"
              + (", inside the mask" if rep["masked"] else "") + ").",
              f"Difference: mean {rep['mean']:.5f}, 95 % below {rep['p95']:.5f}, largest {rep['max']:.5f}; "
              f"limit {rep['threshold']:g}.",
              f"{rep['changed']} frames are above the limit" + (": " + ", ".join(
                  f"{a}" if a == b else f"{a}-{b}" for a, b in runs[:20]) + (" ..." if len(runs) > 20 else "")
                  if runs else "") + ".",
+             *([] if colour is None else [f"Only the brightness goes into these numbers. Colour on its own: largest difference "
+                                          f"{max(colour):.5f}, same limit."]),
              "Largest at: " + ", ".join(f"frame {w['frame']} ({w['difference']:.5f})" for w in rep["worst"][:5]) + "."]
-    return {"passed": rep["changed"] == 0 and not broken, "report": "\n".join(lines + rep["notes"]), "report_json": json.dumps(rep),
+    passed = rep["changed"] == 0 and not broken and not left and not rep.get("colour_changed")
+    return {"passed": passed, "report": "\n".join(lines + rep["notes"]), "report_json": json.dumps(rep),
             "picture": diff, "chart": flicker, **({"images": v["b_images"]} if v.get("b_images") is not None and
                                                   v.get("b") is None else {}),
-            "headline": f"{rep['changed']} of {rep['compared']} frames differ, largest {rep['max']:.4f}",
+            "headline": _first(left[0]) if left else head,
             "warnings": sig.warnings + rep["notes"]}
 
 
@@ -439,6 +475,7 @@ def _drift(m, v, on_fail):
     _same_size(original=v["original"], edited=v["edited"])
     from mmx_utils.drift_qc import exterior_of
     n, short = _lengths(original=v["original"], edited=v["edited"])
+    left = _left_out(n, max(len(v["original"]), len(v["edited"])))
     if n:
         empty = [i for i, f in enumerate(exterior_of(v["edit_mask"], n, tuple(v["original"].shape[1:3]))) if not f.any()]
         if len(empty) == n:
@@ -448,16 +485,13 @@ def _drift(m, v, on_fail):
             short = _compared(n - len(empty), max(len(v["original"]), len(v["edited"])),
                               f"edit_mask covers the whole picture in frames {_ranges(empty)}"
                               + ("; the clips differ in length" if short else ""))
-    if sig.linear:
-        out = _cls(m.old).measure(**_old_args(m, v), view=sig.log_view)
-    else:
-        out = _old(m, v)
+    about: dict = {}
+    out = _cls(m.old).measure(**_old_args(m, v), view=sig.log_view, details=about)
     _per, heat, passed, report, placement = out.args
     d = _json_dict(out.ui["mmx_drift"][0])
     d["measured_on"] = sig.said(f"Measured on a log copy ({LOG_VIEW}).")
     if placement:
         d["placement"] = json.loads(placement)
-    warnings = sig.warnings + short + sig.past_the_log_copy()
     shown, broken = dict(out.ui), [i for i, x in enumerate(d["drift_px"]) if not math.isfinite(x)]
     if broken:                                          # NaN compares as "not above the limit": never a pass
         good = [(x, -i) for i, x in enumerate(d["drift_px"]) if math.isfinite(x)]
@@ -466,13 +500,35 @@ def _drift(m, v, on_fail):
         passed = False
         report = (f"FAIL: frame {_ranges(broken)} gives no number (NaN or Inf in a clip), so the background was not checked "
                   f"there.\nThe other frames: {report}")
+    else:
+        most, changed = (max((x, -i) for i, x in enumerate(about[k])) for k in ("most_px", "changed"))
+        d.update(most_moved_px=about["most_px"], changed_share=about["changed"])
+        local = [f"FAIL: part of the background moved: peak={most[0]:.4f}px threshold={d['threshold_px']:g}px in frame "
+                 f"{-most[1]} (98 % of the background moved less)."] if most[0] > d["threshold_px"] + MOST_MOVED and passed else []
+        if changed[0] > CHANGED_PART:
+            local.append(f"FAIL: {changed[0]:.0%} of the background holds another picture in frame {-changed[1]}, so its "
+                         "movement can not be measured there.")
+        elif changed[0] > 0.01:
+            short = [*short, f"{changed[0]:.0%} of the background holds another picture in frame {-changed[1]} (a shadow or "
+                             "a reflection that went with the edit?)"]
+        if left or local:
+            passed, d["passed"] = False, False
+            report = "\n".join([*left, *local, report])
+        else:
+            report += (f"\nOn average over the background: {d['peak_px']:.2f} px in the worst frame. Where it moved most: "
+                       f"{most[0]:.2f} px (98 % of the background moved less).")
+        head = _first(left[0]) if left else f"{changed[0]:.0%} of the background holds another picture" if \
+            changed[0] > CHANGED_PART else (
+            f"background moved {most[0]:.2f} px where it moved most, {d['peak_px']:.2f} px on average (limit "
+            f"{d['threshold_px']:g})")
+    if d["passed"] != json.loads(out.ui["mmx_drift"][0])["passed"] or broken:
         shown["mmx_drift"] = [json.dumps(_clean({k: d[k] for k in json.loads(out.ui["mmx_drift"][0])}))]
+    warnings = sig.warnings + short + sig.past_the_log_copy()
     if sig.linear:
         warnings.append("on HDR the drift was only checked with made-up moves of 0 to 2 px, not yet on a real shot")
     return {"passed": bool(passed), "report": f"{d['measured_on']}\n{report}", "json": d, "picture": heat,
             "images": v["edited"], "warnings": warnings, "ui": shown,
-            "headline": f"frame {_ranges(broken)} could not be measured" if broken else f"background moved {d['peak_px']:.2f} px at most (limit {d['threshold_px']:g}), frame "
-                        f"{d['peak_frame']}"}
+            "headline": f"frame {_ranges(broken)} could not be measured" if broken else head}
 
 
 # ---- lips, one result per face ---------------------------------------------------------------------------------------------
@@ -569,6 +625,7 @@ def _lips(m, v, on_fail):
         else:
             picture = torch.empty((n, h, w, 3))
             for t in range(n):
+                _interrupt()
                 a, b = (c[t, ..., :3].float().cpu() for c in (original, edited))
                 picture[t] = ((sig.tone_view(a) + sig.tone_view(b)) if sig.linear else (a.clamp(0, 1) + b.clamp(0, 1))) * 0.5
             for name, track in tracks.items():
@@ -633,14 +690,17 @@ def _hdr_info(text) -> tuple[str, list[str]]:
     return ", ".join(facts), ["hdr_info says the decoder clipped this clip"] if clipped else []
 
 
-_HDR_LIMITS = ("This measures range and detail. It can not tell captured light from generated light, and the 8-bit test does "
-               "not survive a resize, a blend or a VAE pass.")
+_HDR_LIMITS = ("This measures range and detail. It can not tell captured light from generated light. The 8-bit test finds a "
+               "picture that was made brighter with one gain or one curve per frame. It does not find a gain that differs from "
+               "pixel to pixel, and not a picture that got grain, a resize, a blend or a VAE pass. The test for clipped "
+               "highlights does not survive a resize or grain of about 1 % either.")
 
 
 def _against(r: dict, verdict: dict) -> list[str]:
     """The report lines for true_hdr. Another picture is a failure, and goes into ``verdict``."""
     num = lambda x, unit: "not measured" if x is None or not math.isfinite(x) else f"{x:.3f}{unit}"  # noqa: E731
     psnr, al = r["pu21_psnr"], r["alignment"]
+    offset = al["frame_offset"] if al["frame_offset_measured"] else "not measured (too little moves, or too few frames)"
     if math.isnan(psnr) or psnr < PSNR_FAIL:
         verdict["fail"].append(f"this is not the picture in true_hdr: PU21-PSNR {psnr:.1f} dB (below {PSNR_FAIL:g})")
         verdict["status"] = "FAIL"
@@ -648,7 +708,7 @@ def _against(r: dict, verdict: dict) -> list[str]:
         verdict["check"].append(f"the clip differs from true_hdr: PU21-PSNR {psnr:.1f} dB (below {PSNR_LOOK:g})")
         verdict["status"] = "CHECK" if verdict["status"] == "PASS" else verdict["status"]
     return [f"Against true_hdr ({r['frames_compared']} frames): PU21-PSNR {psnr:.1f} dB. Shift {al['shift_magnitude_px']:.2f} "
-            f"px, frame offset {al['frame_offset']}. Brightness error in the highlights "
+            f"px, frame offset {offset}. Brightness error in the highlights "
             f"{num(r['highlight_error_stops'], ' stops')}, colour error {num(r['delta_uv_mean'], '')} u'v' (highlights "
             f"{num(r['delta_uv_highlights'], '')})."]
 
@@ -686,7 +746,7 @@ def _hdr(m, v, on_fail):
         _same_size(images=images, true_hdr=true)
         warnings += _lengths(images=images, true_hdr=true)[1]
         more.update(read_ref=read(true), n_ref=int(true.shape[0]))
-    rep = HQ.run_stream(read(images), n, progress=_progress(2 * n), gamut_name=primaries, white_nits=float(v.get("white_nits", 100.0)),
+    rep = HQ.run_stream(read(images), n, progress=_progress(n), gamut_name=primaries, white_nits=float(v.get("white_nits", 100.0)),
                         **more)
     verdict = rep["verdict"]
     against = _against(rep["reference"], verdict) if rep.get("reference") else []
@@ -698,21 +758,28 @@ def _hdr(m, v, on_fail):
     if dark and not no_range:
         warnings.append(f"{len(dark)} of {n} frames have no light above white: {_ranges(dark)}")
     lines = [said]
+    reach = rep["light"]["reach_stops"]
+    trace = no_range and hl.get("peak_linear", 0) > 1.001
+    stops = f"{rep['stops_above_white']:+.1f} stops" if rep["stops_above_white"] >= HQ.LIMITS["stops_above_white_min"] else \
+        f"{reach:+.1f} stops at most"
     if no_range:
-        lines.append(f"No light above white in this clip ({rep['stops_above_white']:+.2f} stops). Do not label it HDR. A "
+        lines.append((f"Hardly any light above white in this clip: {hl['share_above_white']:.3%} of pixels, brightest "
+                      f"{hl['peak_linear']:.2f}. That is what a resize or a VAE leaves behind, not highlight range." if trace else
+                      f"No light above white in this clip ({reach:+.2f} stops at most).") + " Do not label it HDR. A "
                      "dark shot can be correct; set on_fail to report only if so."
                      + ("" if kind == LOG else " If the clip is a log picture, set signal to log code."))
     lines += [f"FAIL: {f}" for f in fails] + [f"Look at: {c}" for c in verdict["check"]] + [f"Note: {x}" for x in warnings]
     if q["distinct_levels_per_channel"] <= HQ.LIMITS["quantised_levels_max"]:
-        lines.append("An 8-bit picture turned into light has this few values, whatever curve was used. A clean computer-made "
+        lines.append("An 8-bit picture turned into light with one gain or one curve has this few values. A clean computer-made "
                      "ramp has few too: if yours is one, set on_fail to report only.")
     if passed:
-        lines.append(f"Light above white with detail was measured: {rep['stops_above_white']:+.2f} stops.")
+        lines.append(f"Light above white {'with detail ' if hl['texture_stops'] is not None else ''}was measured: {stops}."
+                     + ("" if hl["texture_stops"] is not None else " It covers too few pixels to judge its detail."))
     lines.append(f"Above white: {hl['share_above_white']:.2%} of pixels"
-                 + (f", brightest {hl['peak_linear']:.2f}, {hl['plateau_fraction']:.1%} of them at one level"
+                 + (f", brightest {hl['peak_linear']:.2f}, {hl['plateau_fraction']:.1%} of them at the brightest level of their frame"
                     if hl["plateau_fraction"] is not None else "") + ".")
     lines.append(f"Distinct values per channel: {q['distinct_levels_per_channel']} (8-bit gives about 256), counted on a "
-                 f"sample of {q['pixels_sampled']} pixels from all {rep['frames']} frames. Everything else uses "
+                 f"sample of {q['pixels_sampled']} pixels from all {rep['frames']} frames, and in single frames. Everything else uses "
                  "every pixel. A high count proves nothing: grain, a resize or a VAE gives an 8-bit picture many values too.")
     if t:
         lines.append(f"Flicker {t['exposure_flicker_stops']:.3f} stops, in the highlights "
@@ -723,8 +790,8 @@ def _hdr(m, v, on_fail):
     lines.append(_HDR_LIMITS)
     if source:
         lines.append(f"Stated by hdr_info, not measured here: {source}.")
-    head = ("no light above white: do not label it HDR" if no_range else _first(fails[0]) if fails else
-            f"{rep['stops_above_white']:+.1f} stops above white, with detail (origin not proven)")
+    head = (("hardly any" if trace else "no") + " light above white: do not label it HDR" if no_range else _first(fails[0]) if fails else
+            f"{stops} above white{', with detail' if hl['texture_stops'] is not None else ''} (origin not proven)")
     return {"passed": passed, "report": "\n".join(lines), "headline": head, "warnings": verdict["check"] + warnings,
             "images": images, "json": {**rep, "checks": rep["verdict"], "signal": kind,
                                      "primaries": primaries, "curve": curve, "hdr_info": source or None}}
@@ -783,9 +850,38 @@ def _sound(m, v, on_fail):
         warnings = [f"compared {n / rate:.2f} of {max(a, b) / rate:.2f} s: reference_audio has {a / rate:.2f} s, audio "
                     f"{b / rate:.2f} s"]
         v = {**v, **{k: {**x, "waveform": x["waveform"][..., :n]} for k, x in sounds.items()}}
+    left = _left_out(round(n / rate, 2), round(max(a, b) / rate, 2), "s")
+    passed, report = _sound_verdict(m, v)
+    return {"passed": passed and not left, "report": "\n".join([*left, report]), "json": {}, "audio": sounds["audio"],
+            "headline": _first(left[0] if left else report), "warnings": warnings}
+
+
+SILENCE = 1e-5                              # level (RMS) below the last bit of a 16-bit file
+
+
+def _sound_verdict(m, v) -> tuple[bool, str]:
+    """The gate, which mixes to mono and divides by the reference's level. Where that mix is silent its numbers mean
+    nothing: silence is judged here, and channels that cancel each other are measured one by one."""
+    waves = {k: v[k]["waveform"].float() for k in ("reference_audio", "audio")}
+    rms = lambda w: float(w.pow(2).mean().sqrt())  # noqa: E731
+    mono = {k: rms(w.mean(-2)) < SILENCE for k, w in waves.items()}
+    silent = [k for k, w in waves.items() if rms(w) < SILENCE]
+    if len(silent) == 2:
+        return True, "Both sounds are silent."
+    if silent:
+        other = next(k for k in waves if k not in silent)
+        return False, f"FAIL: {silent[0]} is silent and {other} is not."
+    ch = [int(w.shape[-2]) for w in waves.values()]
+    if any(mono.values()) and ch[0] == ch[1]:
+        parts = []
+        for c in range(ch[0]):
+            one = {k: {**v[k], "waveform": v[k]["waveform"][..., c:c + 1, :]} for k in waves}
+            parts.append(_sound_verdict(m, {**v, **one}))
+        return all(p for p, _ in parts), "\n".join(
+            [f"The channels cancel each other in a mono mix, so each was measured on its own: "
+             f"{'all pass' if all(p for p, _ in parts) else 'FAIL'}."] + [f"Channel {c + 1}: {t}" for c, (_, t) in enumerate(parts)])
     passed, report, _same = _old(m, v).args
-    return {"passed": bool(passed), "report": report, "json": {}, "audio": sounds["audio"], "headline": _first(report),
-            "warnings": warnings}
+    return bool(passed), report
 
 
 def _sound_join(m, v, on_fail):
@@ -864,8 +960,16 @@ _FILE_FAULTS = {"missing": "missing", "duplicates": "identical", "unreadable": "
 
 def _files(m, v, on_fail):
     _check_path(v.get("path", ""))
-    manifest, report, _count, sheet = _old(m, v).args
+    from .sequence_auditor import _decode_errors
+    done = []
+
+    def decode(files):
+        done.extend(files)
+        return _decode_errors(files, _progress(max(1, len(files))))
+
+    manifest, report, _count, sheet = _cls(m.old).measure(**_old_args(m, v), decode=decode).args
     d = json.loads(manifest)
+    report += f"\nEvery picture was read completely ({len(done)} files)."
     faults = [word for k, word in _FILE_FAULTS.items() if d[k]]
     return {"passed": not faults and d["valid_count"] > 0, "report": report, "report_json": manifest, "chart": sheet,
             "headline": f"{d['valid_count']} good frames" + (", problems: " + ", ".join(faults) if faults else "")}
@@ -901,8 +1005,8 @@ def _segment(m, v, on_fail):
         out = _cls(m.old).judge(**v, view=sig.tone_view)
     else:
         out = _old(m, v)
-    text = out.args[0]
-    d = json.loads(text)
+    d = _clean(json.loads(out.args[0]))
+    text = json.dumps(d)
     bad = [c["name"] for c in d["checks"] if not c["ok"]]
     return {"passed": d["verdict"] == "pass", "report_json": text, "images": v["images"],
             "report": "\n".join([f"Segment {d['segment']}, attempt {d['attempt']}: {d['verdict']}.",
@@ -964,8 +1068,16 @@ MODES: tuple[Mode, ...] = (
          tips={"metrics_json_a": _METRICS_TIP.format("A"), "metrics_json_b": _METRICS_TIP.format("B")},
          extra=lambda: [*_ab_inputs(), *_signal_inputs()], on_fail=REPORT, gives=("passed", "images")),
     Mode("picture: frame difference", _diff, "sequence_diff:MiniMaxH3_SequenceDiff", extra=_signal_inputs,
+         tips={"method": "pixel: mean |A - B|, brightness and colour. ssim: 1 - block SSIM. ms-ssim: 1 - multi-scale SSIM. "
+                         "Both SSIM methods compare the structure of the brightness; the colour is then compared on its own, "
+                         "against the same threshold. None of them is a learned perceptual metric.",
+               "threshold": "A frame whose difference is above this is 'changed'. With ssim and ms-ssim a colour difference "
+                            "above it fails too."},
          on_fail=REPORT, gives=("passed", "picture", "chart", "images")),
     Mode("picture: background drift", _drift, "drift_qc:MiniMaxH3_DriftQC", drop=("gnm_lipsync_qc", "gnm_models_dir"),
+         tips={"threshold_px": "Limit in pixels for the background: for its average movement in the worst frame, and (plus "
+                               "0.25 px, the error of the measurement) for the 2 % of it that moved most. Keep it at 0.25 or "
+                               "more. A background that holds another picture on more than 5 % of its area fails too."},
          fixed={"gnm_lipsync_qc": False}, extra=_signal_inputs, on_fail=REPORT,
          gives=("passed", "picture", "images")),
     Mode("picture: lip sync", _lips, "drift_qc:MiniMaxH3_DriftQC", show=("original", "edited", "gnm_models_dir"),
@@ -1000,6 +1112,8 @@ MODES: tuple[Mode, ...] = (
     Mode("before: audio mask", _audio_mask, "audio_mask:MiniMaxH3_AudioMaskDebug", rename={"vae": "audio_vae"},
          drop=("timing",), extra=_timing_inputs),
     Mode("files: image sequence", _files, "sequence_auditor:MiniMaxH3_SequenceAuditor", on_fail=REPORT,
+         tips={"path": "A pattern (shot.####.exr, %04d, @@@@, $F4), a folder, or one frame of the sequence. Every picture is "
+                       "read completely, so a cut file is found; a long sequence takes a while."},
          gives=("passed", "chart")),
     Mode("job: task spec", _task, "h3_job_nodes:MiniMaxH3_CompatibilityValidator", drop=("strict",), fixed={"strict": False},
          on_fail=STOP, gives=("passed", "text")),
@@ -1114,6 +1228,9 @@ class MiniMaxH3_QC(io.ComfyNode):
             raise ValueError(f"{WHO}: there is no mode {key!r}. Pick one of: {', '.join(BY_KEY)}.")
         if key in _ERRORS:
             raise RuntimeError(f"{WHO}: the check '{key}' did not load: {_ERRORS[key]}")
+        for k, x in v.items():
+            if isinstance(x, torch.Tensor) and x.ndim and not x.shape[0]:
+                raise ValueError(f"{WHO} ({key}): {k} has no frames.")
         on_fail = v.pop("on_fail", None) or m.on_fail
         try:
             made = m.run(m, v, on_fail)
@@ -1141,6 +1258,8 @@ class MiniMaxH3_QC(io.ComfyNode):
     def _named(m: Mode, exc: ValueError) -> ValueError:
         """An older node's error speaks of its own input names: say what they are called here."""
         text = str(exc)
+        if text.startswith(f"{WHO} Gate: "):
+            return ValueError(f"{WHO} ({m.key}): {text[len(WHO) + 7:]}")
         here = [f"{old} = {new}" for old, new in m.rename.items() if re.search(rf"\b{old}\b", text, re.I)]
         return exc if text.startswith(WHO) or not here else ValueError(
             f"{WHO} ({m.key}): {text} (Names on this node: {', '.join(here)}.)")

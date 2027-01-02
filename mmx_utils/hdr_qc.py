@@ -137,36 +137,57 @@ def _shift(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
 
 
 def alignment(lin: np.ndarray, ref: np.ndarray, max_lag: int = 3) -> dict:
-    """Frame offset (cross-correlation of the per-frame mean log exposure) and spatial shift (phase correlation of
-    log luminance, median over frames) of the output against the aligned reference."""
-    ly = np.log2(np.maximum(H.luminance(lin), 1e-6)).astype(np.float64)
-    lr = np.log2(np.maximum(H.luminance(ref), 1e-6)).astype(np.float64)
-    n = min(ly.shape[0], lr.shape[0])
-    lag = _frame_offset(ly.reshape(ly.shape[0], -1).mean(1), lr.reshape(lr.shape[0], -1).mean(1), n, max_lag)
-    shifts = [_shift(lr[t], ly[t]) for t in range(n)]
-    return _alignment_report(lag, shifts)
+    """Frame offset (which frame of the reference each frame shows, see _frame_offset) and spatial shift (phase
+    correlation of log luminance, median over frames) of the output against the aligned reference."""
+    yo, yr = H.luminance(lin), H.luminance(ref)
+    n = min(yo.shape[0], yr.shape[0])
+    lag = _frame_offset([_small(y) for y in yo[:n]], [_small(y) for y in yr[:n]], max_lag)
+    yo, yr = (np.log2(np.maximum(v[:n], 1e-6)).astype(np.float64) for v in (yo, yr))
+    return _alignment_report(lag, [_shift(yr[t], yo[t]) for t in range(n)])
 
 
-def _alignment_report(lag: int, shifts: list) -> dict:
+def _alignment_report(lag: int | None, shifts: list) -> dict:
+    """``lag`` None: the pictures can not tell an offset (a still shot, too few frames). It is then 0 with
+    ``frame_offset_measured`` False."""
     dy = float(np.median([s[0] for s in shifts]))
     dx = float(np.median([s[1] for s in shifts]))
-    return {"frame_offset": int(lag), "shift_px": [dx, dy], "shift_magnitude_px": float(np.hypot(dx, dy))}
+    return {"frame_offset": int(lag or 0), "frame_offset_measured": lag is not None, "shift_px": [dx, dy],
+            "shift_magnitude_px": float(np.hypot(dx, dy))}
 
 
-def _frame_offset(ma: np.ndarray, mr: np.ndarray, n: int, max_lag: int = 3) -> int:
-    lag = 0
-    if n > 2 * max_lag + 2:
-        best = None
-        for k in range(-max_lag, max_lag + 1):
-            a = ma[max(0, k):n + min(0, k)]
-            b = mr[max(0, -k):n - max(0, k)]
-            m = min(a.size, b.size)
-            if m < 3 or a[:m].std() < 1e-9 or b[:m].std() < 1e-9:
-                continue
-            cc = float(np.corrcoef(a[:m], b[:m])[0, 1])
-            if best is None or cc > best[0] + 1e-9:
-                best = (cc, k)
-        lag = best[1] if best else 0
+def _small(y: np.ndarray, side: int = 64) -> np.ndarray:
+    """Log2 luminance as a small picture (area mean, at most about 2 x ``side`` on a side): enough to recognise a frame."""
+    a, b = (max(1, n // side) for n in y.shape)
+    y = np.log2(np.maximum(y[:y.shape[0] // a * a, :y.shape[1] // b * b], 1e-3))
+    return y.reshape(y.shape[0] // a, a, y.shape[1] // b, b).mean((1, 3)).astype(np.float32)
+
+
+def _best_lag(a: np.ndarray, b: np.ndarray, max_lag: int, better: float, floor: float) -> int | None:
+    """The lag k at which a[t + k] and b[t] change in the same way; None when no lag is clearly the best. The mean over
+    time is taken out first: a lasting difference between the clips, or a still background, says nothing about the lag."""
+    n, err = len(a), {}
+    for k in range(-max_lag, max_lag + 1):
+        x, y = a[max(0, k):n + min(0, k)], b[max(0, -k):n - max(0, k)]
+        if len(x) >= 3:
+            d = x - y
+            err[k] = float(((d - d.mean(0)) ** 2).sum() / (d.size - d[0].size))
+    if len(err) < 2:
+        return None
+    best = min(err, key=lambda k: (err[k], abs(k)))
+    others = min(e for k, e in err.items() if k != best)
+    if best:
+        return best if err[0] > floor and err[best] < better * err[0] else None
+    return 0 if others > floor and err[0] < better * others else None
+
+
+def _frame_offset(out: list, ref: list, max_lag: int = 3) -> int | None:
+    """From small pictures of every frame: what moves in the picture decides. In a still shot only the brightness over
+    time can tell, and only when it follows the reference very closely: grain or a slow ramp fits every lag."""
+    a, b = np.stack(out).astype(np.float64), np.stack(ref).astype(np.float64)
+    ma, mb = a.mean((1, 2), keepdims=True), b.mean((1, 2), keepdims=True)
+    lag = _best_lag(a - ma, b - mb, max_lag, 0.75, 1e-6)
+    if lag is None and len(a) > 2 * max_lag + 2:
+        lag = _best_lag(ma, mb, max_lag, 0.1, 1e-4)
     return lag
 
 
@@ -209,18 +230,23 @@ def run(lin: np.ndarray, *, alpha: np.ndarray | None = None, premultiplied: bool
 
 
 # ---- one frame in memory at a time (H3 QC) -----------------------------------------------------------------------------
-LEVEL_SAMPLE = 200_000
+LEVEL_SAMPLE, FRAME_SAMPLE = 200_000, 20_000  # pixels for the count of distinct values: the whole clip / one frame
+LIGHT_MIN = 1.1                              # less is overshoot of a resize or a VAE, not light above white
 GAMUT_NAMES = {"rec709": "sRGB / Rec.709", "rec2020": "Rec.2020", "acescg": H.WORKING_GAMUT}
 
 
-def _clusters(v: np.ndarray, tol: float = 1e-5) -> int:
-    """Distinct values, where neighbours closer than ``tol`` (relative) are one: a float matrix adds such noise, as
-    large as the brightest channel's rounding."""
-    v = np.sort(np.asarray(v, np.float64))
+def _clusters(v: np.ndarray, pixel_max: np.ndarray, tol: float = 1e-5) -> tuple[int, int]:
+    """(distinct values, samples that do not hold the most common one). Neighbours closer than ``tol`` (relative) are one
+    value: a float matrix adds such noise, as large as the rounding of the brightest channel of the SAME pixel. A lamp
+    elsewhere in the picture does not make the other values coarser."""
     if not v.size:
-        return 0
-    floor = np.abs(v).max() * 3e-2
-    return 1 + int((np.diff(v) > tol * np.maximum(np.abs(v[1:]), floor)).sum())
+        return 0, 0
+    order = np.argsort(v)
+    v, floor = v[order].astype(np.float64), 3e-2 * pixel_max[order].astype(np.float64)
+    size = np.maximum(np.abs(v), floor)
+    cuts = np.flatnonzero(np.diff(v) > tol * np.maximum(size[1:], size[:-1]))
+    edges = np.concatenate([[-1], cuts, [v.size - 1]])
+    return int(cuts.size) + 1, int(v.size - np.diff(edges).max())
 
 
 def _convert(rgb: np.ndarray, src: str, dst: str) -> np.ndarray:
@@ -232,8 +258,42 @@ def source_levels(sample: np.ndarray, gamut_name: str) -> dict[str, int]:
     """Distinct values per channel (max over channels) of a pixel sample [N, 3], counted in every gamut. A gamut matrix
     mixes three 8-bit channels into very many values, so an 8-bit picture shows its ~256 steps only in the gamut it was
     made in: the SMALLEST count is the one that tells."""
-    return {g: max(_clusters(c[:, k]) for k in range(3))
-            for g, c in ((g, _convert(sample, gamut_name, g)) for g in GAMUT_NAMES)}
+    return {g: n for g, (n, _) in _levels(sample, gamut_name).items()}
+
+
+def _levels(sample: np.ndarray, gamut_name: str) -> dict[str, tuple[int, int]]:
+    out = {}
+    for g in GAMUT_NAMES:
+        c = _convert(sample, gamut_name, g)
+        top = np.abs(c).max(-1)
+        out[g] = max(_clusters(c[:, k], top) for k in range(3))
+    return out
+
+
+def _frame_levels(sample: np.ndarray, gamut_name: str) -> int | None:
+    """Distinct values in one frame. None when too little of it differs from the most common value to tell (small lights
+    on black)."""
+    n, other = min(_levels(sample, gamut_name).values())
+    return n if other >= 4 * max(n, 1) or n > LIMITS["quantised_levels_max"] else None
+
+
+def _plateau(values: np.ndarray, step: float) -> float:
+    """Number of ``values`` that sit at one level with almost nothing brighter. ``step``: what counts as the same level
+    (+- 1.5 steps, so light grain does not hide it). Up to 1 % of the values may be brighter than about 2 %: one lamp does
+    not hide a clipped picture."""
+    b = np.round(values / step).astype(np.int64)
+    count = np.bincount(b - b.min(), minlength=3)
+    near = np.convolve(count, np.ones(3, np.int64), "same")
+    brighter = count.sum() - np.cumsum(count)[np.minimum(np.arange(count.size) + 10, count.size - 1)]
+    return float(near[brighter <= 0.01 * count.sum()].max())
+
+
+def _blocks(x: np.ndarray, side: int = 8) -> tuple[np.ndarray, np.ndarray]:
+    """(mean, its uncertainty from the grain inside) of every ``side`` x ``side`` block of [H, W, C]."""
+    a, b = (min(side, n) for n in x.shape[:2])
+    h, w = x.shape[0] // a, x.shape[1] // b
+    t = x[:h * a, :w * b].reshape(h, a, w, b, -1).astype(np.float64)
+    return t.mean((1, 3)), t.std((1, 3)) / np.sqrt(a * b)
 
 
 class _Temporal:
@@ -267,7 +327,7 @@ class _Compare:
 
     def __init__(self, n: int, pixels: int, white_nits: float):
         self.n, self.white, self.sums, self.shifts = n, white_nits, {}, []
-        self.mse, self.out_mean, self.ref_mean, self.ref_t = 0.0, [], [], _Temporal()
+        self.mse, self.out_small, self.ref_small, self.ref_t = 0.0, [], [], _Temporal()
         # the 99.9 % level of the whole reference, exactly: only its brightest values are kept
         self.pos = 0.999 * (n * pixels - 1)
         self.keep, self.top = n * pixels - int(self.pos), np.zeros(0, np.float32)
@@ -299,8 +359,8 @@ class _Compare:
         top = np.concatenate([self.top, yr.reshape(-1)])
         self.top = np.partition(top, top.size - self.keep)[-self.keep:] if top.size > self.keep else top
         lo, lr = (np.log2(np.maximum(v, 1e-6)).astype(np.float64) for v in (y, yr))
-        self.out_mean.append(lo.mean())
-        self.ref_mean.append(lr.mean())
+        self.out_small.append(_small(y))
+        self.ref_small.append(_small(yr))
         self.shifts.append(_shift(lr, lo))
         self.ref_t.take_frame(ref, yr)
 
@@ -314,8 +374,7 @@ class _Compare:
                "highlight_error_stops": self._mean("highlight", 16), "delta_uv_mean": self._mean("uv"),
                "delta_uv_shadows": self._mean("uv_shadows", 16), "delta_uv_highlights": self._mean("uv_highlights", 16),
                "stops_above_white_reference": float(np.log2(max(level, 1e-6))),
-               "alignment": _alignment_report(
-                   _frame_offset(np.array(self.out_mean), np.array(self.ref_mean), self.n), self.shifts)}
+               "alignment": _alignment_report(_frame_offset(self.out_small, self.ref_small), self.shifts)}
         to, tr = out_t.report(self.n), self.ref_t.report(self.n)
         if to and tr:
             rep["flicker_added_stops"] = to["exposure_flicker_stops"] - tr["exposure_flicker_stops"]
@@ -328,58 +387,76 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
 
     ``read_frame(i)`` -> frame i as scene-linear [H, W, 3] in ``gamut_name``. ``read_codes(i)`` -> its log codes and
     ``footroom(codes)`` -> share below the black code (None = the curve has none). ``read_ref(i)`` -> the true HDR frame,
-    in the same gamut. Every pixel is measured; only the count of distinct source values uses a sample, spread over all
-    frames (its size is in the report). Unlike ``run``, that count is taken in every gamut (see source_levels), and the
-    plateau in the clip's own channels (the log codes, or ``gamut_name``): a gamut matrix mixes a clipped channel with
-    the others, so the flat spot would be gone. ``progress()`` is called twice per frame."""
+    in the same gamut. Every pixel is measured; only the count of distinct source values uses a sample (its size is in the
+    report). ``progress()`` is called once per frame.
+
+    What differs from ``run``, because its rule was wrong on real clips:
+    - distinct values are counted in every gamut (see source_levels) and also in every frame on its own: a fade or a
+      deflicker gives each frame of an 8-bit picture its own set of steps;
+    - the plateau is looked for in every frame and every gamut (and in the log codes): see _plateau;
+    - light above white counts when any frame holds it (``light``), not when most frames do;
+    - a negative area is a block that lies below zero by more than its own grain explains: read noise around black is not."""
     if n < 1:
         raise ValueError("the clip has no frames")
-    above_n, px_n, tex, per_frame, top, peak = 0, 0, [], [], -np.inf, -np.inf
-    neg = neg2020 = bad = 0.0
+    above_n, px_n, tex, per_frame, reach, peak = 0, 0, [], [], [], -np.inf
+    neg = neg2020 = neg_area = bad = 0.0
     foot, samples, grid = [], [], read_codes is not None
+    flat_n = dict.fromkeys([*GAMUT_NAMES, *(["codes"] if read_codes else [])], 0.0)
     temp, comp, rng = _Temporal(), None, np.random.default_rng(0)
-    size, dark = None, []
-
-    def own(i, src):
-        """The brightest channel of each pixel where clipping happened: in the file's own values."""
-        x = src if read_codes is None else np.nan_to_num(np.asarray(read_codes(i), np.float32)[..., :3])
-        return x.max(-1)
-
-    def load(i):
-        """(source frame with broken pixels at 0, the same in ACEScg, share of broken pixels)"""
-        src = np.asarray(read_frame(i), np.float32)[..., :3]
-        ok = np.isfinite(src).all(-1)
-        if not ok.all():
-            src = np.where(ok[..., None], src, np.float32(0))
-        return src, _convert(src, gamut_name, "acescg"), float(1.0 - ok.mean())
+    size, dark, lit, few, counted = None, [], [], [], []
 
     for i in range(n):
         _c2c_interrupt_check()  # L9.525 Stop button
-        src, lin, broken = load(i)
+        src = np.asarray(read_frame(i), np.float32)[..., :3]
+        ok = np.isfinite(src).all(-1)
+        if not ok.all():                                        # broken pixels: counted, then measured as 0
+            src = np.where(ok[..., None], src, np.float32(0))
+        bad += float(1.0 - ok.mean()) / n
+        lin = _convert(src, gamut_name, "acescg")
+        codes = None if read_codes is None else np.nan_to_num(np.asarray(read_codes(i), np.float32)[..., :3])
         size = size or [int(lin.shape[1]), int(lin.shape[0])]
-        bad += broken / n
         y = H.luminance(lin)
         above = y >= 1.0
         count = int(above.sum())
         above_n, px_n = above_n + count, px_n + y.size
         if count:
-            top, peak = max(top, float(own(i, src)[above].max())), max(peak, float(src.max(-1)[above].max()))
+            hot = src[above]
+            peak = max(peak, float(hot.max()))
+            if count >= 16:
+                tex.append(float(np.log2(np.maximum(y[above], 1e-6)).std()))
+                for g in GAMUT_NAMES:
+                    top = _convert(hot, gamut_name, g).max(-1)
+                    flat_n[g] += _plateau(np.log2(np.maximum(top, 1e-6)), np.log2(1.002))
+                if codes is not None:
+                    flat_n["codes"] += _plateau(codes[above].max(-1), 4e-4)     # about 0.2 % of light in a log code
         if int((y > 1.001).sum()) < 1e-4 * y.size:              # clipped at 1.0 is not light above white
             dark.append(i)
-        if count >= 16:
-            tex.append(float(np.log2(np.maximum(y[above], 1e-6)).std()))
-        per_frame.append(H.stops_above_white(lin[None]))
+        if int((y > LIGHT_MIN).sum()) >= 1e-4 * y.size:
+            lit.append(i)
+        p999, p9999 = (float(np.log2(max(float(p), 1e-6))) for p in np.percentile(y, [99.9, 99.99]))
+        per_frame.append(p999)
+        reach.append(p9999)
         g = gamut(lin[None])
         neg, neg2020 = neg + g["negative_ap1"] / n, neg2020 + g["negative_rec2020"] / n
+        mean, grain = _blocks(lin)
+        neg_area += float((mean < -np.maximum(1e-3, 4 * grain)).any(-1).mean()) / n
         temp.take_frame(lin, y)
-        flat, want = src.reshape(-1, 3), max(1, int(np.ceil(LEVEL_SAMPLE / n)))
-        pick = slice(None) if flat.shape[0] <= want else rng.choice(flat.shape[0], want, replace=False)
-        samples.append(flat[pick])
-        if read_codes is not None:
-            codes = np.nan_to_num(np.asarray(read_codes(i), np.float32)[..., :3])
-            f = footroom(codes) if footroom else None
-            if f is not None:
-                foot.append(f)
+        flat, want = src.reshape(-1, 3), max(FRAME_SAMPLE, int(np.ceil(LEVEL_SAMPLE / n)))
+        pick = np.arange(flat.shape[0]) if flat.shape[0] <= want else rng.choice(flat.shape[0], want, replace=False)
+        if lit and lit[-1] == i:
+            levels = _frame_levels(flat[pick], gamut_name)
+            if levels is not None:
+                counted.append(levels)
+                if levels <= LIMITS["quantised_levels_max"]:
+                    few.append(i)
+        samples.append(flat[pick[:int(np.ceil(LEVEL_SAMPLE / n))]] if flat.shape[0] > want else
+                       flat[rng.permutation(flat.shape[0])[:int(np.ceil(LEVEL_SAMPLE / n))]])
+        if codes is not None:
+            if footroom:
+                mean, grain = _blocks(codes)
+                f = footroom((mean + 4 * grain).astype(np.float32))
+                if f is not None:
+                    foot.append(f)
             c = codes.reshape(-1, 3)[pick] * 255.0
             grid = grid and bool((np.abs(c - np.round(c)) < 1e-3).all())
         if read_ref is not None and i < min(n, n_ref):
@@ -387,30 +464,21 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
             comp.take_frame(lin, y, _convert(np.asarray(read_ref(i), np.float32)[..., :3], gamut_name, "acescg"))
         if progress:
             progress()
-    plateau = None
-    if above_n >= 16:                                # a second pass: the plateau needs the brightest value of the clip
-        at_top = 0
-        for i in range(n):
-            _c2c_interrupt_check()  # L9.525 Stop button
-            src, lin, _ = load(i)
-            near = top * (1 - 1e-3) if read_codes is None else top - 2e-4         # about 0.1 % of light in a log code
-            at_top += int((own(i, src)[H.luminance(lin) >= 1.0] >= near).sum())
-            if progress:
-                progress()
-        plateau = at_top / above_n
-    elif progress:
-        for _ in range(n):
-            progress()
     sample = np.concatenate(samples)
     levels = source_levels(sample, gamut_name)
-    hl = {"share_above_white": above_n / px_n, "plateau_fraction": plateau, "texture_stops": None}
+    distinct = min(levels.values())
+    if few and 2 * len(few) >= len(counted):
+        distinct = min(distinct, int(np.median(counted)))
+    hl = {"share_above_white": above_n / px_n, "plateau_fraction": None, "texture_stops": None}
     if above_n >= 16:
-        hl.update(texture_stops=float(np.median(tex)) if tex else None, peak_linear=peak)
+        hl.update(plateau_fraction=max(flat_n.values()) / above_n, texture_stops=float(np.median(tex)) if tex else None,
+                  peak_linear=peak)
     rep = {"frames": n, "size": size, "stops_above_white": float(np.median(per_frame)), "highlights": hl,
-           "frames_without_light": dark,
-           "quantised": {"distinct_levels_per_channel": min(levels.values()), "levels_in_each_gamut": levels,
-                         "pixels_sampled": int(sample.shape[0]), **({"codes_on_8bit_grid": grid} if read_codes else {})},
-           "negative_light": neg, "non_finite": bad, "temporal": temp.report(n),
+           "light": {"frames_with_light": len(lit), "reach_stops": max(reach)}, "frames_without_light": dark,
+           "quantised": {"distinct_levels_per_channel": distinct, "levels_in_each_gamut": levels,
+                         "frames_with_few_values": few, "pixels_sampled": int(sample.shape[0]),
+                         **({"codes_on_8bit_grid": grid} if read_codes else {})},
+           "negative_light": neg, "negative_areas": neg_area, "non_finite": bad, "temporal": temp.report(n),
            "gamut": {"negative_ap1": neg, "negative_rec2020": neg2020}, "alpha": {"present": False}}
     if foot:
         rep["footroom_violations"] = float(np.mean(foot))
@@ -424,12 +492,21 @@ def verdict(rep: dict, lim: dict | None = None) -> dict:
     lim = dict(LIMITS, **(lim or {}))
     fail, check, info = [], [], []
     hl = rep["highlights"]
-    if rep["stops_above_white"] < lim["stops_above_white_min"] or hl["share_above_white"] < 1e-4:
-        fail.append(f"no highlight range: {rep['stops_above_white']:+.2f} stops above diffuse white")
+    light = rep.get("light")                     # only from run_stream
+    if light is None:
+        if rep["stops_above_white"] < lim["stops_above_white_min"] or hl["share_above_white"] < 1e-4:
+            fail.append(f"no highlight range: {rep['stops_above_white']:+.2f} stops above diffuse white")
+    elif not light["frames_with_light"]:
+        fail.append(f"no highlight range: {light['reach_stops']:+.2f} stops above diffuse white at most")
+    elif light["reach_stops"] < lim["stops_above_white_min"]:
+        check.append(f"little range above white: {light['reach_stops']:+.2f} stops at most")
     q = rep["quantised"]
     if q["distinct_levels_per_channel"] <= lim["quantised_levels_max"]:
         fail.append(f"quantised source: only {q['distinct_levels_per_channel']} distinct values per "
                     "channel (an 8-bit picture in a deeper file)")
+    elif q.get("frames_with_few_values"):
+        check.append(f"{len(q['frames_with_few_values'])} frames look like an 8-bit picture in a deeper file, first "
+                     f"{q['frames_with_few_values'][0]}")
     if hl["plateau_fraction"] is not None and hl["plateau_fraction"] > lim["plateau_max"]:
         fail.append(f"clipped highlights: {hl['plateau_fraction']:.0%} of above-white pixels sit at one level")
     if hl["texture_stops"] is not None and hl["texture_stops"] < lim["highlight_texture_min"]:
@@ -439,8 +516,12 @@ def verdict(rep: dict, lim: dict | None = None) -> dict:
         fail.append("quantised source: every log code sits on an 8-bit step (an 8-bit picture in a deeper file)")
     if rep.get("non_finite"):
         fail.append(f"broken values: {rep['non_finite']:.2%} of pixels are NaN or infinite")
-    if rep["negative_light"] > lim["negative_light_max"]:
-        fail.append(f"negative light: {rep['negative_light']:.2%} of pixels below zero")
+    negative = rep.get("negative_areas", rep["negative_light"])
+    if negative > lim["negative_light_max"]:
+        fail.append(f"negative light: {negative:.2%} of {'the picture' if 'negative_areas' in rep else 'pixels'} below zero")
+    elif rep["negative_light"] > lim["negative_light_max"]:
+        info.append(f"{rep['negative_light']:.2%} of pixels lie just below zero, as the noise of a camera around black does. "
+                    "That is not counted as a fault.")
     fr = rep.get("footroom_violations")
     if fr is not None and fr > 0.01:
         fail.append(f"footroom: {fr:.2%} of log values below the black code (fake HDR)")
@@ -456,7 +537,7 @@ def verdict(rep: dict, lim: dict | None = None) -> dict:
             check.append(f"temporal discontinuities at frames {t['discontinuities'][:8]}")
     else:
         info.append("single frame: temporal checks need video")
-    if rep["gamut"]["negative_ap1"] > lim["gamut_ap1_max"]:
+    if min(rep["gamut"]["negative_ap1"], negative) > lim["gamut_ap1_max"]:
         check.append(f"gamut excursions: {rep['gamut']['negative_ap1']:.2%} of pixels outside ACEScg")
     a = rep["alpha"]
     if a.get("present") and not a.get("ok"):

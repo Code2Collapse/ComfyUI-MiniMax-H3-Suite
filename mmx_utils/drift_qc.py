@@ -71,6 +71,40 @@ def exterior_of(edit_mask: torch.Tensor, t: int, size: tuple[int, int]) -> torch
     return ext[:t]
 
 
+CHANGED = 0.08                  # mean change (0..1 picture) that no movement explains: other content, not noise
+STILL = 0.6 / 255               # below this nothing visible moved: rounding of an 8-bit step
+MOST = 0.98                     # "the part that moved most" = the 2 % of the background with the largest movement
+
+
+def _local_mean(x: torch.Tensor, m: torch.Tensor, side: int = 15) -> torch.Tensor:
+    """[H, W] -> mean over ``side`` x ``side`` pixels of the background only (the edit never leaks in)."""
+    blur = lambda v: F.avg_pool2d(v[None, None], side, stride=1, padding=side // 2)[0, 0]  # noqa: E731
+    return blur(x * m) / blur(m).clamp_min(1e-6)
+
+
+def _seen_motion(pair: torch.Tensor, flow: torch.Tensor, m: torch.Tensor) -> tuple[torch.Tensor, float, float]:
+    """(1 where the flow may be believed [H, W], movement of the part that moved most in pixels, share of the background
+    that was changed rather than moved).
+
+    RAFT answers everywhere, also where there is nothing to follow (a plain wall, sky, black). Movement is believed only
+    where moving the edited frame back by it makes the two frames clearly more alike than they are as they stand."""
+    # A light blur first: reading a frame between its pixels blurs its grain, and that alone would look like a better match.
+    smooth = F.avg_pool2d(pair.float().permute(0, 3, 1, 2), 5, stride=1, padding=2, count_include_pad=False)
+    a, b = smooth.permute(0, 2, 3, 1)
+    h, w = a.shape[:2]
+    ys, xs = torch.meshgrid(torch.arange(h, device=a.device, dtype=torch.float32),
+                            torch.arange(w, device=a.device, dtype=torch.float32), indexing="ij")
+    grid = torch.stack([(xs + flow[0]) * 2 / max(w - 1, 1) - 1, (ys + flow[1]) * 2 / max(h - 1, 1) - 1], -1)
+    back = F.grid_sample(b.permute(2, 0, 1)[None], grid[None], mode="bilinear", padding_mode="border",
+                         align_corners=True)[0].permute(1, 2, 0)
+    as_is, moved_back = (_local_mean((a - x).abs().mean(-1), m) for x in (b, back))
+    explained = (moved_back < 0.75 * as_is) & (as_is - moved_back > STILL)
+    changed = (as_is > CHANGED) & ~explained
+    mag = _local_mean(torch.sqrt(flow[0] ** 2 + flow[1] ** 2) * explained, m)[m > 0.5].flatten()
+    most = float(mag.kthvalue(max(1, int(round(MOST * mag.numel())))).values) if mag.numel() else 0.0
+    return (explained | changed).float(), most, float((changed * m).sum() / m.sum().clamp(min=1.0))
+
+
 def measure_exterior_drift(
     original: torch.Tensor,
     edited: torch.Tensor,
@@ -81,8 +115,13 @@ def measure_exterior_drift(
     supersample: int = 2,
     view=None,
     device=None,
+    details: dict | None = None,
 ) -> DriftQCResult:
     """
+  `details` (H3 QC): an empty dict turns on the check that the movement RAFT reports is really there (see _seen_motion),
+  and gets per frame `most_px` (the part of the background that moved most) and `changed` (share of the background that
+  holds other content). A frame whose background is the same to the last bit is 0 without asking RAFT. None = as always.
+
   `device`: each pair of frames is moved there on its own, so the clips can stay in system memory (None = measure
   where the clips are). `view`: a function frame -> picture RAFT can read (0..1), applied to each frame of a pair.
 
@@ -130,8 +169,16 @@ def measure_exterior_drift(
     for i in range(t):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
         pair = torch.stack([original[i].to(dev), edited[i].to(dev)], dim=0)
+        m = ext[i].to(dev)
+        if details is not None and bool((pair[0] == pair[1]).all(-1)[m > 0].all()):
+            per_frame.append(0.0)
+            heatmaps.append(torch.zeros(*m.shape, 3, device=home))
+            details.setdefault("most_px", []).append(0.0)
+            details.setdefault("changed", []).append(0.0)
+            continue
         if view is not None:
             pair = view(pair)
+        frames = pair
         if ss > 1:
             # Upscale BOTH frames identically, so a sub-pixel shift becomes a
             # multi-pixel one that RAFT can actually resolve. compute_flow returns
@@ -144,8 +191,12 @@ def measure_exterior_drift(
         flow = compute_flow(pair, size=raft_size, device=dev)
         if flow.shape[0] and ss > 1:
             flow = F.interpolate(flow, size=ext.shape[-2:], mode="bilinear", align_corners=False) / float(ss)
-        m = ext[i].to(dev)
         mag = torch.sqrt(flow[0, 0] ** 2 + flow[0, 1] ** 2) if flow.shape[0] else torch.zeros_like(m)
+        if details is not None:
+            seen, most, changed = _seen_motion(frames, flow[0], m)
+            mag = mag * seen
+            details.setdefault("most_px", []).append(most)
+            details.setdefault("changed", []).append(changed)
         denom = float(m.sum().clamp(min=1.0))
         drift = float((mag * m).sum() / denom)
         per_frame.append(drift)

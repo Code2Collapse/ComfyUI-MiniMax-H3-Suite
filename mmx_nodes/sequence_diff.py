@@ -119,10 +119,8 @@ def _heat(v: torch.Tensor) -> torch.Tensor:
     return torch.stack([t.clamp(0, 1), (t - 1).clamp(0, 1), (t - 2).clamp(0, 1)], dim=-1)
 
 
-def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Tensor | None, view=None):
-    """(difference scores [N], heat maps [N, H, W] in 0..1). Difference: pixel = mean |a - b|, ssim = 1 - SSIM,
-    ms-ssim = 1 - MS-SSIM. ``mask`` [N or 1, H, W]: 1 = compare. ``view``: frames -> the picture to compare (H3 QC,
-    scene-linear clips); None = the values as they are."""
+def _ready(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor | None, view=None):
+    """(a, b, mask) as they are compared: through ``view``, b at a's size, one mask per frame."""
     if view is not None:
         a, b = view(a), view(b)
     if b.shape[1:3] != a.shape[1:3]:
@@ -133,6 +131,21 @@ def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Ten
         if m.shape[-2:] != a.shape[1:3]:
             m = F.interpolate(m[:, None], size=a.shape[1:3], mode="nearest")[:, 0]
         m = m.expand(a.shape[0], -1, -1) if m.shape[0] == 1 else m
+    return a, b, m
+
+
+def colour_change(a: torch.Tensor, b: torch.Tensor, m: torch.Tensor | None) -> list[float]:
+    """Mean difference of the colour without its brightness (RGB minus luma), per frame: what SSIM on luma can not see."""
+    ca, cb = (x - _luma(x)[:, 0, :, :, None] for x in (a, b))
+    d = (ca - cb).abs().mean(-1)
+    return (d.mean((1, 2)) if m is None else (d * m).sum((1, 2)) / m.sum((1, 2)).clamp_min(1e-6)).tolist()
+
+
+def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Tensor | None, view=None):
+    """(difference scores [N], heat maps [N, H, W] in 0..1). Difference: pixel = mean |a - b|, ssim = 1 - SSIM,
+    ms-ssim = 1 - MS-SSIM. ``mask`` [N or 1, H, W]: 1 = compare. ``view``: frames -> the picture to compare (H3 QC,
+    scene-linear clips); None = the values as they are."""
+    a, b, m = _ready(a, b, mask, view)
     if method == "pixel":
         d = (a - b).abs().mean(-1)
         if m is not None:
@@ -240,9 +253,11 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
 
     @classmethod
     def measure(cls, a=None, b=None, a_images=None, b_images=None, frame_map_a="", frame_map_b="", mask=None,
-                method="ssim", threshold=0.02, chunk=8, max_heatmaps=32, view=None, skip_empty=False) -> io.NodeOutput:
+                method="ssim", threshold=0.02, chunk=8, max_heatmaps=32, view=None, skip_empty=False,
+                colour=None) -> io.NodeOutput:
         """The node's work. ``view``: see compare_chunk. ``skip_empty`` (H3 QC): a frame whose mask is empty is left out
-        and named instead of scored, and every frame that was not compared is counted in one note."""
+        and named instead of scored, and every frame that was not compared is counted in one note. ``colour`` (H3 QC): a
+        list that gets colour_change() of every compared frame."""
         if method not in METHODS:
             raise ValueError(f"{WHO}: method {method!r} - one of {', '.join(METHODS)}")
         A, B = _Source("a", a, a_images), _Source("b", b, b_images)
@@ -296,7 +311,10 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
             m = None
             if mask is not None:
                 m = mask if mask.shape[0] == 1 else mask[[min(i, mask.shape[0] - 1) for i, _ in part]]
-            sc, heat = compare_chunk(xa, xb, method, m, view)
+            if colour is not None:
+                xa, xb, m = _ready(xa, xb, m, view)
+                colour += colour_change(xa, xb, m)
+            sc, heat = compare_chunk(xa, xb, method, m, view if colour is None else None)
             # a frame with NaN / Inf cannot be compared: count it as fully different, never as identical
             broken += [int(numbers[s + k]) for k in torch.nonzero(~torch.isfinite(sc)).flatten().tolist()]
             sc = torch.where(torch.isfinite(sc), sc, torch.ones_like(sc))

@@ -788,8 +788,9 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
         checks.append({"name": "continues the accepted frames", "ok": seam <= seam_max, "value": round(seam, 4)})
     if diff_report and diff_max > 0:
         if not isinstance(diff_report, dict) or "max" not in diff_report:        # read as 0 before, which always passed
-            raise ValueError("H3 QC: diff_report is not a frame difference report. Connect the report of H3 QC in the "
-                             "mode 'picture: frame difference', or set diff_max to 0.")
+            raise ValueError("H3 QC Gate: diff_report is not a frame difference report. Connect the report of H3 Sequence "
+                             "Diff, or the report_json of H3 QC in the mode 'picture: frame difference', or set diff_max "
+                             "to 0.")
         checks.append({"name": "difference from the source", "ok": float(diff_report.get("max", 0)) <= diff_max,
                        "value": diff_report.get("max")})
     base = (memory or {}).get("baseline")
