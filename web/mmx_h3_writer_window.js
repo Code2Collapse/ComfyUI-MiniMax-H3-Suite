@@ -31,6 +31,7 @@ import {
     saveWorkflowMeta,
     loadWorkflowMeta,
     extractKeyframeWarning,
+    buildCopyValueMap,
 } from "./mmx_h3_writer_core.js";
 
 const STYLE_ID = "mmx-h3-writer-win-css";
@@ -306,6 +307,10 @@ const CSS = `
 }
 .mmx-hw-topbar-btn {
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  height: 28px;
   cursor: pointer;
   padding: 4px 9px;
   margin: 0 4px;
@@ -1482,9 +1487,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         try {
             const res = await apiCall("/options");
             if (!res.ok) return;
-            if (res.copy_map && typeof res.copy_map === "object") {
-                state.copyMap = res.copy_map;
-            }
+            const built = buildCopyValueMap(res);
+            if (built) state.copyMap = built;
         } catch (_e) { /* older server without /options */ }
     }
 
@@ -1850,12 +1854,24 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     return activeWindow;
 }
 
-function mountTopbarButton() {
-    if (typeof document === "undefined" || document.getElementById(TOPBAR_BTN_ID)) return true;
+function mountTopbarButton(allowFallback = false) {
+    if (typeof document === "undefined") return true;
+    const allExisting = document.querySelectorAll(`#${TOPBAR_BTN_ID}`);
+    if (allExisting.length > 1) {
+        for (let i = 1; i < allExisting.length; i++) allExisting[i].remove();
+    }
+    const existing = allExisting[0] || null;
+    if (existing) {
+        if (existing.isConnected && existing.getBoundingClientRect().width > 0) return true;
+        existing.remove();
+    }
     ensureWinStyles();
-    const host = app.menu?.settingsGroup?.element
-        || document.querySelector(".comfyui-menu-right, .actionbar-container, .comfyui-menu, .top-menu-container");
-    if (!host) return false;
+    const sgEl = app.menu?.settingsGroup?.element;
+    const sgReady = Boolean(sgEl && sgEl.parentElement && sgEl.isConnected);
+    const fallbackHost = (!sgReady && allowFallback)
+        ? document.querySelector(".actionbar-container, .comfyui-menu-right, .comfyui-menu, .top-menu-container")
+        : null;
+    if (!sgReady && !fallbackHost) return false;
     const btn = document.createElement("button");
     btn.id = TOPBAR_BTN_ID;
     btn.type = "button";
@@ -1864,8 +1880,14 @@ function mountTopbarButton() {
     btn.title = "Open H3 Prompt Writer floating window (Alt+Shift+P)";
     btn.dataset.open = activeWindow ? "true" : "false";
     btn.addEventListener("click", () => toggleH3WriterWindow());
-    host.appendChild(btn);
-    return true;
+    if (sgReady) {
+        // Insert as sibling before settingsGroup.element (like ComfyUI-Manager / rgthree)
+        // so ComfyButtonGroup.update() never wipes it.
+        sgEl.before(btn);
+    } else {
+        fallbackHost.appendChild(btn);
+    }
+    return Boolean(btn.isConnected && btn.getBoundingClientRect().width > 0);
 }
 
 app.registerExtension({
@@ -1890,9 +1912,14 @@ app.registerExtension({
         },
     ],
     setup() {
-        if (!mountTopbarButton() && typeof requestAnimationFrame === "function") {
-            requestAnimationFrame(() => mountTopbarButton());
-        }
+        let tries = 0;
+        const tryMount = () => {
+            const isLast = tries >= 9;
+            if (mountTopbarButton(isLast)) return;
+            if (++tries >= 10) return;
+            setTimeout(tryMount, 200);
+        };
+        tryMount();
     },
     beforeRegisterNodeDef(nodeType, nodeData) {
         const name = nodeData?.name;
