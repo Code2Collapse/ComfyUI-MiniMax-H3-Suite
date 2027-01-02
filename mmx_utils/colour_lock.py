@@ -45,13 +45,14 @@ def _global(o: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
 
 
 def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid: int = DEFAULT_GRID,
-         device=None, method: str = "global") -> torch.Tensor:
+         device=None, method: str = "global", inplace: bool = False) -> torch.Tensor:
     """out [T, H, W, C] and reference [T', h, w, C] (resized to out's size; the last reference frame repeats when
     shorter). Returns a new float32 tensor [T, H, W, C] on out's device; channels beyond 3 are passed through.
 
     method global (default): per-frame colour offset + broad-contrast gain (cannot create halos). local: the
     low-frequency difference is added back (also fixes regional drift, but a small very bright highlight can leave
-    a soft halo around it)."""
+    a soft halo around it).
+    inplace: write into a float32 `out` itself, which saves one copy of the clip."""
     if method not in METHODS:
         raise ValueError(f"colour lock method must be one of {', '.join(METHODS)}")
     if not 0.0 <= float(strength) <= 1.0:
@@ -59,10 +60,11 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
     if out.ndim != 4 or reference.ndim != 4:
         raise ValueError("colour lock needs IMAGE batches [frames, H, W, C]")
     if float(strength) == 0.0 or reference.shape[0] == 0:
-        return out.to(torch.float32).clone()
+        return out if inplace and out.dtype == torch.float32 else out.to(torch.float32).clone()
     device = device or out.device
     T, H, W = out.shape[0], out.shape[1], out.shape[2]
-    result = torch.empty((T, H, W, out.shape[3]), dtype=torch.float32, device=out.device)
+    result = out if inplace and out.dtype == torch.float32 else \
+        torch.empty((T, H, W, out.shape[3]), dtype=torch.float32, device=out.device)
     is_hdr = is_scene_linear(out, reference)       # once per clip: guessed per chunk, one bright pixel switched the maths
     for a in range(0, T, CHUNK):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration

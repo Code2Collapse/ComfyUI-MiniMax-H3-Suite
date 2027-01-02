@@ -44,6 +44,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import hdr_a29_io as HIO  # noqa: E402
 from mmx_utils import hdr_aces as HA  # noqa: E402
+from mmx_utils import hdr_flow as HF  # noqa: E402
 from mmx_utils import hdr_math as HM  # noqa: E402
 from mmx_utils import hdr_match as HX  # noqa: E402
 from mmx_utils.hdr_model_light import model_light_join  # noqa: E402
@@ -875,7 +876,9 @@ class MiniMaxH3_HDRLoadEXRSequence(io.ComfyNode):
 
 # ----------------------------------------------------------------------------------------------- 9 save EXR sequence
 def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half", start_frame=1001, padding=4,
-                      colour_space=HA.SAVE_AS_IS, undo_aces_view=False) -> str:
+                      colour_space=HA.SAVE_AS_IS, undo_aces_view=False, hdr_info="") -> str:
+    label = HF.read_info(hdr_info)          # may only add where the light comes from; the pixels decide if it is HDR
+    meter = HF.Meter()
     lin = _img(images, "images")
     space = colour_space or HA.SAVE_AS_IS
     if space not in HA.SAVE_SPACES:
@@ -894,6 +897,7 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
         a = np.nan_to_num(a, nan=0.0, posinf=big, neginf=-big)
         if undo_aces_view:
             a = HA.undo_aces_view(a)
+        peak, share = meter.add(torch.from_numpy(a))
         if dst is not None:
             a = HA.convert(a, HA.R709, dst)
         if precision == "half":
@@ -901,7 +905,10 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
             sat_n += int(sat.sum())
             a = np.clip(a, -HIO.HALF_MAX, HIO.HALF_MAX)       # the half format's own limit, not a clamp to white
         p = os.path.join(folder, f"{name}.{int(start_frame) + i:0{int(padding)}d}.exr")
-        backend = HIO.write_exr(p, a, precision, chroma=chroma)
+        tags = {"c2c:light": label.get("light", "unknown") if share > 0 else "none_above_white", "c2c:peak": peak,
+                "c2c:share_above_white": share, "c2c:view": str(label.get("view", "")),
+                "c2c:weights": str(label.get("weights", ""))} if label else None
+        backend = HIO.write_exr(p, a, precision, chroma=chroma, attributes=tags)
         vmax = max(vmax, float(a.max()))
         paths.append(p)
         if i in (0, lin.shape[0] - 1):
@@ -912,7 +919,9 @@ def save_exr_sequence(images, filename_prefix="hdr/exr/h3_hdr", precision="half"
         if back.shape != ref.shape or not np.allclose(back, ref, rtol=1e-3, atol=1e-6):
             raise RuntimeError(f"read-back check failed for {p}: the file does not hold the values written")
     hdr = HIO.exr_header(paths[0])
-    notes = []
+    notes = [HF.describe(HF.make_info(label.get("light", "unknown"), meter, "", label.get("weights", "")))]
+    if label and backend != "oiio":
+        notes.append("the label is not stored in the files (OpenImageIO is not installed)")
     if dst is not None:
         notes.append(f"colour: {dst}, tagged in the file")
     if undo_aces_view:
@@ -957,6 +966,9 @@ class MiniMaxH3_HDRSaveEXRSequence(io.ComfyNode):
                                          "The input must be "
                                          "linear light (for example from Gain Map Join); a 0..1 picture wired in directly "
                                          "comes out far wrong: for that use Gain Map Join, match_sdr_scene, ACES view."),
+                io.String.Input("hdr_info", default="", optional=True, force_input=True,
+                                tooltip="hdr_info of H3 Open Regen: writes where the light comes from (measured or "
+                                        "generated) into every frame. HDR or NOT HDR is always measured on the pixels."),
             ],
             outputs=[io.String.Output("report", tooltip="Text: EXR frames written, precision, backend, output file "
                                                         "range, max value, NaN / inf and half-float saturation counts, "
@@ -966,9 +978,9 @@ class MiniMaxH3_HDRSaveEXRSequence(io.ComfyNode):
 
     @classmethod
     def execute(cls, images, filename_prefix="hdr/exr/h3_hdr", precision="half", start_frame=1001,
-                padding=4, colour_space=HA.SAVE_AS_IS, undo_aces_view=False) -> io.NodeOutput:
+                padding=4, colour_space=HA.SAVE_AS_IS, undo_aces_view=False, hdr_info="") -> io.NodeOutput:
         report = save_exr_sequence(images, filename_prefix, precision, start_frame, padding, colour_space,
-                                   bool(undo_aces_view))
+                                   bool(undo_aces_view), hdr_info or "")
         return io.NodeOutput(report, ui={"text": [report]})
 
 

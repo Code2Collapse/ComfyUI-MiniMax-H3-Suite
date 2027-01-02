@@ -253,15 +253,16 @@ def _pic(pic, i):
 
 
 def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.0, knee=0.5, peak_nits=1000.0,
-               white_nits=100.0, smooth=True, clip=0.985, check=None):
-    """[T, H, W, 3] SDR code values (and the linear H3 render, any size) -> (linear float32, report)."""
+               white_nits=100.0, smooth=True, clip=0.985, check=None, sink=None):
+    """[T, H, W, 3] SDR code values (and the linear H3 render, any size) -> (linear float32, report).
+    sink(i, frame): takes each finished frame instead of one tensor for the clip; the first value is then None."""
     if view not in VIEWS:
         raise ValueError(f"sdr_view {view!r} is not known; choose one of: {', '.join(VIEWS)}")
     if screen and peak_nits < white_nits:
         raise ValueError(f"peak_nits ({peak_nits:g}) is below sdr_white_nits ({white_nits:g}): raise peak_nits, or lower "
                          "sdr_white_nits to the brightness of the SDR screen.")
     n, h, w = pic.shape[:3]
-    out = torch.empty((n, h, w, 3), dtype=torch.float32)
+    clip_out = torch.empty((n, h, w, 3), dtype=torch.float32) if sink is None else None
     render = _Draft(draft, pic, clip, check, view, screen) if detail else None
     stops = math.log2(peak_nits / white_nits) if screen else 0.0
     aces = view == VIEWS[2] and not screen
@@ -271,6 +272,7 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
         _c2c_check_interrupt()  # L9.525 Stop button
         if check:
             check()
+        out = clip_out[i] if sink is None else torch.empty((h, w, 3), dtype=torch.float32)
         raw = pic[i, ..., :3]
         outside += int(((raw < -1e-4) | (raw > 1.0001)).any(-1).sum())
         p = _pic(pic, i)
@@ -280,20 +282,20 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
         for a in range(0, h, STRIP):
             b = min(h, a + STRIP)
             if screen:
-                out[i, a:b] = display_light(s[a:b], view)
+                out[a:b] = display_light(s[a:b], view)
             elif aces:
                 got, err = HA.undo_aces_view_exact(s[a:b].numpy(), check=check)
-                out[i, a:b] = torch.from_numpy(got)
+                out[a:b] = torch.from_numpy(got)
                 worst, total, count = max(worst, float(err.max())), total + float(err.sum()), count + err.size
                 lost += int((err > 0.5 / 255).sum())
             else:
                 x = display_light(s[a:b], view)
-                out[i, a:b] = x
+                out[a:b] = x
                 back = HM.linear_to_srgb(x[::4, ::4]) if view == VIEWS[0] else x[::4, ::4].pow(1 / 2.4)
                 err = (back - s[a:b][::4, ::4]).abs().amax(-1)
                 worst, total, count = max(worst, float(err.max())), total + float(err.sum()), count + err.numel()
         extra = None
-        add = render.gain(i, p, out[i], 0.0 if screen else float(headroom)) if render else None
+        add = render.gain(i, p, out, 0.0 if screen else float(headroom)) if render else None
         if add is not None:
             ys, xs, ev = add
             lit = ev > 1e-4
@@ -303,13 +305,15 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
                 extra = torch.zeros(h, w)
                 extra[ys, xs] = half * (1.0 - torch.exp(-ev[:, 0] / max(half, 1e-4)))
             else:
-                out[i, ys, xs] = out[i, ys, xs] * torch.exp2(ev)
+                out[ys, xs] = out[ys, xs] * torch.exp2(ev)
                 if bool(lit.any()):
                     white = max(white, float((1.0 - p[ys, xs])[lit.expand(-1, 3)].max()))
         if screen:
             for a in range(0, h, STRIP):
                 b = min(h, a + STRIP)
-                out[i, a:b] = expand(out[i, a:b], knee, 0.5 * stops if render else stops, None if extra is None else extra[a:b])
+                out[a:b] = expand(out[a:b], knee, 0.5 * stops if render else stops, None if extra is None else extra[a:b])
+        if sink is not None:
+            sink(i, out)
     size = float(n * h * w)
     if screen:
         rep = (f"match_sdr_display: 1.0 = SDR white = {white_nits:g} nits. Up to {knee * white_nits:g} nits the light is the SDR "
@@ -334,4 +338,4 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
             rep += f"; white without extra light in the render is {white_nits * 2 ** (stops / 2):.0f} nits"
     if outside:
         rep += f"; {100 * outside / size:.3f} % of pixels were outside 0..1 and held at the edge, as an SDR screen does"
-    return out, rep
+    return clip_out, rep

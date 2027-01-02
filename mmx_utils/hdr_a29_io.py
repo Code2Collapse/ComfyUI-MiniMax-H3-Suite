@@ -130,15 +130,19 @@ def _as_rgb(rgb) -> np.ndarray:
     return np.ascontiguousarray(a[..., :3], dtype=np.float32)
 
 
-def write_exr(path, rgb, precision: str = "half", backend: str = "auto", chroma=None) -> str:
+def write_exr(path, rgb, precision: str = "half", backend: str = "auto", chroma=None,
+              attributes: dict | None = None) -> str:
     """Write one RGB EXR (ZIP compression). Values are written as they are (no clamp); returns the backend used.
-    chroma: 8 numbers (red, green, blue, white x y) for the header's chromaticities; needs OpenImageIO or OpenEXR."""
+    chroma: 8 numbers (red, green, blue, white x y) for the header's chromaticities; needs OpenImageIO or OpenEXR.
+    attributes: text or number fields for the header; stored only when OpenImageIO is installed (returned backend 'oiio')."""
     if precision not in ("half", "float32"):
         raise ValueError("precision must be 'half' or 'float32'")
     px = _as_rgb(rgb)
     path = str(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     b = _pick(backend)
+    if attributes and backend == "auto" and "oiio" in exr_backends():
+        b = "oiio"
     if chroma is not None and b == "cv2":                         # OpenCV cannot write a colour tag
         b = next((x for x in exr_backends() if x != "cv2"), "")
         if not b:
@@ -156,6 +160,8 @@ def write_exr(path, rgb, precision: str = "half", backend: str = "auto", chroma=
         spec.attribute("compression", "zip")
         if chroma is not None:
             spec.attribute("chromaticities", "float[8]", tuple(float(v) for v in chroma))
+        for key, value in (attributes or {}).items():
+            spec.attribute(str(key), value)
         out = oiio.ImageOutput.create(path)
         if out is None:
             raise RuntimeError(f"OpenImageIO could not create {path}: {oiio.geterror()}")

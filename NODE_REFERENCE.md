@@ -4439,6 +4439,7 @@ Saves linear HDR frames as an OpenEXR sequence (half or float32, ZIP) in a new f
 |---|---|---|---|
 | `colour_space` | choice: `as is, no colour tag`, `linear Rec.709`, `ACEScg`, `ACES2065-1` | default `"as is, no colour tag"` | Converts the linear Rec.709 frames and writes the colour tag. For Nuke with an ACES config choose ACEScg (Read node on its default) or ACES2065-1. Without a tag Nuke takes the file for ACEScg and colours look too strong. |
 | `undo_aces_view` | `BOOLEAN` |  | Turn on when the SDR clip came from Nuke as ACES 'Output - Rec.709'. Brings the frames back to the light of the ACES plate; without it shadows are about 1 stop and midtones 1/3 stop too dark in the comp. Leave off for sRGB clips. The input must be linear light (for example from Gain Map Join); a 0..1 picture wired in directly comes out far wrong: for that use Gain Map Join, match_sdr_scene, ACES view. |
+| `hdr_info` | `STRING` |  | `hdr_info` of H3 Open Regen: writes where the light comes from (measured or generated) into every frame. HDR or NOT HDR is always measured on the pixels. |
 
 **Outputs**
 
@@ -7584,6 +7585,23 @@ Regenerates a draft video at any size and aspect ratio in one node: Open-H3 Rege
 | `decode_precision` | choice: `vae dtype`, `fp32` | default `"vae dtype"` | decoder = core: 'vae dtype' decodes as loaded (unchanged). fp32 runs this decode in float32 (the core H3 VAE tiles internally: 256 px tiles, 17-frame chunks) for 2K / 4K and HDR plates; more VRAM and time. Quantized or dynamic-weight VAEs stay at their dtype (said in the report). |
 | `input_space` | choice: `auto`, `srgb_0_1`, `linear_hdr` | default `"auto"` | auto: activates the invertible 32-bit HDR bridge when values exceed [0,1]. linear_hdr: forces HDR bridge. srgb_0_1: SDR pass-through. |
 | `scale` | `FLOAT` | default `2.0`, range 1.0…4.0, step 0.1 | size_by = scale: spatial upscale multiplier applied to draft canvas. |
+| `hdr` | choice: `off`, `auto`, `HDR LoRA`, `expand only (no weights)` | default `off` | Fills `hdr_images` with scene-linear float frames at the output size. auto: an HDR source keeps its own light; an SDR source gets generated light where it was clipped (with the LoRA you pick, else without weights). off: `hdr_images` and `hdr_info` stay empty. |
+| `hdr_model` | `MODEL` |  | MiniMax H3 Ref2VA base model for the HDR LoRA pass. Only needed in Regenerate mode; IC mode uses `model`. |
+
+Settings of `hdr` (shown for the choices that use them):
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `sdr_view` | choice: `sRGB`, `BT.1886 (gamma 2.4)`, `ACES Output - Rec.709` | default `"sRGB"` | SDR source: how it was made from light. The ACES view is slow at 4K (7-17 s per frame). |
+| `return` | choice: `full frames`, `EXR only, small preview` | default `"full frames"` | full frames: one more float32 clip in RAM (124 frames: 5.1 GiB at 2K, 11.6 GiB at 4K). EXR only: frames go to disk, `hdr_images` is a small preview. |
+| `save_prefix` | `STRING` | default `""` | Writes an EXR sequence under output/ whenever the node runs; empty = do not save. |
+| `precision` | choice: `auto`, `half`, `float32` | default `"auto"` | EXR files: auto = half float, float32 for the ACES view. |
+| `colour_space` | choice: `linear Rec.709`, `ACEScg`, `ACES2065-1` | default `"linear Rec.709"` | EXR files: converted and tagged. `hdr_images` is always linear Rec.709. |
+| `hdr_lora` | choice: LoRA files | default `"none (expand without weights)"` | auto / HDR LoRA: a trained HDR IC-LoRA for H3 Ref2VA. Never guessed. Experimental. |
+| `hdr_curve` | choice: `as the LoRA file says`, log curves | default `"as the LoRA file says"` | The log curve the LoRA puts out. Must be picked when the file does not name it. |
+| `hdr_steps`, `hdr_seed` | `INT` | default `20`, `1` | Steps and seed of the HDR pass (always denoise 1.0). |
+| `fire_colour` | `BOOLEAN` | default off | HDR LoRA, sRGB view: also takes the colour of partly clipped flame edges from the HDR render. |
+| `max_stops` | `FLOAT` | default `3.0`, range 0.0…8.0 | Without weights: how far above white a clipped area may end (3 = 8x). The ACES view already gives 16.3x. |
 
 **Outputs**
 
@@ -7593,6 +7611,8 @@ Regenerates a draft video at any size and aspect ratio in one node: Open-H3 Rege
 | 1 | `audio` | `AUDIO` | The draft's soundtrack cut to the kept frames (None when no audio is connected). |
 | 2 | `latent` | `LATENT` | The refined H3 AV latent (for re-decoding). |
 | 3 | `report` | `STRING` | Every step's sizes, files, sigmas and the colour lock. |
+| 4 | `hdr_images` | `IMAGE` | Scene-linear float32 frames (Rec.709, 1.0 = diffuse white), not clamped. Empty while `hdr` is off. |
+| 5 | `hdr_info` | `STRING` | JSON label with fixed keys: `light`, `hdr`, `peak`, `share_above_white`, `space`, `view`, `weights`. |
 
 
 ---

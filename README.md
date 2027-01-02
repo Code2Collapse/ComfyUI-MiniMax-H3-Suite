@@ -1394,6 +1394,13 @@ What you set:
 - **Decoding:** the core H3 VAE (default, best fidelity) or NVIDIA's fast decoder.
 - **Colour:** `colour_lock` (default 1.0) puts each frame's colour and broad contrast back to the draft's, keeping the
   new detail and clamping nothing. `colour_method` local also fixes regional drift.
+- **HDR (`hdr`, off by default):** set it to `auto` and use the `hdr_images` output: scene-linear float frames at the
+  output size, for H3 HDR Save EXR Sequence. `images` stays what it was: an SDR picture for an SDR source.
+  - An HDR source keeps its own light (label `measured`).
+  - An SDR source gets light above white only where it was clipped, and that light is generated: by an HDR LoRA you pick
+    (`hdr_lora`, experimental, not yet checked with real weights), or without weights by smooth growth.
+  - `hdr_info` and the report say which of these it is. If nothing is above white they say NOT HDR.
+  - RAM: `full frames` needs two output-size float32 clips beside the source, `EXR only` one.
 
 The older 14 Regenerate STD / IC nodes are under **MiniMax H3 / DEPR** and still load saved workflows.
 
