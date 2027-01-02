@@ -756,7 +756,10 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
               diff_max: float = 0.0, memory: dict | None = None, colour_drift_max: float = 0.0,
               plate: torch.Tensor | None = None, mask: torch.Tensor | None = None, protect_px: int = 4,
               background_max: float = 0.008, mask_jump_max: float = 0.35, strict_masks: bool = False,
-              seam_ratio_max: float = 1.5, edit_change_warn: float = 0.0) -> dict:
+              seam_ratio_max: float = 1.5, edit_change_warn: float = 0.0, view=None) -> dict:
+    """``view`` (H3 QC, scene-linear frames): frame -> display picture, for the limits that are display values (not
+    black, continues the accepted frames, scene colour, edit change). Finite, frozen, seam ratio and the plate outside
+    the mask stay on the raw values. None = display frames, as always."""
     p = seg["plan"]
     checks = []
     expected = int(p["model_frames"])
@@ -768,7 +771,8 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
     off, n = accepted_slice(p)
     kept = images[off: off + n] if images.shape[0] >= off + n > off else images
     a0 = int(p["accepted"][0]) if kept is not images else 0
-    means = kept[..., :3].float().mean(dim=(1, 2, 3))
+    means = kept[..., :3].float().mean(dim=(1, 2, 3)) if view is None else \
+        torch.stack([view(f[..., :3]).mean() for f in kept])
     dark = [a0 + int(i) for i in torch.nonzero(means < min_mean).flatten().tolist()]
     checks.append({"name": "not black", "ok": len(dark) <= max(0, int(0.05 * len(means))), "frames": dark[:50]})
     if kept.shape[0] > 1:
@@ -778,9 +782,14 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
     ph = int(p.get("pad_head") or 0)
     if context is not None and int(p["context_frames"]) and context.shape[0] == int(p["context_frames"]) \
             and context.shape[1:3] == images.shape[1:3]:
-        seam = float((images[ph: ph + context.shape[0], ..., :3] - context[..., :3]).abs().mean())
+        new = images[ph: ph + context.shape[0], ..., :3]
+        seam = float((new - context[..., :3]).abs().mean()) if view is None else \
+            float(torch.stack([(view(a) - view(b[..., :3])).abs().mean() for a, b in zip(new, context)]).mean())
         checks.append({"name": "continues the accepted frames", "ok": seam <= seam_max, "value": round(seam, 4)})
     if diff_report and diff_max > 0:
+        if not isinstance(diff_report, dict) or "max" not in diff_report:        # read as 0 before, which always passed
+            raise ValueError("H3 QC: diff_report is not a frame difference report. Connect the report of H3 QC in the "
+                             "mode 'picture: frame difference', or set diff_max to 0.")
         checks.append({"name": "difference from the source", "ok": float(diff_report.get("max", 0)) <= diff_max,
                        "value": diff_report.get("max")})
     base = (memory or {}).get("baseline")
@@ -788,20 +797,25 @@ def qc_checks(images: torch.Tensor, seg: dict, context: torch.Tensor | None = No
         # the scene's look so far, from accepted segments only; a scene's first segment has no baseline (skipped)
         off, n = accepted_slice(p)
         acc = images[off: off + n]
-        if acc.shape[0]:
-            st = frame_stats(acc.float())
+        mark = "display 0-1" if view is None else "scene-linear"
+        if base.get("signal", "display 0-1") != mark:
+            checks.append({"name": "keeps the scene's colour", "ok": True, "skipped": True, "warning": True,
+                           "message": "the scene's colour was not checked: its baseline was not measured on "
+                                      f"{mark} frames"})
+        elif acc.shape[0]:
+            st = frame_stats(acc.float(), view)
             de = math.sqrt(sum((a - b) ** 2 for a, b in zip(st["lab_mean"], base["lab_mean"])))
             checks.append({"name": "keeps the scene's colour", "ok": de <= colour_drift_max, "value": round(de, 3),
                            "max": colour_drift_max})
     checks += edit_checks(images, p, plate, mask, protect_px=protect_px, background_max=background_max,
                           mask_jump_max=mask_jump_max, strict_masks=strict_masks)
     if edit_change_warn > 0 and plate is not None and mask is not None:
-        checks += change_check(images, p, plate, mask, edit_change_warn)
+        checks += change_check(images, p, plate, mask, edit_change_warn, view)
     if plate is not None and context is not None and seam_ratio_max > 0:
         checks += seam_check(images, p, plate, context, seam_ratio_max)
     verdict = "pass" if all(c["ok"] for c in checks) else "fail"
     return {"c2c_contract": QC, "c2c_contract_version": "1.0", "segment": seg["segment"], "attempt": seg["attempt"],
-            "verdict": verdict, "checks": checks}
+            "verdict": verdict, "checks": checks, **({} if view is None else {"signal": "scene-linear"})}
 
 
 def seam_check(images: torch.Tensor, p: dict, plate: torch.Tensor, context: torch.Tensor, limit: float) -> list[dict]:
@@ -826,7 +840,8 @@ def seam_check(images: torch.Tensor, p: dict, plate: torch.Tensor, context: torc
              "value": round(seam, 3), "source": round(seam_src, 3), "max": limit}]
 
 
-def change_check(images: torch.Tensor, p: dict, plate: torch.Tensor, mask: torch.Tensor, limit: float) -> list[dict]:
+def change_check(images: torch.Tensor, p: dict, plate: torch.Tensor, mask: torch.Tensor, limit: float,
+                 view=None) -> list[dict]:
     """L9.680: was the masked part really replaced? Mean difference from the plate inside the mask, per accepted frame.
     Only a warning: a small change can be wanted, and a retry would render the same prompt again. edit_checks has
     already refused a plate or mask of another size."""
@@ -836,8 +851,10 @@ def change_check(images: torch.Tensor, p: dict, plate: torch.Tensor, mask: torch
     for t in range(off, min(off + n, images.shape[0])):
         inside = m[t].to(images.device) > 0.5
         if inside.any():
-            a = images[t, ..., :3][inside].float()
-            per[a0 + t - off] = float((a - plate[t, ..., :3].to(images.device)[inside].float()).abs().mean())
+            a, b = images[t, ..., :3], plate[t, ..., :3].to(images.device)
+            if view is not None:
+                a, b = view(a), view(b)
+            per[a0 + t - off] = float((a[inside].float() - b[inside].float()).abs().mean())
     if not per:
         return []
     mean = sum(per.values()) / len(per)
@@ -922,7 +939,8 @@ def plate_px(protect_px: int, paste_ledger: str) -> int:
     return int(np.ceil(int(protect_px) * float(scale)))
 
 
-def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min_cosine: float, window: int) -> dict:
+def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min_cosine: float, window: int,
+                      view=None) -> dict:
     """The identity drift check on the ACCEPTED frames (mmx_utils/identity_qc.py), global frame numbers."""
     from mmx_utils import identity_qc as IQ
     p = seg["plan"]
@@ -936,7 +954,7 @@ def identity_qc_check(images: torch.Tensor, seg: dict, reference, face_mask, min
                 fm = fm[off: off + n]
     else:
         kept, a0, fm = images, 0, face_mask
-    return IQ.identity_check(kept, reference, min_cosine, window, fm, first=a0)
+    return IQ.identity_check(kept, reference, min_cosine, window, fm, first=a0, view=view)
 
 
 class MiniMaxH3_QCGate(io.ComfyNode):
@@ -1038,6 +1056,18 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                 background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
                 reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
                 paste_ledger=None, edit_change_warn=0.0) -> io.NodeOutput:
+        return cls.judge(segment, images, context_images, diff_report, min_mean, freeze_max, seam_max, diff_max, memory,
+                         colour_drift_max, plate, mask, protect_px, background_max, mask_jump_max, strict_masks,
+                         seam_ratio_max, reference_face, face_mask, identity_min_cosine, identity_window, paste_ledger,
+                         edit_change_warn)
+
+    @classmethod
+    def judge(cls, segment, images, context_images=None, diff_report="", min_mean=0.01, freeze_max=0.5,
+              seam_max=0.08, diff_max=0.0, memory="", colour_drift_max=12.0, plate=None, mask=None, protect_px=4,
+              background_max=0.008, mask_jump_max=0.35, strict_masks=False, seam_ratio_max=1.5,
+              reference_face=None, face_mask=None, identity_min_cosine=0.0, identity_window=8,
+              paste_ledger=None, edit_change_warn=0.0, view=None) -> io.NodeOutput:
+        """The node's work. ``view``: see qc_checks."""
         seg = _segment(segment, "H3 QC Gate", ("plan",))
         dr = _opt_json(diff_report, "H3 QC Gate", "diff_report")
         mem = _json(memory, MEMORY, "H3 QC Gate") if str(memory or "").strip() else None
@@ -1045,11 +1075,11 @@ class MiniMaxH3_QCGate(io.ComfyNode):
                         diff_report=dr, diff_max=diff_max, memory=mem, colour_drift_max=colour_drift_max,
                         plate=plate, mask=mask, protect_px=plate_px(protect_px, paste_ledger),
                         background_max=background_max, mask_jump_max=mask_jump_max, strict_masks=strict_masks,
-                        seam_ratio_max=seam_ratio_max, edit_change_warn=float(edit_change_warn or 0))
+                        seam_ratio_max=seam_ratio_max, edit_change_warn=float(edit_change_warn or 0), view=view)
         ident = ""
         if float(identity_min_cosine or 0) > 0:
             ident_check = identity_qc_check(images, seg, reference_face, face_mask, float(identity_min_cosine),
-                                            int(identity_window))
+                                            int(identity_window), view)
             rep["checks"].append(ident_check)
             rep["verdict"] = "pass" if all(c["ok"] for c in rep["checks"]) else "fail"
             ident = json.dumps(ident_check)
@@ -1298,6 +1328,12 @@ def _save_attempt(j: J.Job, sid: int, n: int, p: dict, images: torch.Tensor, lat
     return outputs
 
 
+def _is_job_check(qc) -> bool:
+    """Is this a verdict on a job segment? A report of another check, or one without a verdict, used to count as a
+    pass. A hand-written {"verdict": "pass"} without a contract is still taken."""
+    return isinstance(qc, dict) and qc.get("verdict") in ("pass", "fail") and qc.get("c2c_contract", QC) == QC
+
+
 class MiniMaxH3_JobCommit(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -1349,7 +1385,11 @@ class MiniMaxH3_JobCommit(io.ComfyNode):
         spec = j.m["spec"]
         sid, n, p = int(seg["segment"]), int(seg["attempt"]), seg["plan"]
         qc = _opt_json(qc_report, "H3 Job Commit", "qc_report")
-        verdict = (qc or {}).get("verdict", "pass")
+        if qc is not None and decision.startswith("auto") and not _is_job_check(qc):
+            raise ValueError("H3 Job Commit: qc_report is not a job check, so it can not say whether this segment is "
+                             "good. Connect the report of H3 QC with its mode set to 'job: finished segment'.")
+        qc = qc if isinstance(qc, dict) else {}
+        verdict = qc.get("verdict", "pass")
         approval = spec.get("approval", APPROVAL[0])
         if decision.startswith("auto"):
             if approval == "review every segment":

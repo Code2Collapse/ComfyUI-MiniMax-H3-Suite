@@ -252,12 +252,12 @@ def _slope(values: list[float]) -> float:
     return sum((i - xm) * (v - ym) for i, v in enumerate(values)) / den
 
 
-def _reference_for(reference: torch.Tensor, i: int, h: int, w: int, frames: int) -> torch.Tensor:
+def _reference_for(reference: torch.Tensor, i: int, h: int, w: int, frames: int, device=None) -> torch.Tensor:
     """The reference frame for frame i: the same frame when the reference clip covers all ``frames``, else its first
     frame for every i (a shorter clip used to be paired by index as far as it went, L9.447); resized (area) when its
     size differs."""
     ref = reference[i] if reference.shape[0] >= max(2, frames) else reference[0]
-    ref = ref[..., :3]
+    ref = ref[..., :3].to(device) if device is not None else ref[..., :3]
     if ref.shape[0] != h or ref.shape[1] != w:
         ref = F.interpolate(ref.permute(2, 0, 1).unsqueeze(0).float(), size=(h, w), mode="area")[0].permute(1, 2, 0)
     return ref
@@ -266,11 +266,15 @@ def _reference_for(reference: torch.Tensor, i: int, h: int, w: int, frames: int)
 def measure_color_qc(
     images: torch.Tensor,
     reference: torch.Tensor | None = None,
+    view=None,
+    device=None,
 ) -> tuple[ColorQCMetrics, str]:
+    """``device``: each frame is moved there on its own, so the clip itself can stay in system memory. ``view``: a
+    function frame -> display picture, applied to one frame at a time; only with it is scene-linear HDR measured."""
     if images.ndim == 3:
         images = images.unsqueeze(0)
     for name, clip in (("images", images), ("reference", reference)):
-        if is_scene_linear(clip):
+        if view is None and is_scene_linear(clip):
             raise ValueError(f"H3 Color QC: {name} is scene-linear HDR. These numbers are defined for a display picture "
                              "(0..1) and would be wrong. Convert it first with H3 HDR Roundtrip (to_view) "
                              "or H3 HDR Tonemap Preview.")
@@ -304,7 +308,9 @@ def measure_color_qc(
 
     for i in range(b):
         _c2c_interrupt_check()  # L9.525 Stop button
-        frame = images[i]
+        frame = images[i] if device is None else images[i].to(device)
+        if view is not None:
+            frame = view(frame)
         linear = srgb_to_linear(frame)
         luma = linear_luma(linear)
         p1 = _percentile(luma, 0.01)
@@ -357,7 +363,9 @@ def measure_color_qc(
         band_edges += e
         band_px += px
         if reference is not None:
-            ref = _reference_for(reference.to(frame.device), i, frame.shape[0], frame.shape[1], b)
+            ref = _reference_for(reference, i, frame.shape[0], frame.shape[1], b, frame.device)
+            if view is not None:
+                ref = view(ref)
             ok_ref = linear_srgb_to_oklab(srgb_to_linear(ref))
             de_frames.append(float((ok - ok_ref).pow(2).sum(-1).sqrt().mean().item()) * 100.0)
             de00 = ciede2000(srgb_to_cielab(frame), srgb_to_cielab(ref.to(frame.dtype))).reshape(-1)
@@ -370,7 +378,8 @@ def measure_color_qc(
     oklab_mean_dist = None
     oklab_std_dist = None
     if reference is not None:
-        ok_ref = linear_srgb_to_oklab(srgb_to_linear(reference[0][..., :3]))
+        ref0 = reference[0][..., :3] if device is None else reference[0][..., :3].to(device)
+        ok_ref = linear_srgb_to_oklab(srgb_to_linear(ref0 if view is None else view(ref0)))
         ref_mean = ok_ref.mean(dim=(0, 1)).double().cpu()
         ref_std = ok_ref.std(dim=(0, 1), unbiased=False).double().cpu()
         clip_mean = torch.stack(ok_means).mean(dim=0)

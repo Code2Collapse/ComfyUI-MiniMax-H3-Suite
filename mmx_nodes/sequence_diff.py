@@ -119,9 +119,12 @@ def _heat(v: torch.Tensor) -> torch.Tensor:
     return torch.stack([t.clamp(0, 1), (t - 1).clamp(0, 1), (t - 2).clamp(0, 1)], dim=-1)
 
 
-def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Tensor | None):
+def compare_chunk(a: torch.Tensor, b: torch.Tensor, method: str, mask: torch.Tensor | None, view=None):
     """(difference scores [N], heat maps [N, H, W] in 0..1). Difference: pixel = mean |a - b|, ssim = 1 - SSIM,
-    ms-ssim = 1 - MS-SSIM. ``mask`` [N or 1, H, W]: 1 = compare."""
+    ms-ssim = 1 - MS-SSIM. ``mask`` [N or 1, H, W]: 1 = compare. ``view``: frames -> the picture to compare (H3 QC,
+    scene-linear clips); None = the values as they are."""
+    if view is not None:
+        a, b = view(a), view(b)
     if b.shape[1:3] != a.shape[1:3]:
         b = F.interpolate(b.movedim(-1, 1), size=a.shape[1:3], mode="bilinear", align_corners=False).movedim(1, -1)
     m = None
@@ -232,6 +235,13 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
     @classmethod
     def execute(cls, a=None, b=None, a_images=None, b_images=None, frame_map_a="", frame_map_b="", mask=None,
                 method="ssim", threshold=0.02, chunk=8, max_heatmaps=32) -> io.NodeOutput:
+        return cls.measure(a, b, a_images, b_images, frame_map_a, frame_map_b, mask, method, threshold, chunk,
+                           max_heatmaps)
+
+    @classmethod
+    def measure(cls, a=None, b=None, a_images=None, b_images=None, frame_map_a="", frame_map_b="", mask=None,
+                method="ssim", threshold=0.02, chunk=8, max_heatmaps=32, view=None) -> io.NodeOutput:
+        """The node's work. ``view``: see compare_chunk."""
         if method not in METHODS:
             raise ValueError(f"{WHO}: method {method!r} - one of {', '.join(METHODS)}")
         A, B = _Source("a", a, a_images), _Source("b", b, b_images)
@@ -271,7 +281,7 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
             m = None
             if mask is not None:
                 m = mask if mask.shape[0] == 1 else mask[[min(i, mask.shape[0] - 1) for i, _ in part]]
-            sc, heat = compare_chunk(xa, xb, method, m)
+            sc, heat = compare_chunk(xa, xb, method, m, view)
             # a frame with NaN / Inf cannot be compared: count it as fully different, never as identical
             broken += [int(numbers[s + k]) for k in torch.nonzero(~torch.isfinite(sc)).flatten().tolist()]
             sc = torch.where(torch.isfinite(sc), sc, torch.ones_like(sc))

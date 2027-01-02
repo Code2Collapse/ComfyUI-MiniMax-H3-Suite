@@ -60,8 +60,13 @@ def measure_exterior_drift(
     threshold_px: float = 2.0,
     raft_size: str = "small",
     supersample: int = 2,
+    view=None,
+    device=None,
 ) -> DriftQCResult:
     """
+  `device`: each pair of frames is moved there on its own, so the clips can stay in system memory (None = measure
+  where the clips are). `view`: a function frame -> picture RAFT can read (0..1), applied to each frame of a pair.
+
   Compare original vs edited using RAFT on exterior pixels only.
   original/edited: [T,H,W,3]. edit_mask: [T,H,W] or [H,W], 1=inside edit.
 
@@ -111,15 +116,17 @@ def measure_exterior_drift(
     #   RuntimeError: Expected all tensors to be on the same device ... cuda:0 and cpu
     # and (2) it made run_with_cpu_fallback a no-op — the work was never on the accelerator,
     # so there was nothing to fall back FROM. The node picks the device; this honours it.
-    dev = original.device
-    ext = ext.to(dev)
+    dev = original.device if device is None else torch.device(device)
+    home = original.device
     per_frame: list[float] = []
     heatmaps: list[torch.Tensor] = []
 
     ss = max(1, int(supersample))
     for i in range(t):
         _c2c_check_interrupt()  # L9.525 Stop-button check per iteration
-        pair = torch.stack([original[i], edited[i]], dim=0).to(dev)
+        pair = torch.stack([original[i].to(dev), edited[i].to(dev)], dim=0)
+        if view is not None:
+            pair = view(pair)
         if ss > 1:
             # Upscale BOTH frames identically, so a sub-pixel shift becomes a
             # multi-pixel one that RAFT can actually resolve. compute_flow returns
@@ -132,13 +139,13 @@ def measure_exterior_drift(
         flow = compute_flow(pair, size=raft_size, device=dev)
         if flow.shape[0] and ss > 1:
             flow = F.interpolate(flow, size=ext.shape[-2:], mode="bilinear", align_corners=False) / float(ss)
-        mag = torch.sqrt(flow[0, 0] ** 2 + flow[0, 1] ** 2) if flow.shape[0] else torch.zeros_like(ext[i])
-        m = ext[i]
+        m = ext[i].to(dev)
+        mag = torch.sqrt(flow[0, 0] ** 2 + flow[0, 1] ** 2) if flow.shape[0] else torch.zeros_like(m)
         denom = float(m.sum().clamp(min=1.0))
         drift = float((mag * m).sum() / denom)
         per_frame.append(drift)
         hm = (mag * m).unsqueeze(-1).repeat(1, 1, 3)
-        heatmaps.append(hm)
+        heatmaps.append(hm.to(home))
 
     heat = torch.stack(heatmaps, dim=0).to(original.dtype)
     peak = max(per_frame) if per_frame else 0.0

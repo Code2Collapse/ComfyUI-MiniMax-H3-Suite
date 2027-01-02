@@ -172,11 +172,11 @@ def reference_embedding(emb: Embedder, reference: torch.Tensor) -> np.ndarray | 
 
 
 def frame_scores(emb: Embedder, frames: torch.Tensor, ref: np.ndarray, face_mask: torch.Tensor | None = None,
-                 min_px: int = MIN_FACE_PX) -> list[float | None]:
+                 min_px: int = MIN_FACE_PX, view=None) -> list[float | None]:
     out: list[float | None] = []
     for t in range(frames.shape[0]):
         _c2c_interrupt_check()  # L9.525 Stop button
-        img = frames[t, ..., :3]
+        img = frames[t, ..., :3] if view is None else view(frames[t, ..., :3])
         if face_mask is not None:
             box = mask_box(face_mask[t])
             if box is None:
@@ -203,8 +203,10 @@ def windows(scores: list[float | None], size: int, min_cosine: float, first: int
 
 
 def identity_check(images: torch.Tensor, reference: torch.Tensor | None, min_cosine: float, window: int = 8,
-                   face_mask: torch.Tensor | None = None, first: int = 0, min_px: int = MIN_FACE_PX) -> dict:
-    """The QC check entry. ok=False only when a scored window is under min_cosine; every skip is ok + a warning."""
+                   face_mask: torch.Tensor | None = None, first: int = 0, min_px: int = MIN_FACE_PX,
+                   view=None) -> dict:
+    """The QC check entry. ok=False only when a scored window is under min_cosine; every skip is ok + a warning.
+    ``view``: frame -> display picture, for scene-linear frames (the detector takes 8-bit pictures)."""
     name = "keeps the identity"
     if reference is None:
         return {"name": name, "ok": True, "skipped": True, "warning": True,
@@ -222,7 +224,7 @@ def identity_check(images: torch.Tensor, reference: torch.Tensor | None, min_cos
     if ref is None:
         return {"name": name, "ok": True, "skipped": True, "warning": True,
                 "why": "identity check skipped: no face found in reference_face - use a frontal, well-lit crop."}
-    scores = frame_scores(emb, images, ref, face_mask, min_px)
+    scores = frame_scores(emb, images, ref, face_mask, min_px, view)
     wins = windows(scores, window, min_cosine, first)
     failing = [w["frames"] for w in wins if not w["ok"]]
     scored = [s for s in scores if s is not None]

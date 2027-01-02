@@ -1432,11 +1432,16 @@ def evaluate_gnm_lipsync_qc(
     *,
     gnm_dir: str = DEFAULT_GNM_DIR,
     workers: int = 6,
+    details: dict | None = None,
 ) -> tuple[np.ndarray, dict[str, Any], str]:
     """VFX-Supervisor Nuke 50/50 Merge + Guide-Line + Google GNM v4.0 LipLMD & OpenXR-68 Audio-Free Lip-Sync QC.
 
     Returns:
         (nuke_merge_frames_f32 [T, H, W, 3], metrics_dict, human_report_str)
+
+    ``details`` (a dict to fill) says what the numbers stand on: ``found`` = frames with a detected face in (plate,
+    edited), ``undefined`` = the correlations that have no value because a signal is flat or was not measured (the
+    metrics print them as 0.0).
     """
     from gnm.shape import gnm_numpy
     from gnm.shape.conversion.openxr import openxr_conversion
@@ -1477,6 +1482,14 @@ def evaluate_gnm_lipsync_qc(
         funnel_r = _pearson_r(p_ox[:, [34, 35, 36, 37]].mean(axis=1), e_ox[:, [34, 35, 36, 37]].mean(axis=1))
     else:
         jaw_r = seal_r = funnel_r = 0.0
+    if details is not None:
+        pairs = {"aperture_r": (p_ap, e_ap), "velocity_r": (np.diff(p_ap), np.diff(e_ap)) if n > 2 else None}
+        for key, cols in (("openxr_jaw_drop_r", [24]), ("openxr_lip_pressor_r", [38, 39]),
+                          ("openxr_lip_funneler_r", [34, 35, 36, 37])):
+            pairs[key] = None if p_ox is None or e_ox is None else (p_ox[:, cols].mean(axis=1), e_ox[:, cols].mean(axis=1))
+        details["found"] = tuple(int(s["detected_count"][0]) for s in (p_sol, e_sol))
+        details["undefined"] = [k for k, ab in pairs.items() if ab is None or any(
+            np.linalg.norm(x.astype(np.float64) - x.mean()) < 1e-9 for x in ab)]
     p_closed = p_ap < 0.042
     e_closed = e_ap < 0.048
     bilabial_pct = float((p_closed == e_closed).mean()) * 100.0

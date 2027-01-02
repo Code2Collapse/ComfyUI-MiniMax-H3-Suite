@@ -126,6 +126,14 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
     def execute(cls, original, edited, edit_mask, threshold_px=2.0, source_subject_mask=None,
                 output_subject_mask=None, bboxes=None, gnm_lipsync_qc=False,
                 gnm_models_dir="") -> io.NodeOutput:
+        return cls.measure(original, edited, edit_mask, threshold_px, source_subject_mask, output_subject_mask,
+                           bboxes, gnm_lipsync_qc, gnm_models_dir)
+
+    @classmethod
+    def measure(cls, original, edited, edit_mask, threshold_px=2.0, source_subject_mask=None,
+                output_subject_mask=None, bboxes=None, gnm_lipsync_qc=False, gnm_models_dir="",
+                view=None) -> io.NodeOutput:
+        """The node's work. ``view`` (H3 QC, scene-linear clips): frame -> 0..1 picture for RAFT; None = as always."""
         dev = original.device
         if mm is not None:
             try:
@@ -135,11 +143,13 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
 
         def _work(device: torch.device) -> tuple:
             result = measure_exterior_drift(
-                original.to(device),
-                edited.to(device),
-                edit_mask.to(device),
+                original,
+                edited,
+                edit_mask,
                 threshold_px=float(threshold_px),
                 raft_size="small",
+                view=view,
+                device=device,              # one pair of frames there at a time, not the clips
             )
             return result
 

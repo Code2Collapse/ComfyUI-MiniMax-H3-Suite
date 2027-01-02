@@ -315,9 +315,12 @@ def _sharpness(frames: torch.Tensor) -> float:
     return float(lap.var(dim=(1, 2, 3)).mean())
 
 
-def frame_stats(frames: torch.Tensor) -> dict:
+def frame_stats(frames: torch.Tensor, view=None) -> dict:
+    """``view``: frame -> display picture, for scene-linear frames (Lab here is defined for display sRGB)."""
     step = max(1, frames.shape[0] // 16)
     sub = frames[::step]
+    if view is not None:
+        sub = torch.stack([view(f) for f in sub])
     lab = _srgb_to_lab(sub[..., :3].float())
     return {"lab_mean": [round(float(v), 4) for v in lab.reshape(-1, 3).mean(0)],
             "lab_std": [round(float(v), 4) for v in lab.reshape(-1, 3).std(0)],

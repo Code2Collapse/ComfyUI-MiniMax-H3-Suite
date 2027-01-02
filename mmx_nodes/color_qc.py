@@ -25,6 +25,27 @@ except Exception:  # noqa: BLE001
     mm = None
 
 
+def measure(images, reference=None, view=None) -> io.NodeOutput:
+    """H3 Color QC's work, one frame on the GPU at a time. ``view`` (H3 QC, scene-linear clips): frame -> display
+    picture for measuring; None = the node as it always was."""
+    dev = images.device
+    if mm is not None:
+        try:
+            dev = mm.get_torch_device()
+        except Exception:
+            dev = images.device
+
+    def _work(device):
+        metrics, report = measure_color_qc(images, reference, view=view, device=device)
+        first = (images if images.ndim == 4 else images[None])[:1].to(device)
+        preview = build_preview_strip(first if view is None else view(first), metrics)
+        return report, preview.to(images.dtype), json.dumps(asdict(metrics))
+
+    report, preview, metrics_json = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_ColorQC")
+    # L9.633: Neon's Pin A / Diff B panel reads the metrics straight from the run (outputs unchanged)
+    return io.NodeOutput(report, preview, metrics_json, ui={"mmx_color_qc": [metrics_json]})
+
+
 class MiniMaxH3_ColorQC(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -63,20 +84,4 @@ class MiniMaxH3_ColorQC(io.ComfyNode):
 
     @classmethod
     def execute(cls, images, reference=None) -> io.NodeOutput:
-        dev = images.device
-        if mm is not None:
-            try:
-                dev = mm.get_torch_device()
-            except Exception:
-                dev = images.device
-
-        def _work(device):
-            imgs = images.to(device)
-            ref = reference.to(device) if reference is not None else None
-            metrics, report = measure_color_qc(imgs, ref)
-            preview = build_preview_strip(imgs, metrics)
-            return report, preview.to(images.dtype), json.dumps(asdict(metrics))
-
-        report, preview, metrics_json = run_with_cpu_fallback(_work, device=dev, label="MiniMaxH3_ColorQC")
-        # L9.633: Neon's Pin A / Diff B panel reads the metrics straight from the run (outputs unchanged)
-        return io.NodeOutput(report, preview, metrics_json, ui={"mmx_color_qc": [metrics_json]})
+        return measure(images, reference)
