@@ -11,7 +11,6 @@ this node: its jobs run through it (task "window job"), and its routes are in mm
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 
 from comfy_api.latest import io
@@ -21,7 +20,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils.h3_writer import capture as C  # noqa: E402
-from mmx_utils.h3_writer import catalog, guides, jobs, media, pipeline, service  # noqa: E402, F401
+from mmx_utils.h3_writer import catalog, guides, jobs, judging, media, pipeline, service  # noqa: E402, F401
 from mmx_utils.h3_writer import brief_json as BJ  # noqa: E402
 from mmx_utils.h3_writer import downloads as dl  # noqa: E402
 from mmx_utils.h3_writer import judge as J  # noqa: E402
@@ -38,9 +37,8 @@ from mmx_utils.h3_writer.providers import (  # noqa: E402
     TEMPLATE,
     open_provider,
 )
-from mmx_utils.h3_writer.service import DEFAULT_NEGATIVE  # noqa: E402
-from mmx_utils.h3_writer.service import settings_for as _settings  # noqa: E402
-from mmx_utils.llm_http import OFFLINE_ENV, OLLAMA, offline, pasted_key_note, scrub  # noqa: E402
+from mmx_utils.h3_writer.service import settings_for as _settings  # noqa: E402, F401 - read by others under this name
+from mmx_utils.llm_http import OLLAMA, pasted_key_note  # noqa: E402
 
 _LLM = [p for p in PROVIDERS if p not in (TEMPLATE, CORE_CLIP)]
 _GEN = _LLM + [CORE_CLIP]          # every provider that generates text (core_clip has no model_id / downloads)
@@ -304,7 +302,6 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 output_format=JP.TEXT, prompt_structure=BJ.DIRECT, clip=None,
                 audit_conditioning=None, judge_passes=J.ONE_PASS, judge_with_references=False,
                 video_role=LG.AUTO, trigger_line="", free_vram_first=True, window_job="") -> io.NodeOutput:
-        t0 = time.perf_counter()
         notes: list[str] = []
         pasted = pasted_key_note(api_key_env)
         try:
@@ -318,15 +315,6 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
             mode_for(mode)
             if pasted:
                 notes.append(pasted)
-            if task == J.JUDGE:
-                return cls._judge(provider, brief, judge_prompt, judge_frames, int(judge_samples), negative, model_preset,
-                                  model_id, base_url, api_key_env, timeout_s, retries, device, dtype, quantization,
-                                  trust_remote_code, gguf_gpu_layers, context_tokens, downloads, seed, max_tokens,
-                                  unload_after, t0, clip=clip, two_pass=judge_passes == J.TWO_PASS, notes=notes,
-                                  pictures=(images, images_2, images_3) if judge_with_references else (),
-                                  free_vram_first=bool(free_vram_first))
-            refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
-                                            int(video_samples), notes)
             request = service.Request(
                 mode=mode, brief=brief, duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, provider=provider,
                 model_preset=model_preset, model_id=model_id, base_url=base_url, api_key_env=api_key_env, device=device,
@@ -338,145 +326,18 @@ class MiniMaxH3_H3PromptWriter(io.ComfyNode):
                 output_format=output_format, prompt_structure=prompt_structure, clip=clip,
                 audit_conditioning=audit_conditioning, video_role=video_role, trigger_line=trigger_line,
                 free_vram_first=bool(free_vram_first))
-            done = service.write(request, refs, service.Hooks(_interrupt_check(), _node_id(), open_provider), notes)
+            hooks = service.Hooks(_interrupt_check(), _node_id(), open_provider)
+            if task == J.JUDGE:
+                ask = judging.JudgeRequest(request, judge_prompt, int(judge_samples), judge_passes == J.TWO_PASS)
+                pictures = (images, images_2, images_3) if judge_with_references else ()
+                said = judging.judge(ask, judge_frames, pictures, hooks, notes)
+                return _ui(io.NodeOutput(said.prompt, said.negative, said.report, said.judge_json, said.score, ""))
+            refs = media.collect_references(images, images_2, images_3, video, video_frames, video_frames_fps, audio,
+                                            int(video_samples), notes)
+            done = service.write(request, refs, hooks, notes)
             return _ui(io.NodeOutput(done.prompt, done.negative, done.report, "", J.NOT_RUN_SCORE, done.brief_json))
         except WriterError as e:
             raise RuntimeError("H3 Prompt Writer: " + e.message + (f" {pasted}" if pasted else "")) from None
-
-    @classmethod
-    def _judge(cls, provider, brief, judge_prompt, judge_frames, samples, negative, model_preset, model_id, base_url,
-               api_key_env, timeout_s, retries, device, dtype, quantization, trust_remote_code, gguf_gpu_layers,
-               context_tokens, downloads, seed, max_tokens, unload_after, t0, clip=None, two_pass=False,
-               pictures=(), free_vram_first=True, notes=()) -> io.NodeOutput:
-        """Judge adherence (L9.468). Local or explicitly chosen providers only; the node never re-queues itself."""
-        negative_out = negative.strip() or DEFAULT_NEGATIVE
-        prompt = (judge_prompt or "").strip() or (brief or "").strip()
-        head = f"H3 Prompt Writer - judge adherence - {provider}"
-        if provider == TEMPLATE:
-            raise WriterError("judge adherence needs a vision model: template (no LLM) cannot look at frames. Pick a "
-                              "local vision model (for example Qwen3-VL or Gemma 4 with huggingface transformers) "
-                              "or set task to 'write prompt'.")
-        if not prompt:
-            raise WriterError("judge adherence: judge_prompt and brief are both empty; connect the prompt that made "
-                              "the clip.")
-        clauses = J.split_clauses(prompt)
-        total = int(judge_frames.shape[0]) if judge_frames is not None and hasattr(judge_frames, "shape") else 0
-
-        def done(rep: dict, out_prompt: str, lines: list[str], secret: str = "") -> io.NodeOutput:
-            sc = rep.get("score")
-            lines = [head, *notes] + lines + [f"adherence: {rep['status'] if sc is None else f'{sc:.3f}'}"
-                                      + (f" - {rep['reason']}" if rep.get("reason") else ""),
-                                      f"time: {time.perf_counter() - t0:.2f} s"]
-            return _ui(io.NodeOutput(out_prompt, negative_out, "\n".join(scrub(x, secret) for x in lines),
-                                     scrub(J.dumps(rep), secret), J.NOT_RUN_SCORE if sc is None else float(sc), ""))
-
-        if total < 1:
-            return done(J.not_run("judge_frames is not connected or empty (zero frames)", clauses), prompt, [])
-        if not clauses:
-            return done(J.not_run("the prompt has no clause to check"), prompt, [])
-        if provider in HTTP_PROVIDERS and offline():
-            raise WriterError(f"{OFFLINE_ENV} is set (no network): {provider} is not used. Pick a local provider, or "
-                              f"unset {OFFLINE_ENV}.")
-        report: list[str] = []
-        progress = dl.Progress(_node_id(), report)
-        settings = _settings(provider, model_preset, model_id, base_url, api_key_env, timeout_s, retries, device,
-                             dtype, quantization, trust_remote_code, gguf_gpu_layers, context_tokens, downloads,
-                             clip=clip, make_room=service.room_maker(free_vram_first, progress, _interrupt_check()))
-        prov = open_provider(settings, progress)
-        secret = getattr(getattr(prov, "cfg", None), "key", "") or ""
-        try:
-            if hasattr(prov, "prefer_vision"):
-                prov.prefer_vision()
-            name = getattr(prov, "model", "") or getattr(prov, "name", provider)
-            if not prov.capabilities().get("images"):
-                why = prov.why_no_images() + ". " if hasattr(prov, "why_no_images") else ""
-                raise WriterError(f"judge adherence needs a vision model; {name} is text-only (it cannot take "
-                                  f"images). {why}Pick a vision model such as Qwen3-VL or Gemma 4.")
-            references = ([(p.ref, p.data) for p in media.collect_references(*pictures) if p.kind == "image"]
-                          if pictures else [])
-            if hasattr(prov, "prepare"):
-                prov.prepare(len(references) + (len(J.PASS_FRACTIONS["A"]) if two_pass else int(samples)), int(max_tokens))
-
-            def ask(idx: list[int], asked: list[dict]) -> dict:
-                jpegs = [media.image_to_jpeg(judge_frames[i])[0] for i in idx]
-                r = prov.complete(J.judge_messages(asked, prompt, jpegs, references, unsure=two_pass), temperature=0.0,
-                                  top_p=1.0, max_tokens=int(max_tokens), seed=int(seed),
-                                  check_interrupt=_interrupt_check())
-                got = J.parse_reply(r.get("text", ""), asked)
-                if got["status"] == J.NOT_RUN and r.get("problem"):
-                    got["reason"] = r["problem"]
-                elif r.get("finish_reason") == "length" and got["status"] == J.NOT_RUN:
-                    got["reason"] = "the judge reply was cut off at max_tokens: raise it; " + got["reason"]
-                return got
-
-            extra: dict = {}
-            pass_lines: list[str] = []
-            if two_pass:
-                idx, parsed, extra, pass_lines = _judge_two_pass(ask, total, clauses)
-            else:
-                idx = J.sample_indices(total, samples)
-                parsed = ask(idx, clauses)
-            closing, prov = prov, None                  # released before the report, so the report can say so
-            released = service.release(closing, unload_after)
-            if references:
-                extra["reference_pictures"] = [label for label, _ in references]
-                pass_lines.append(f"reference pictures shown to the judge: {', '.join(extra['reference_pictures'])}")
-            sc = J.score(clauses, parsed["verdicts"], unsure_fails=two_pass) if parsed["status"] == "ok" else None
-            out_prompt, source = (J.repaired_prompt(prompt, clauses, parsed["verdicts"], parsed["suggestion"],
-                                                    unsure_fails=two_pass)
-                                  if sc is not None else (prompt, "not repaired (NOT RUN)"))
-            rep = J.report(clauses, parsed, sc, judge_model=str(name), frames=len(idx), total_frames=total,
-                           source=source, unsure_fails=two_pass, extra=extra)
-            lines = report + [f"frames: {len(idx)} of {total} ({'two passes' if two_pass else 'evenly sampled'}: {idx})",
-                              f"clauses: {len(clauses)} ({sum(1 for c in clauses if c['low_confidence'])} "
-                              f"low-confidence, not scored)",
-                              f"repaired prompt: {source}"] + pass_lines + rep["notes"]
-            if rep["retention_marker"]:
-                lines.append(f"delivered retention: {rep['retention_marker']}")
-            lines += ["http: " + x for x in getattr(closing, "log", [])]
-            if released:
-                lines.append("prompt model: " + released)
-            return done(rep, out_prompt, lines, secret)
-        except WriterError as e:
-            raise WriterError(scrub(e.message, secret)) from None
-        finally:
-            if prov is not None:                        # an error or Stop on the way
-                service.release(prov, unload_after)
-
-
-def _judge_two_pass(ask, total: int, clauses: list) -> tuple[list[int], dict, dict, list[str]]:
-    """L9.680: pass A, pass B on other frames, pass C only for the clauses they disagree on.
-    (frames used, merged reply, extra report keys, report lines)."""
-    idx = J.pass_indices(total)
-    a = ask(idx["A"], clauses)
-    b = ask(idx["B"], clauses) if idx["B"] else {"status": J.NOT_RUN, "reason": "the clip is too short for a second "
-                                                 "set of frames", "verdicts": {}, "suggestion": ""}
-    used = idx["A"] + idx["B"]
-    extra = {"passes": 2, "stability": None}
-    good = [p for p in (a, b) if p["status"] == "ok"]
-    if len(good) < 2:                       # one usable pass is a plain one-pass result, and it says so
-        out = good[0] if good else a
-        why = (b if a["status"] == "ok" else a)["reason"]
-        return used, out, {**extra, "passes": len(good)}, [f"two-pass audit: only {len(good)} usable pass ({why}); "
-                                                           f"stability was not measured"]
-    split = J.disagreements(clauses, a["verdicts"], b["verdicts"])
-    c: dict = {}
-    third = "no clause was disputed"
-    if split and not idx["C"]:
-        third = f"{len(split)} disputed clause(s) stay unsure: the clip is too short for a third look"
-    elif split:
-        reply = ask(idx["C"], split)
-        c, used = reply["verdicts"], used + idx["C"]
-        if c:
-            extra["passes"] = 3
-            third = f"{len(c)} of {len(split)} disputed clause(s) judged a third time"
-        else:
-            third = f"{len(split)} disputed clause(s) stay unsure: the third look gave no usable verdict ({reply['reason']})"
-    verdicts, extra["stability"] = J.merge_passes(clauses, a["verdicts"], b["verdicts"], c)
-    extra["tie_break_clauses"] = [x["id"] for x in split]
-    return used, {"status": "ok", "reason": "", "verdicts": verdicts, "suggestion": a["suggestion"] or b["suggestion"]}, \
-        extra, [f"two-pass audit: stability {extra['stability']} ({third}); a score "
-                f"difference smaller than 1 - stability is judge noise"]
 
 
 try:
