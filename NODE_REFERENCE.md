@@ -768,6 +768,7 @@ Keyframes AND references in one conditioning. Keyframes (first/last frame) occup
 | `reference_strength` | `FLOAT` | default `1.0`, range 0.01…1.0, step 0.01 | EXPERIMENTAL, not GPU-verified. 1.0 = unchanged (nothing is written). Below 1 mixes noise into the visual condition latents through core's minimax_visual_cond_noise_aug (aug = 0.999 x strength), so references steer less. GLOBAL: the first/last frame keyframes are weakened too, and those rows also get a lower timestep label. It can only weaken, never boost. A later H3 Split Upscale with temporal anchors overrides it on chunks after the first and warns. |
 | `guide_video_0` | `IMAGE` |  | Aligned-guide CLIP context video (<Video 1> in Qwen ONLY — no duplicate sidecar video reference latent). Pair with H3 Multi Guide (guide_0 + until_step_0) for pure denoise=1.0 VFX Edit FFP, Head Swap, and GNM Face Motion without needing BFSNodes. |
 | `clip_video_fps` | `FLOAT` | default `4.0`, range 0.5…24.0, step 0.5 | Sampling rate (fps) sent to Qwen3-VL CLIP for guide_video_0 only (default 4.0 fps captures fast lip/expression beats cleanly without extra DiT tokens). |
+| `use_on_frames` | `STRING` | default `""`, advanced | Use this prompt and its references only on these output frames, for example `5-42, 52-85`. Empty: all frames. Start with `not` for every other frame. Use two of these nodes and join them with Conditioning Combine. Frames are rounded out to H3's groups of 1 or 4. Two nodes sample about twice as slowly. |
 
 **Outputs**
 

@@ -46,6 +46,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from mmx_utils import h3_geometry as geo
+from mmx_utils.cond_frames import latent_rows, packed_mask
 from mmx_utils.reference_prep import (
     CANVAS_MULTIPLE,
     LATENT_STRIDE,
@@ -245,6 +246,14 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                     tooltip="Sampling rate (fps) sent to Qwen3-VL CLIP for guide_video_0 only (default 4.0 fps "
                             "captures fast lip/expression beats cleanly without extra DiT tokens).",
                     extra_dict={"c2c_section": "References"}),
+                io.String.Input(
+                    "use_on_frames", default="", optional=True, advanced=True,
+                    tooltip="Use this prompt and its references only on these output frames, for example 5-42, 52-85. "
+                            "Empty: all frames. Start with 'not' for every other frame. Use two of these nodes, one "
+                            "with the frames and one with 'not' and the same frames, and join them with Conditioning "
+                            "Combine. Frames are rounded out to H3's groups of 1 or 4. Two nodes sample about twice "
+                            "as slowly.",
+                    extra_dict={"c2c_section": "References"}),
             ],
             outputs=[
                 io.Conditioning.Output(
@@ -268,7 +277,7 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                 ref_images=None, ref_videos=None, ref_video_audios=None,
                 ref_audios=None, ref_video_fit=REF_VIDEO_FITS[0],
                 image_batches=IMAGE_BATCHES[0], reference_strength=1.0,
-                guide_video_0=None, clip_video_fps=4.0) -> io.NodeOutput:
+                guide_video_0=None, clip_video_fps=4.0, use_on_frames="") -> io.NodeOutput:
         if _IMPORT_ERROR is not None:
             raise RuntimeError(
                 "H3 Image + Reference to Video needs ComfyUI's built-in MiniMax "
@@ -286,6 +295,10 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
         visual_aug = reference_strength_to_aug(reference_strength, core_visual_cond_aug())
 
         latent, frame_count = _empty_av_latent(width, height, length)
+        frame_mask, frame_rows = None, []
+        if (use_on_frames or "").strip():  # checked before any encode, so a typo fails at once
+            video_part, audio_part = latent["samples"].unbind()
+            frame_mask, frame_rows = packed_mask(use_on_frames, frame_count, video_part.shape, audio_part.shape)
 
         def _resize_float(t: torch.Tensor, tw: int, th: int, crop: str = "disabled") -> torch.Tensor:
             from mmx_utils.resample import common_upscale_float
@@ -488,6 +501,9 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
                                                    f"(reference_strength={float(reference_strength):g})")
         if payload:
             cond = node_helpers.conditioning_set_values(cond, payload)
+        if frame_mask is not None:
+            cond = node_helpers.conditioning_set_values(cond, {"mask": frame_mask, "set_area_to_bounds": False,
+                                                               "mask_strength": 1.0})
 
         report = describe(len(keyframes), n_images, n_videos, n_audios,
                           ref_image_size, int(length), int(frame_count))
@@ -500,6 +516,10 @@ class MiniMaxH3_ImageAndReferenceToVideo(io.ComfyNode):
         if visual_aug is not None:
             report += "\n\nReference strength (L9.468, experimental):\n  " + reference_strength_note(
                 reference_strength, visual_aug, len(keyframes))
+        if frame_mask is not None:
+            spans = latent_rows(frame_count)
+            report += "\n\nUsed on frames:\n  " + (", ".join(
+                f"{spans[i][0]}-{spans[i][1]}" for i in frame_rows) or "none")
         return io.NodeOutput(cond, latent, report)
 
 
