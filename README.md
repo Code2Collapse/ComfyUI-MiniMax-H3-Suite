@@ -1,4 +1,6 @@
 # ComfyUI-MiniMaxSuite — H3 geometric spine + sampling guards
+> **Recent changes (2027-01-02).** **H3 QC**: every check, report and compare node of the Suite in one node. Pick a mode (picture, HDR, sound, before a render, files, job, benchmark) and only its inputs are shown. New: one verdict, one `on_fail` choice (report only / stop the run / block what follows), HDR clips are measured on a view made for measuring, lips are checked per face, and "hdr: range and detail" says whether a clip has real range (an 8-bit picture made brighter does not pass; it cannot tell captured light from generated light). **It is an output node: it runs at every queue together with everything before it, even when nothing is wired to its outputs, so a check can start a whole render. Bypass the node = off.** The 23 older nodes stay where they are and work as before; their panels are not on H3 QC yet, it shows a text report. H3 Job Commit now refuses a `qc_report` that is not a segment verdict. UNIT TESTED on CPU; the lip mode needs Google GNM and was only tested with a stand-in.
+
 > **Recent changes (2026-12-29, L9.685).** **H3 Film Grain Match** and the grain in **H3 Plate Restore** now read the plate's grain on smooth areas only. Texture (stone, hair, cloth) was read as grain, so patches came back too grainy. On three real plates the added grain went from 2.0x, 2.3x and 1.2x the plate's own to 1.7x, 1.5x and 1.1x. Results look slightly less grainy than before; use `strength` to taste.
 
 > **Recent changes (2026-12-29, L9.420).** Small faces. **H3 Face Stitch Back** (and **H3 Stitch Back**): a large crop pasted into a small face is now filtered as it shrinks, so its fine detail no longer comes back several times too strong and shimmers; an edit lands within 0.05 px. **H3 Face Track + Crop**: the crop no longer lags behind a moving face at the first and last frames, and a face larger than the canvas is shrunk without aliasing. **H3 Face Stitch Back** has a new last output, `paste_mask`, for H3 Film Grain Match's `mask`.
@@ -77,6 +79,7 @@ Every node shows its stage, its run status and H3 errors in plain English. That 
 | **H3 HDR Roundtrip** (N16) | OCIO view↔scene with HDR tag propagation |
 | **H3 Hybrid HDR LoRA** | Apply extracted HDR LoRA to Ref2VA (constant strength, or sigma-scheduled in one run: experimental) |
 | **H3 Hybrid HDR Extract** | Extract LoRA from Ref2VA/FL2VA/Singularity triple on GPU box |
+| **H3 QC** | All checks, reports and comparisons in one node, by mode. Runs at every queue; bypass = off |
 | **H3 Color QC** | Hasler-Süsstrunk + luma DR + texture/flicker for Hybrid A/B |
 
 N1 is a **planner**, not a detector — wire `subject_mask` and/or `bboxes_json`.
