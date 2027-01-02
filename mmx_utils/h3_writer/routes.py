@@ -19,11 +19,12 @@ from urllib.parse import urlsplit
 
 from mmx_utils import llm_http as L
 
-from . import advice, jobs, lip_guide, ollama_life, pipeline, providers, service
+from . import advice, jobs, ollama_life, providers, service
 from . import capture as C
-from . import downloads as dl
+from . import options as O
 from .host import Host, is_ours
 from .modes import ASPECT_RATIOS, WriterError, mode_for
+from .options import MEDIA, OPTIONS, PROVIDERS, ROLES
 from .problems import Problem, from_writer
 from .providers import LOCAL
 
@@ -33,14 +34,6 @@ VERSION = 1
 EPOCH = secrets.token_hex(8)                    # new at every start: jobs and captures of an older one are gone
 MAX_BODY = 8 * 1024 ** 2
 REGISTERED: list[str] = []
-PROVIDERS = {"template": L.TEMPLATE, "ollama": L.OLLAMA, "openai_compatible": L.OPENAI_COMPAT, "openai": L.OPENAI,
-             "anthropic": L.ANTHROPIC, "gemini": L.GEMINI}
-MEDIA = {"send": pipeline.MEDIA_CHOICES[0], "no_audio": pipeline.MEDIA_CHOICES[1], "labels": pipeline.MEDIA_CHOICES[2]}
-ROLES = {"auto": lip_guide.AUTO, C.SOURCE_PLATE: lip_guide.SOURCE_PLATE, C.LIP_GUIDE: lip_guide.LIP_GUIDE}
-# option -> (type, least, most); the defaults are service.Request's own unless named here
-OPTIONS: dict[str, tuple] = {"temperature": (float, 0.0, 2.0), "max_tokens": (int, 256, 16384), "seed": (int, 0, 2 ** 31 - 1),
-                             "timeout_s": (float, 5, 1800), "retries": (int, 0, 3), "repair": (bool,),
-                             "unload_after": (bool,), "free_vram_first": (bool,)}
 
 
 # -- addresses ------------------------------------------------------------------------------------------------------
@@ -151,18 +144,6 @@ def _word(body: dict, key: str, default: str = "", most: int = 400) -> str:
     return v
 
 
-def _option(options: dict, key: str) -> Any:
-    kind, *limits = OPTIONS[key]
-    v = options[key]
-    if kind is bool:
-        if not isinstance(v, bool):
-            raise Problem("bad_request", f"options.{key} must be true or false.", key)
-        return v
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not limits[0] <= v <= limits[1]:
-        raise Problem("bad_request", f"options.{key} must be a number from {limits[0]} to {limits[1]}.", key)
-    return kind(v)
-
-
 def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = False) -> tuple[C.Capture, service.Request, list, str]:
     """(capture, writing request, references, LOCAL or the host that gets them). sure: see settle_model."""
     if not isinstance(body, dict):
@@ -183,7 +164,7 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     except WriterError as e:
         raise Problem("bad_request", e.message, "mode") from None
     role = _settle_role(cap, role, mode.key)
-    brief = _word(body, "brief", most=20_000)
+    brief = _word(body, "brief", most=O.TEXT_LIMITS["brief"])
     if need_brief and not brief.strip():
         raise Problem("empty_brief", "Write one line that says what should happen.", "brief")
     size = C.view(cap, host)["target"]
@@ -197,6 +178,8 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     unknown = set(options) - set(OPTIONS) if isinstance(options, dict) else {"options"}
     if unknown:
         raise Problem("bad_request", f"Unknown option: {sorted(unknown)[0]}. Known: {', '.join(OPTIONS)}.", "options")
+    chosen = {k: O.option(options, k) for k in options}
+    guides = O.GUIDES[chosen.pop("fetch_guides", False)]
     base_url = _word(body, "base_url").strip()
     if provider in providers.HTTP_PROVIDERS:
         check_address(base_url)
@@ -204,8 +187,8 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     req = service.Request(
         mode=mode.label, brief=brief, duration_seconds=float(seconds), aspect_ratio=ratio, provider=provider,
         model_id=model, base_url=base_url, api_key_env=_word(body, "api_key_env").strip(), media_to_model=sent,
-        video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=200), downloads=dl.DOWNLOAD_CHOICES[1],
-        negative=_word(body, "negative", most=4000), **{k: _option(options, k) for k in options})
+        video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=O.TEXT_LIMITS["trigger_line"]),
+        downloads=guides, negative=_word(body, "negative", most=O.TEXT_LIMITS["negative"]), **chosen)
     pictures = sent != MEDIA["labels"] and any(r.kind != "audio" for r in refs)
     return cap, req, refs, settle_model(req, pictures, sure)
 
@@ -266,9 +249,9 @@ def do_models(query: Any) -> dict:
 
 
 def do_plan(body: dict, host: Host) -> dict:
-    samples = body.get("video_samples", C.VIDEO_SAMPLES)
-    if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 24:
-        raise Problem("bad_request", "video_samples must be a whole number from 2 to 24.", "video_samples")
+    samples, (least, most) = body.get("video_samples", C.VIDEO_SAMPLES), O.VIDEO_SAMPLES
+    if isinstance(samples, bool) or not isinstance(samples, int) or not least <= samples <= most:
+        raise Problem("bad_request", f"video_samples must be a whole number from {least} to {most}.", "video_samples")
     out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host,
                  body.get("allow_no_target") is True)
     return {**out, "waiting_for": _ahead(host)}
@@ -321,7 +304,7 @@ def do_job(body: dict, host: Host) -> dict:
     if body.get("allow_stale") is not True:
         C.require_fresh(cap, graph, host)
     _need_consent(request, to, req, refs)
-    prompt, instruction = _word(body, "prompt", most=20_000), _word(body, "instruction", most=2000)
+    prompt, instruction = (_word(body, k, most=O.TEXT_LIMITS[k]) for k in ("prompt", "instruction"))
     if kind == "refine":
         if not prompt.strip() or not instruction.strip():
             raise Problem("bad_request", "Refine needs the current prompt and an instruction.",
@@ -451,6 +434,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
     async def status(request):
         return await off(do_status, host)
 
+    async def options(request):
+        return O.describe()
+
     async def models(request):
         return await off(do_models, dict(request.query))
 
@@ -497,7 +483,8 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return await off(do_unload, await _body(request), host)
 
     for method, path, call in (
-            ("get", "/status", status), ("get", "/models", models), ("post", "/capture/plan", plan),
+            ("get", "/status", status), ("get", "/options", options), ("get", "/models", models),
+            ("post", "/capture/plan", plan),
             ("get", "/capture/{id}", capture), ("get", "/capture/{id}/asset/{n}", asset),
             ("post", "/capture/{id}/queued", capture_queued), ("post", "/capture/{id}/cancel", capture_cancel),
             ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),

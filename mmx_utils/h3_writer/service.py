@@ -161,10 +161,11 @@ def prepare(req: Request, m: Mode, refs: list[media.Reference], texts: dict, bri
                           lip_guide, revise)
 
 
-def guide_texts(req: Request, m: Mode, report: list[str]) -> dict:
-    """The official guide(s) of the mode, or the built-in summary, as assembly.build wants them."""
+def guide_texts(req: Request, m: Mode, report: list[str], may_fetch: bool = True) -> dict:
+    """The official guide(s) of the mode, or the built-in summary, as assembly.build wants them. may_fetch False: only
+    what is on the disk, whatever the request says."""
     gdir = dl.guide_dir()
-    allow_fetch = dl.downloads_allowed(req.downloads)
+    allow_fetch = may_fetch and dl.downloads_allowed(req.downloads)
     guide_notes: list[str] = []
     base_text, base_src = guides.load_guide("base", gdir, allow_fetch, notes=guide_notes)
     ref_text, ref_src = (guides.load_guide("reference", gdir, allow_fetch, notes=guide_notes)
@@ -177,8 +178,8 @@ def guide_texts(req: Request, m: Mode, report: list[str]) -> dict:
 
 def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears: bool = False,
             revise: tuple[str, str] | None = None) -> tuple[dict[str, Any], list[str]]:
-    """(the conversation write() would send, report lines). Asks no model and loads nothing. sees / hears: what the
-    model takes. Marks each reference as sent or not."""
+    """(the conversation write() would send, report lines). Asks no model, loads and downloads nothing. sees / hears:
+    what the model takes. Marks each reference as sent or not."""
     notes: list[str] = []
     report: list[str] = []
     m, lips = resolve_mode(req, notes)
@@ -191,7 +192,7 @@ def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears:
         def capabilities():
             return {"images": sees, "audio": hears}
     send_visual, send_audio, media_notes = pipeline.media_plan(_Model, refs, req.media_to_model)
-    texts = guide_texts(req, m, report)
+    texts = guide_texts(req, m, report, may_fetch=False)
     return prepare(req, m, refs, texts, req.brief, lips, send_visual, send_audio, revise), report + notes + media_notes
 
 
