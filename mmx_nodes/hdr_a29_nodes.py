@@ -1108,11 +1108,9 @@ class MiniMaxH3_HDREvalReport(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_HDREvalReport",
-            display_name="DEPR · H3 HDR · Eval Report",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
-            description=("Replaced by H3 QC, mode 'hdr: against the true HDR'. "
-                         "Decoded HDR vs ground truth: luminance error in stops per brightness band (mean, p99, bias), "
+            display_name="H3 HDR · Eval Report",
+            category=CATEGORY,
+            description=("Decoded HDR vs ground truth: luminance error in stops per brightness band (mean, p99, bias), "
                          "worst channel, 8-bit rounding baseline and code-domain PSNR (the H3HDR-Test report)."),
             search_aliases=["hdr eval", "hdr report", "stop error"],
             inputs=[

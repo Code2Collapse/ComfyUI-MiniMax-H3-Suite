@@ -71,11 +71,9 @@ class MiniMaxH3_DriftQC(io.ComfyNode):
         return io.Schema(
             node_id="MiniMaxH3_DriftQC",
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
-            display_name="DEPR · H3 Drift QC",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Drift QC",
+            category="MiniMax H3/QC",
             description=(
-                "Replaced by H3 QC, mode 'picture: background drift' or 'picture: lip sync'. "
                 "Measure pixel displacement OUTSIDE the edit mask only (RAFT-small, CPU). "
                 "Calibration gate: synthetic shifts 0/0.5/1/2 px should read within ±0.25 px."
             ),

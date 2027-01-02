@@ -20,11 +20,9 @@ class MiniMaxH3_EditValidator(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_EditValidator",
-            display_name="DEPR · H3 Edit Validator",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Edit Validator",
+            category="MiniMax H3/Authoring",
             description=(
-                "Replaced by H3 QC, mode 'before: prompt and notes'. "
                 "Pre-flight gate (#8): validates six-section prompt, pipeline_notes, "
                 "optional region_mask and drift_report. gate=False lists all issues; with on_fail = stop the "
                 "run it stops the queue instead."

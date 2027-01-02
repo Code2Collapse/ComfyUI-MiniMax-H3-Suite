@@ -28,14 +28,12 @@ class MiniMaxH3_SigmaInspector(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_SigmaInspector",
-            display_name="DEPR · H3 Sigma Inspector",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Sigma Inspector",
+            category="MiniMax H3/Sampling",
             # L8.02: a display node. Core sends a CACHED node's UI only for output nodes, so as a plain node the plot
             # stayed empty on every re-run of an unchanged graph (measured: docs/evidence/L8.02). It is cheap (no model).
             is_output_node=True,
             description=(
-                "Replaced by H3 QC, mode 'before: sigmas'. "
                 "Read-only debug table: per-step sigma_v, sigma_a, analytic dσa/dσv "
                 "(shift-invariant), finite-difference dσa/dσv (what the sampler steps), "
                 "and carry factor σv/σa. Wire BasicScheduler sigmas or leave sigmas "

@@ -21,11 +21,9 @@ class MiniMaxH3_QualityAB(io.ComfyNode):
         return io.Schema(
             node_id="MiniMaxH3_QualityAB",
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
-            display_name="DEPR · H3 Quality A/B",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Quality A/B",
+            category="MiniMax H3/QC",
             description=(
-                "Replaced by H3 QC, mode 'picture: A against B'. "
                 "A/B Quality Metric Lab: compares two H3 Color QC metrics_json outputs (A = baseline, B = candidate). "
                 "Per metric: A, B, delta, % change and a better / worse / neutral call in the direction that metric "
                 "is better in. B is only called 'richer' when colourfulness or chroma went up WITHOUT clipping, "

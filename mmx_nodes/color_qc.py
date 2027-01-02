@@ -52,11 +52,9 @@ class MiniMaxH3_ColorQC(io.ComfyNode):
         return io.Schema(
             node_id="MiniMaxH3_ColorQC",
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
-            display_name="DEPR · H3 Color QC",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Color QC",
+            category="MiniMax H3/QC",
             description=(
-                "Replaced by H3 QC, mode 'picture: look'. "
                 "Score a decoded clip for Hybrid HDR A/B: Hasler-Süsstrunk colourfulness "
                 "(display sRGB 0-255), linear luma DR, clipped highlight fraction, headroom, "
                 "texture energy, temporal flicker, and optional Oklab distance to a reference. Also per frame: "

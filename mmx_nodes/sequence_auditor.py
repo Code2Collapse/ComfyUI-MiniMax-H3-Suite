@@ -127,11 +127,9 @@ class MiniMaxH3_SequenceAuditor(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_SequenceAuditor",
-            display_name="DEPR · H3 Sequence Auditor",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
+            display_name="H3 Sequence Auditor",
+            category="MiniMax H3/Media",
             description=(
-                "Replaced by H3 QC, mode 'files: image sequence'. "
                 "Checks an image sequence before anything renders from it: missing frames, duplicates, unreadable or "
                 "empty files and frames of another size, against an expected range and size. Reads only file headers; "
                 "a few frames are decoded for the contact sheet."

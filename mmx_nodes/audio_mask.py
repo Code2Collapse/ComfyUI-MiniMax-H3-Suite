@@ -185,11 +185,9 @@ class MiniMaxH3_AudioMaskDebug(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3_AudioMaskDebug",
-            display_name="DEPR · H3 Audio Mask Debug",
-            category="MiniMax H3/DEPR/QC",
-            is_deprecated=True,
-            description="Replaced by H3 QC, mode 'before: audio mask'. "
-                        "Report which audio time ranges the latent's noise mask keeps (0.0) and generates (1.0). Accepts a joint AV latent or an audio latent alone; route the string to a Preview Any node.",
+            display_name="H3 Audio Mask Debug",
+            category=CATEGORY,
+            description="Report which audio time ranges the latent's noise mask keeps (0.0) and generates (1.0). Accepts a joint AV latent or an audio latent alone; route the string to a Preview Any node.",
             inputs=[
                 io.Latent.Input("latent", tooltip="Joint AV latent or audio latent whose audio noise mask is read "
                                                   "(not changed)."),
