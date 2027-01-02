@@ -135,6 +135,7 @@ def merge_detections(found: list[tuple[Any, list[dict]]], width: int, height: in
     scores are, so the box does not flip from frame to frame. Boxes with NaN or without area are left out."""
     todo = []
     for tile, dets in found:
+        _stop_check()
         view = (0, 0, int(width), int(height)) if tile is None else tuple(int(v) for v in tile)
         for d in dets:
             box = ST._xyxy(d)
@@ -673,6 +674,7 @@ def paste_face(done: torch.Tensor, given: torch.Tensor, made: torch.Tensor, boxe
     info.update(steadied or {})
     outside = 0.0
     for k, (r, b, (x0, y0)) in enumerate(zip(rects, local, corner)):
+        _stop_check()
         ledger[k]["box"] = list(r)
         box = np.s_[b["y"]:b["y"] + r[3], b["x"]:b["x"] + r[2]]
         area = done[k, y0:y0 + h, x0:x0 + w]
