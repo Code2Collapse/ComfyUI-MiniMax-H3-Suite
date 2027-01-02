@@ -14,6 +14,7 @@
 import { app, api } from "./shared.js";
 import { ensureStyles } from "./c2c_ui/theme.js";
 import { WRITER_STYLE_ID, WRITER_STUDIO_CSS } from "./mmx_h3_writer_styles.js";
+import { createIcon } from "./mmx_h3_writer_icons.js";
 import {
     createPromptHighlighter,
     findRefTagAtOffset,
@@ -22,6 +23,8 @@ import {
 import {
     WRITER_ROUTE_PREFIX,
     WRITER_MODES,
+    WRITER_MODE_GROUPS,
+    OFFICIAL_GUIDES,
     WRITER_PROVIDERS,
     WRITER_MEDIA_OPTIONS,
     isLikelySecretKey,
@@ -46,6 +49,7 @@ import {
     canRunNowLane,
     formatTargetOptionLabel,
     formatApplyButtonLabel,
+    formatCardCaption,
     clampFabPosition,
     targetSyncStatus,
 } from "./mmx_h3_writer_core.js";
@@ -336,7 +340,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     const highlighter = createPromptHighlighter(document, "mmx-hw-hl");
 
-    // ── Header ───────────────────────────────────────────────────────────────────────────
+    // ── Header (56px studio bar with custom Target Picker, Guides, Settings & 16px icons) ─
     const hdr = document.createElement("div");
     hdr.className = "mmx-hw__hdr";
 
@@ -352,61 +356,145 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     titleEl.textContent = "H3 Prompt Writer";
     brand.append(brandMark, titleEl);
 
+    // Custom styled Target Picker (replaces raw browser <select>)
     const targetWrap = document.createElement("div");
-    targetWrap.className = "mmx-hw__target-wrap";
+    targetWrap.className = "mmx-hw__picker-wrap";
+    const targetBtn = document.createElement("button");
+    targetBtn.type = "button";
+    targetBtn.className = "mmx-hw__target-btn";
+    targetBtn.dataset.action = "target-picker";
+    targetBtn.setAttribute("aria-haspopup", "listbox");
+    targetBtn.setAttribute("aria-expanded", "false");
     const syncDot = document.createElement("span");
     syncDot.className = "mmx-hw__sync-dot";
-    syncDot.title = "Target widget sync status";
-    const targetSel = document.createElement("select");
-    targetSel.className = "mmx-hw__select";
-    targetSel.setAttribute("aria-label", "Target prompt box");
-    targetWrap.append(syncDot, targetSel);
+    const targetBtnLbl = document.createElement("span");
+    targetBtnLbl.className = "mmx-hw__target-btn-lbl";
+    targetBtnLbl.textContent = "No prompt box";
+    const syncTag = document.createElement("span");
+    syncTag.className = "mmx-hw__sync-tag";
+    syncTag.textContent = "";
+    syncTag.style.display = "none";
+    targetBtn.append(syncDot, targetBtnLbl, syncTag, createIcon("chevron", 14));
+    const targetMenu = document.createElement("div");
+    targetMenu.className = "mmx-hw__menu";
+    targetMenu.setAttribute("role", "listbox");
+    targetMenu.hidden = true;
+    targetWrap.append(targetBtn, targetMenu);
 
     const btnPull = document.createElement("button");
     btnPull.type = "button";
     btnPull.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
-    btnPull.textContent = "Pull workflow";
+    btnPull.append(createIcon("pull", 15), document.createTextNode("Pull workflow"));
     btnPull.title = "Read connected references and shot settings from the active workflow";
     hdrLeft.append(brand, targetWrap, btnPull);
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "mmx-hw__hdr-right";
+
+    // Official Guides dropdown
+    const guidesWrap = document.createElement("div");
+    guidesWrap.className = "mmx-hw__picker-wrap";
+    const btnGuides = document.createElement("button");
+    btnGuides.type = "button";
+    btnGuides.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnGuides.dataset.action = "guides";
+    btnGuides.setAttribute("aria-expanded", "false");
+    btnGuides.append(createIcon("book", 15), document.createTextNode("Official guides"), createIcon("chevron", 13));
+    const guidesMenu = document.createElement("div");
+    guidesMenu.className = "mmx-hw__menu mmx-hw__menu--right";
+    guidesMenu.hidden = true;
+    for (const g of OFFICIAL_GUIDES) {
+        const a = document.createElement("a");
+        a.className = "mmx-hw__menu-item";
+        a.href = g.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        const main = document.createElement("div");
+        main.className = "mmx-hw__menu-item-main";
+        const st = document.createElement("strong");
+        st.textContent = g.title;
+        const sm = document.createElement("small");
+        sm.textContent = g.modes;
+        main.append(st, sm);
+        a.append(main, createIcon("external", 14));
+        guidesMenu.appendChild(a);
+    }
+    guidesWrap.append(btnGuides, guidesMenu);
+
+    // Settings popover button
+    const settingsWrap = document.createElement("div");
+    settingsWrap.className = "mmx-hw__picker-wrap";
+    const btnSettings = document.createElement("button");
+    btnSettings.type = "button";
+    btnSettings.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnSettings.dataset.action = "settings";
+    btnSettings.setAttribute("aria-expanded", "false");
+    btnSettings.append(createIcon("settings", 15), document.createTextNode("Settings"));
+    const settingsMenu = document.createElement("div");
+    settingsMenu.className = "mmx-hw__menu mmx-hw__menu--right mmx-hw__settings-pop";
+    settingsMenu.hidden = true;
+    const settingsTitle = document.createElement("div");
+    settingsTitle.className = "mmx-hw__kicker";
+    settingsTitle.textContent = "Studio & Model Settings";
+    const settingsHost = document.createElement("div");
+    settingsHost.style.display = "flex";
+    settingsHost.style.flexDirection = "column";
+    settingsHost.style.gap = "9px";
+    settingsMenu.append(settingsTitle, settingsHost);
+    settingsWrap.append(btnSettings, settingsMenu);
+
+    // Uniform 32px icon window controls
     const btnShade = document.createElement("button");
     btnShade.type = "button";
-    btnShade.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
-    btnShade.textContent = "Shade";
+    btnShade.className = "mmx-hw__icon-btn";
+    btnShade.setAttribute("aria-label", "Collapse window");
+    btnShade.title = "Collapse window";
+    btnShade.appendChild(createIcon("shade", 16));
+
     const btnMax = document.createElement("button");
     btnMax.type = "button";
-    btnMax.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
-    btnMax.textContent = "Max";
+    btnMax.className = "mmx-hw__icon-btn";
+    btnMax.setAttribute("aria-label", "Maximize window");
+    btnMax.title = "Maximize window";
+    btnMax.appendChild(createIcon("maximize", 15));
+
     const btnClose = document.createElement("button");
     btnClose.type = "button";
-    btnClose.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
-    btnClose.textContent = "×";
+    btnClose.className = "mmx-hw__icon-btn";
     btnClose.setAttribute("aria-label", "Close");
     btnClose.title = "Close (Esc)";
-    hdrRight.append(btnShade, btnMax, btnClose);
+    btnClose.appendChild(createIcon("close", 16));
+
+    hdrRight.append(guidesWrap, settingsWrap, btnShade, btnMax, btnClose);
     hdr.append(hdrLeft, hdrRight);
 
-    // ── Unified Sub-Toolbar: Mode Tabs (left) + Output Header (right) ────────────────────
+    // ── Unified Sub-Toolbar (48px): Grouped Mode Tabs (left) + Output Header (right) ─────
     const subBar = document.createElement("div");
     subBar.className = "mmx-hw__subbar";
     const modeBar = document.createElement("div");
     modeBar.className = "mmx-hw__modes";
     modeBar.setAttribute("role", "tablist");
     const modeButtons = new Map();
-    for (const m of WRITER_MODES) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "mmx-hw__mode-tab";
-        b.setAttribute("role", "tab");
-        b.dataset.mode = m;
-        b.textContent = MODE_LABELS[m] || m;
-        b.setAttribute("aria-selected", String(m === state.mode));
-        b.onclick = () => switchMode(m);
-        modeButtons.set(m, b);
-        modeBar.appendChild(b);
-    }
+    WRITER_MODE_GROUPS.forEach((group, gIdx) => {
+        if (gIdx > 0) {
+            const div = document.createElement("span");
+            div.className = "mmx-hw__mode-divider";
+            div.setAttribute("aria-hidden", "true");
+            modeBar.appendChild(div);
+        }
+        for (const m of group) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "mmx-hw__mode-tab";
+            b.setAttribute("role", "tab");
+            b.dataset.mode = m;
+            b.textContent = MODE_LABELS[m] || m;
+            b.setAttribute("aria-selected", String(m === state.mode));
+            b.onclick = () => switchMode(m);
+            modeButtons.set(m, b);
+            modeBar.appendChild(b);
+        }
+    });
 
     const outBar = document.createElement("div");
     outBar.className = "mmx-hw__out-bar";
@@ -601,22 +689,25 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     ratioField.append(ratioLbl, ratioBtn, ratioMenu);
     controlsGrid.append(durField, ratioField);
 
-    // Creative Brief + Counter
+    // Creative Brief + Counter (flex-fills remaining vertical space in left pane)
     const briefField = document.createElement("div");
-    briefField.className = "mmx-hw__field";
+    briefField.className = "mmx-hw__brief-field";
     const briefTop = document.createElement("div");
     briefTop.className = "mmx-hw__field-top";
     const briefKicker = document.createElement("span");
     briefKicker.className = "mmx-hw__kicker";
     briefKicker.textContent = "Creative brief";
-    const briefCount = document.createElement("span");
-    briefCount.className = "mmx-hw__subcopy";
-    briefTop.append(briefKicker, briefCount);
+    const briefHint = document.createElement("span");
+    briefHint.className = "mmx-hw__subcopy";
+    briefHint.textContent = "Describe what should happen in the video";
+    briefTop.append(briefKicker, briefHint);
     const briefTa = document.createElement("textarea");
     briefTa.className = "mmx-hw__ta";
-    briefTa.rows = 3;
+    briefTa.rows = 4;
     briefTa.placeholder = "Describe what should happen in the video (e.g. Give <Subject 1> the simian mouth of <Picture 1> while preserving <Video 1> performance).";
     briefTa.value = state.brief;
+    const briefCount = document.createElement("div");
+    briefCount.className = "mmx-hw__brief-foot";
     const syncBriefCount = () => {
         briefCount.textContent = `${briefTa.value.length.toLocaleString()} / 2,000`;
     };
@@ -626,7 +717,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         syncBriefCount();
         persistMeta();
     };
-    briefField.append(briefTop, briefTa);
+    briefField.append(briefTop, briefTa, briefCount);
 
     // Collapsible Extra Prompt Options (Trigger, Negative, Video Samples)
     const extraDetails = document.createElement("details");
@@ -673,13 +764,16 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     extraBody.append(trigInp, negTa, samplesRow);
     extraDetails.append(extraSum, extraBody);
 
-    // Compact 1-row Collapsible Model & GPU Card
+    // Compact 1-row Collapsible Model & GPU Card (with 16px model icon)
     const modelCard = document.createElement("div");
     modelCard.className = "mmx-hw__model-card";
     const modelRowBtn = document.createElement("button");
     modelRowBtn.type = "button";
     modelRowBtn.className = "mmx-hw__model-row";
     modelRowBtn.setAttribute("aria-expanded", "false");
+    const modelIcoWrap = document.createElement("span");
+    modelIcoWrap.className = "mmx-hw__model-ico";
+    modelIcoWrap.appendChild(createIcon("model", 16));
     const modelRowMain = document.createElement("div");
     modelRowMain.className = "mmx-hw__model-row-main";
     const modelRowSub = document.createElement("span");
@@ -691,10 +785,9 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     modelRowRight.className = "mmx-hw__row";
     const privacyPill = document.createElement("span");
     privacyPill.className = "mmx-hw__pill";
-    const modelChevron = document.createElement("span");
-    modelChevron.textContent = "▾";
+    const modelChevron = createIcon("chevron", 15);
     modelRowRight.append(privacyPill, modelChevron);
-    modelRowBtn.append(modelRowMain, modelRowRight);
+    modelRowBtn.append(modelIcoWrap, modelRowMain, modelRowRight);
 
     const modelDrawer = document.createElement("div");
     modelDrawer.className = "mmx-hw__model-drawer";
@@ -849,13 +942,46 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         state.modelDrawerOpen = forceOpen === null ? !state.modelDrawerOpen : Boolean(forceOpen);
         modelDrawer.hidden = !state.modelDrawerOpen;
         modelRowBtn.setAttribute("aria-expanded", String(state.modelDrawerOpen));
-        modelChevron.textContent = state.modelDrawerOpen ? "▴" : "▾";
+        modelChevron.style.transform = state.modelDrawerOpen ? "rotate(180deg)" : "";
         if (state.modelDrawerOpen) {
             fetchKeys();
             if (!state.modelsData) fetchModels();
         }
     };
     modelRowBtn.onclick = () => toggleModelDrawer();
+
+    // Populate Settings popover with quick settings summary + open-model-drawer shortcut & key status
+    const settingsNote = document.createElement("div");
+    settingsNote.className = "mmx-hw__subcopy";
+    settingsNote.textContent = "Configure provider, server URL, API key env var, or sampling options.";
+    const settingsOpenModel = document.createElement("button");
+    settingsOpenModel.type = "button";
+    settingsOpenModel.className = "mmx-hw__btn mmx-hw__btn--sm";
+    settingsOpenModel.append(createIcon("model", 15), document.createTextNode("Open model & GPU settings"));
+    settingsOpenModel.onclick = () => {
+        closeAllMenus();
+        toggleModelDrawer(true);
+        modelCard.scrollIntoView?.({ block: "nearest" });
+    };
+    const settingsOpenExtra = document.createElement("button");
+    settingsOpenExtra.type = "button";
+    settingsOpenExtra.className = "mmx-hw__btn mmx-hw__btn--sm";
+    settingsOpenExtra.append(createIcon("settings", 15), document.createTextNode("Trigger line, negative & keyframes"));
+    settingsOpenExtra.onclick = () => {
+        closeAllMenus();
+        extraDetails.open = true;
+        extraDetails.scrollIntoView?.({ block: "nearest" });
+    };
+    const settingsResetFab = document.createElement("button");
+    settingsResetFab.type = "button";
+    settingsResetFab.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    settingsResetFab.textContent = "Reset floating button position";
+    settingsResetFab.onclick = () => {
+        try { localStorage.removeItem(FAB_PREF_KEY); } catch (_e) { /* ignore */ }
+        window.dispatchEvent(new Event("resize"));
+        closeAllMenus();
+    };
+    settingsHost.append(settingsNote, settingsOpenModel, settingsOpenExtra, settingsResetFab);
 
     paneLeft.append(
         mediaSecHdr,
@@ -927,7 +1053,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     const btnToggleRefine = document.createElement("button");
     btnToggleRefine.type = "button";
     btnToggleRefine.className = "mmx-hw__btn mmx-hw__btn--sm";
-    btnToggleRefine.textContent = "Refine";
+    btnToggleRefine.append(createIcon("refine", 15), document.createTextNode("Refine"));
     const btnRestoreRefine = document.createElement("button");
     btnRestoreRefine.type = "button";
     btnRestoreRefine.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
@@ -943,11 +1069,11 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     const btnCopyP = document.createElement("button");
     btnCopyP.type = "button";
     btnCopyP.className = "mmx-hw__btn mmx-hw__btn--sm";
-    btnCopyP.textContent = "Copy prompt";
+    btnCopyP.append(createIcon("copy", 15), document.createTextNode("Copy prompt"));
     const btnCopyN = document.createElement("button");
     btnCopyN.type = "button";
     btnCopyN.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
-    btnCopyN.textContent = "Copy negative";
+    btnCopyN.append(createIcon("copy", 14), document.createTextNode("Copy negative"));
     refineRight.append(btnCopyP, btnCopyN);
     refineControlsRow.append(refineLeft, refineRight);
 
@@ -967,11 +1093,17 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     paneRight.append(chipsBar, editorWrap, seesPane, metaStrip, dynNote, refineControlsRow, refineBar);
 
-    // ── Footer Bar ───────────────────────────────────────────────────────────────────────
+    // ── Footer Bar (58px: Free ComfyUI VRAM + plain status left | Undo + Apply + Generate right)
     const ftr = document.createElement("div");
     ftr.className = "mmx-hw__ftr";
     const ftrLeft = document.createElement("div");
     ftrLeft.className = "mmx-hw__ftr-left";
+    const btnFreeVram = document.createElement("button");
+    btnFreeVram.type = "button";
+    btnFreeVram.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnFreeVram.dataset.action = "free-vram";
+    btnFreeVram.append(createIcon("vram", 15), document.createTextNode("Free ComfyUI VRAM"));
+    btnFreeVram.title = "Unload ComfyUI models from GPU memory (POST /free)";
     const btnUnload = document.createElement("button");
     btnUnload.type = "button";
     btnUnload.className = "mmx-hw__btn mmx-hw__btn--sm";
@@ -983,7 +1115,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     const lanePill = document.createElement("span");
     lanePill.className = "mmx-hw__pill";
     lanePill.style.display = "none";
-    ftrLeft.append(btnUnload, queuePill, lanePill);
+    ftrLeft.append(btnFreeVram, btnUnload, queuePill, lanePill);
 
     const ftrRight = document.createElement("div");
     ftrRight.className = "mmx-hw__ftr-right";
@@ -991,19 +1123,21 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnUndo.type = "button";
     btnUndo.className = "mmx-hw__btn mmx-hw__btn--ghost";
     btnUndo.dataset.action = "undo";
-    btnUndo.textContent = "Undo";
+    btnUndo.append(createIcon("undo", 15), document.createTextNode("Undo"));
     btnUndo.disabled = true;
     btnUndo.style.display = "none";
     const btnApply = document.createElement("button");
     btnApply.type = "button";
-    btnApply.className = "mmx-hw__btn mmx-hw__btn--accent-soft";
+    btnApply.className = "mmx-hw__btn mmx-hw__btn--lg mmx-hw__btn--accent-soft";
     btnApply.dataset.action = "apply";
-    btnApply.textContent = "Apply";
+    const btnApplyLbl = document.createElement("span");
+    btnApplyLbl.textContent = "Apply";
+    btnApply.append(createIcon("check", 16), btnApplyLbl);
     const btnGenerate = document.createElement("button");
     btnGenerate.type = "button";
-    btnGenerate.className = "mmx-hw__btn mmx-hw__btn--primary";
+    btnGenerate.className = "mmx-hw__btn mmx-hw__btn--lg mmx-hw__btn--primary";
     btnGenerate.dataset.action = "generate";
-    btnGenerate.textContent = "Generate prompt";
+    btnGenerate.append(createIcon("generate", 16), document.createTextNode("Generate prompt"));
     ftrRight.append(btnUndo, btnApply, btnGenerate);
     ftr.append(ftrLeft, ftrRight);
 
@@ -1012,13 +1146,56 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     win.append(hdr, subBar, bannerStack, body, ftr, resizeHandle);
 
-    // Prevent canvas shortcuts while interacting inside window
-    win.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+    function closeAllMenus() {
+        targetMenu.hidden = true;
+        targetBtn.setAttribute("aria-expanded", "false");
+        guidesMenu.hidden = true;
+        btnGuides.setAttribute("aria-expanded", "false");
+        settingsMenu.hidden = true;
+        btnSettings.setAttribute("aria-expanded", "false");
+        ratioMenu.hidden = true;
+        ratioBtn.setAttribute("aria-expanded", "false");
+        for (const cm of win.querySelectorAll(".mmx-hw__card-menu")) cm.hidden = true;
+    }
+
+    targetBtn.onclick = (e) => {
+        e.stopPropagation();
+        const next = targetMenu.hidden;
+        closeAllMenus();
+        if (next) {
+            renderTargets();
+            targetMenu.hidden = false;
+            targetBtn.setAttribute("aria-expanded", "true");
+        }
+    };
+    btnGuides.onclick = (e) => {
+        e.stopPropagation();
+        const next = guidesMenu.hidden;
+        closeAllMenus();
+        guidesMenu.hidden = !next;
+        btnGuides.setAttribute("aria-expanded", String(next));
+    };
+    btnSettings.onclick = (e) => {
+        e.stopPropagation();
+        const next = settingsMenu.hidden;
+        closeAllMenus();
+        settingsMenu.hidden = !next;
+        btnSettings.setAttribute("aria-expanded", String(next));
+    };
+
+    // Prevent canvas shortcuts while interacting inside window & close popovers on outside click
+    win.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        if (!e.target.closest(".mmx-hw__picker-wrap, .mmx-hw__choice, .mmx-hw__card-more, .mmx-hw__card-menu")) {
+            closeAllMenus();
+        }
+    });
     win.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
-            if (!ratioMenu.hidden) {
-                ratioMenu.hidden = true;
-                ratioBtn.setAttribute("aria-expanded", "false");
+            const anyOpen = !ratioMenu.hidden || !targetMenu.hidden || !guidesMenu.hidden || !settingsMenu.hidden
+                || Array.from(win.querySelectorAll(".mmx-hw__card-menu")).some((m) => !m.hidden);
+            if (anyOpen) {
+                closeAllMenus();
                 e.stopPropagation();
                 return;
             }
@@ -1073,14 +1250,20 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     btnShade.onclick = () => {
         shaded = !shaded;
-        btnShade.textContent = shaded ? "Unshade" : "Shade";
+        btnShade.textContent = "";
+        btnShade.appendChild(createIcon(shaded ? "unshade" : "shade", 16));
+        btnShade.setAttribute("aria-label", shaded ? "Expand window" : "Collapse window");
+        btnShade.title = shaded ? "Expand window" : "Collapse window";
         applyRect();
     };
     btnMax.onclick = () => {
         maximized = !maximized;
         if (maximized) preMaxRect = { ...rect };
         else if (preMaxRect) rect = preMaxRect;
-        btnMax.textContent = maximized ? "Restore" : "Max";
+        btnMax.textContent = "";
+        btnMax.appendChild(createIcon(maximized ? "restore" : "maximize", 15));
+        btnMax.setAttribute("aria-label", maximized ? "Restore window size" : "Maximize window");
+        btnMax.title = maximized ? "Restore window size" : "Maximize window";
         applyRect();
     };
 
@@ -1186,17 +1369,29 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         btnCopyP.disabled = empty;
         const status = targetSyncStatus(app.rootGraph || app.graph, state.target, promptTa.value);
         syncDot.dataset.state = status;
+        syncTag.dataset.state = status;
+        if (status === "synced") {
+            syncTag.textContent = "Synced";
+            syncTag.style.display = "";
+        } else if (status === "dirty") {
+            syncTag.textContent = "Modified";
+            syncTag.style.display = "";
+        } else {
+            syncTag.textContent = "";
+            syncTag.style.display = "none";
+        }
         syncDot.title = status === "synced"
             ? "Prompt matches target node"
             : status === "dirty"
-                ? "Edited — click Apply to write to target node"
+                ? "Modified — click Apply to write to target node"
                 : "No target widget loaded";
     }
 
     function updateApplyLabel() {
         const t = state.target;
-        btnApply.textContent = formatApplyButtonLabel(t);
+        btnApplyLbl.textContent = formatApplyButtonLabel(t);
         btnApply.title = t ? `Write prompt to ${formatTargetOptionLabel(t)}` : "Select a target prompt box";
+        targetBtnLbl.textContent = t ? formatTargetOptionLabel(t) : "No prompt box in graph";
         syncApplyAndSyncDot();
     }
 
@@ -1231,34 +1426,59 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     }
 
     function renderTargets() {
-        targetSel.textContent = "";
+        targetMenu.textContent = "";
         if (!state.targets.length) {
-            const o = document.createElement("option");
-            o.value = "";
-            o.textContent = "No prompt box in graph";
-            targetSel.appendChild(o);
+            const empty = document.createElement("div");
+            empty.className = "mmx-hw__subcopy";
+            empty.style.padding = "8px 10px";
+            empty.textContent = "No prompt box found in current workflow.";
+            targetMenu.appendChild(empty);
             updateApplyLabel();
             return;
         }
+        const root = app.rootGraph || app.graph;
         for (const t of state.targets) {
-            const o = document.createElement("option");
-            o.value = targetKey(t);
-            o.textContent = formatTargetOptionLabel(t);
-            targetSel.appendChild(o);
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = "mmx-hw__menu-item";
+            item.setAttribute("role", "option");
+            const k = targetKey(t);
+            item.dataset.targetKey = k;
+            const isSel = state.target && targetKey(state.target) === k;
+            item.setAttribute("aria-selected", String(Boolean(isSel)));
+
+            const main = document.createElement("div");
+            main.className = "mmx-hw__menu-item-main";
+            const st = document.createElement("strong");
+            st.textContent = formatTargetOptionLabel(t);
+            const sm = document.createElement("small");
+            const bits = [`Widget: ${t.widgetName || "prompt"}`];
+            if (t.useOnFrames) bits.push(`Frames: ${t.useOnFrames}`);
+            if (t.inSubgraph) bits.push("Inside subgraph");
+            sm.textContent = bits.join(" · ");
+            main.append(st, sm);
+
+            const stVal = targetSyncStatus(root, t, promptTa.value);
+            const tag = document.createElement("span");
+            tag.className = "mmx-hw__sync-tag";
+            tag.dataset.state = stVal;
+            tag.textContent = stVal === "synced" ? "Synced" : stVal === "dirty" ? "Modified" : "";
+            if (!tag.textContent) tag.style.display = "none";
+
+            item.append(main, tag);
+            item.onclick = () => {
+                state.target_id = String(t.id);
+                state.target_widget = String(t.widgetName || "prompt");
+                closeAllMenus();
+                refreshGraphTargets();
+                renderTargets();
+                persistMeta();
+                pullFromWorkflow();
+            };
+            targetMenu.appendChild(item);
         }
-        if (state.target) targetSel.value = targetKey(state.target);
         updateApplyLabel();
     }
-
-    targetSel.onchange = () => {
-        const [tid, tw] = String(targetSel.value || "").split("::");
-        state.target_id = tid || "";
-        state.target_widget = tw || "";
-        refreshGraphTargets();
-        updateApplyLabel();
-        persistMeta();
-        pullFromWorkflow();
-    };
 
     function setError(errObj, retryFn = null) {
         state.error = errObj || null;
@@ -1388,8 +1608,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     function renderFooterState() {
         const running = Boolean(state.job && (state.job.state === "running" || state.job.state === "waiting"));
+        btnGenerate.textContent = "";
         if (running) {
-            btnGenerate.textContent = "";
             const sp = document.createElement("span");
             sp.className = "mmx-hw__spinner";
             const lbl = document.createElement("span");
@@ -1399,7 +1619,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             btnGenerate.classList.add("mmx-hw__btn--danger");
             updateFabState({ status: "writing" });
         } else {
-            btnGenerate.textContent = "Generate prompt";
+            btnGenerate.append(createIcon("generate", 16), document.createTextNode("Generate prompt"));
             btnGenerate.classList.remove("mmx-hw__btn--danger");
             btnGenerate.classList.add("mmx-hw__btn--primary");
             if (fabStatus === "writing") updateFabState({ status: "idle" });
@@ -1414,7 +1634,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         if (state.queueRunning > 0 && canRunNowLane(state.provider)) {
             lanePill.style.display = "";
             lanePill.dataset.tone = "ok";
-            lanePill.textContent = "Instant lane";
+            lanePill.textContent = "Writes at once (cloud / template)";
         } else if (state.queueRunning > 0) {
             lanePill.style.display = "";
             lanePill.dataset.tone = "warn";
@@ -1514,34 +1734,76 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             card.append(badge);
         }
 
-        if (isPicked) {
-            const acts = document.createElement("div");
-            acts.className = "mmx-hw__card-actions";
-            const rm = document.createElement("button");
-            rm.type = "button";
-            rm.className = "mmx-hw__card-iconbtn";
-            rm.textContent = "×";
-            rm.title = "Remove file";
-            rm.onclick = (ev) => { ev.stopPropagation(); removePickedFile(idxInPicked); };
-            acts.appendChild(rm);
-            card.appendChild(acts);
-        }
-
         const metaBox = document.createElement("div");
         metaBox.className = "mmx-hw__card-meta";
+        const metaTop = document.createElement("div");
+        metaTop.className = "mmx-hw__card-meta-top";
         const tagBtn = document.createElement("button");
         tagBtn.type = "button";
         tagBtn.className = "mmx-hw__card-tag";
         tagBtn.textContent = ref.tag || ref.socket || "Media";
         tagBtn.title = `Insert ${ref.tag || ""} at cursor`;
         tagBtn.onclick = () => { if (ref.tag) insertReferenceAtCaret(promptTa, ref.tag); };
+
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "mmx-hw__card-more";
+        moreBtn.setAttribute("aria-label", `Actions for ${ref.tag || "media"}`);
+        moreBtn.title = "Card actions";
+        moreBtn.appendChild(createIcon("more", 15));
+
+        const cardMenu = document.createElement("div");
+        cardMenu.className = "mmx-hw__card-menu";
+        cardMenu.hidden = true;
+
+        const mIns = document.createElement("button");
+        mIns.type = "button";
+        mIns.append(createIcon("plus", 14), document.createTextNode(`Insert ${ref.tag || "tag"}`));
+        mIns.onclick = (ev) => {
+            ev.stopPropagation();
+            cardMenu.hidden = true;
+            if (ref.tag) insertReferenceAtCaret(promptTa, ref.tag);
+        };
+        const mCopy = document.createElement("button");
+        mCopy.type = "button";
+        mCopy.append(createIcon("copy", 14), document.createTextNode("Copy tag"));
+        mCopy.onclick = async (ev) => {
+            ev.stopPropagation();
+            cardMenu.hidden = true;
+            try { if (ref.tag) await navigator.clipboard.writeText(ref.tag); } catch (_e) { /* ignore */ }
+        };
+        cardMenu.append(mIns, mCopy);
+        if (isPicked) {
+            const mRm = document.createElement("button");
+            mRm.type = "button";
+            mRm.append(createIcon("trash", 14), document.createTextNode("Remove file"));
+            mRm.onclick = (ev) => {
+                ev.stopPropagation();
+                cardMenu.hidden = true;
+                removePickedFile(idxInPicked);
+            };
+            cardMenu.appendChild(mRm);
+        } else {
+            const lockedNote = document.createElement("span");
+            lockedNote.textContent = "Locked to workflow socket";
+            cardMenu.appendChild(lockedNote);
+        }
+
+        moreBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            const open = cardMenu.hidden;
+            closeAllMenus();
+            cardMenu.hidden = !open;
+        };
+
+        metaTop.append(tagBtn, moreBtn);
         const sub = document.createElement("span");
         sub.className = "mmx-hw__card-sub";
-        const dims = ref.width && ref.height ? `${ref.width}×${ref.height}` : "";
-        const frames = ref.used_frames ? ` · ${ref.used_frames}f` : "";
-        sub.textContent = `${dims}${frames}${ref.role ? ` · ${ref.role}` : ""}` || String(ref.shown || ref.kind || "");
-        metaBox.append(tagBtn, sub);
-        card.appendChild(metaBox);
+        const pickedName = isPicked ? state.pickedFiles[idxInPicked]?.name : "";
+        sub.textContent = formatCardCaption(pickedName && !ref.shown && !ref.name ? { ...ref, name: pickedName } : ref);
+        sub.title = sub.textContent;
+        metaBox.append(metaTop, sub);
+        card.append(metaBox, cardMenu);
 
         return card;
     }
@@ -1593,17 +1855,17 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         const total = counts.image + counts.video + counts.audio;
         mediaFilters.textContent = "";
         const filterDefs = [
-            ["all", `All ${total}/${REFERENCE_LIMITS.total}`],
-            ["image", `Images ${counts.image}/${REFERENCE_LIMITS.image}`],
-            ["video", `Video ${counts.video}/${REFERENCE_LIMITS.video}`],
-            ["audio", `Audio ${counts.audio}/${REFERENCE_LIMITS.audio}`],
+            ["all", "all", `All ${total}/${REFERENCE_LIMITS.total}`],
+            ["image", "image", `Images ${counts.image}/${REFERENCE_LIMITS.image}`],
+            ["video", "video", `Video ${counts.video}/${REFERENCE_LIMITS.video}`],
+            ["audio", "audio", `Audio ${counts.audio}/${REFERENCE_LIMITS.audio}`],
         ];
-        for (const [k, label] of filterDefs) {
+        for (const [k, icoName, label] of filterDefs) {
             const b = document.createElement("button");
             b.type = "button";
             b.className = "mmx-hw__filter-btn";
             b.setAttribute("aria-pressed", String(state.mediaFilter === k));
-            b.textContent = label;
+            b.append(createIcon(icoName, 14), document.createTextNode(label));
             b.onclick = () => { state.mediaFilter = k; renderRefs(); };
             mediaFilters.appendChild(b);
         }
@@ -1619,15 +1881,15 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             mediaGrid.appendChild(renderMediaCard(r, pickedIdx));
         }
 
-        // "+ Add media" dropzone card
+        // "+ Add media" dropzone card with 20px plus icon
         const addCard = document.createElement("button");
         addCard.type = "button";
         addCard.className = "mmx-hw__add-card";
         const plus = document.createElement("strong");
-        plus.textContent = "+ Add media";
+        plus.textContent = "Add media";
         const hint = document.createElement("span");
-        hint.textContent = "Drop images, video, EXR or audio";
-        addCard.append(plus, hint);
+        hint.textContent = "Drop files here";
+        addCard.append(createIcon("plus", 20), plus, hint);
         addCard.onclick = () => fileInput.click();
         mediaGrid.appendChild(addCard);
 
@@ -1637,16 +1899,16 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             const roleBox = document.createElement("div");
             roleBox.className = "mmx-hw__note";
             roleBox.style.gridColumn = "1 / -1";
-            roleBox.textContent = "Is a mouth drawn on this video, or is it the plain source plate? ";
+            roleBox.textContent = "What is in this video? ";
             const bLip = document.createElement("button");
             bLip.type = "button";
             bLip.className = "mmx-hw__btn mmx-hw__btn--sm";
-            bLip.textContent = "Lip guide";
+            bLip.textContent = "Painted guide";
             bLip.onclick = () => { state.video_role = "lip_guide"; needRoleRef.role_needed = false; persistMeta(); renderRefs(); };
             const bPlate = document.createElement("button");
             bPlate.type = "button";
             bPlate.className = "mmx-hw__btn mmx-hw__btn--sm";
-            bPlate.textContent = "Source plate";
+            bPlate.textContent = "Original video";
             bPlate.onclick = () => { state.video_role = "source_plate"; needRoleRef.role_needed = false; persistMeta(); renderRefs(); };
             roleBox.append(bLip, document.createTextNode(" "), bPlate);
             mediaGrid.appendChild(roleBox);
@@ -1697,7 +1959,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 nextFiles.push({
                     kind,
                     name: upJson.name || f.name,
-                    subfolder: upJson.subfolder || "h3_writer_picks",
+                    subfolder: upJson.subfolder ?? "h3_writer_picks",
                     type: upJson.type || "input",
                     sound: true,
                 });
@@ -1822,7 +2084,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         state.held = Array.isArray(res.held) ? res.held : [];
         const q = res.queue || {};
         state.queueRunning = Number(q.running || 0);
-        queuePill.textContent = state.queueRunning ? `render active (${state.queueRunning})` : "GPU idle";
+        queuePill.textContent = state.queueRunning ? "A render is running" : "Ready";
         queuePill.dataset.tone = state.queueRunning ? "warn" : "ok";
         renderHeld();
         renderFooterState();
@@ -2261,6 +2523,30 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         renderFooterState();
         persistMeta();
     };
+    btnFreeVram.onclick = async () => {
+        if (state.queueRunning > 0) {
+            setError({ message: "A render is running — wait for it to finish before freeing ComfyUI VRAM." });
+            return;
+        }
+        btnFreeVram.disabled = true;
+        try {
+            const resp = await api.fetchApi("/free", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ unload_models: true, free_memory: true }),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            applyStatus.style.display = "";
+            applyStatus.dataset.tone = "ok";
+            applyStatus.textContent = "ComfyUI VRAM freed";
+            fetchModels();
+        } catch (err) {
+            setError({ message: `Could not free ComfyUI VRAM: ${err?.message || err}` });
+        } finally {
+            btnFreeVram.disabled = false;
+        }
+    };
+
     btnUnload.onclick = async () => {
         const h = state.held[0];
         if (!h) return;
@@ -2416,7 +2702,7 @@ function mountFloatingLauncher() {
     btn.append(mark, lbl, dot);
     document.body.appendChild(btn);
 
-    let saved = loadFabPrefs() || { side: "right", yPct: 0.14 };
+    let saved = loadFabPrefs() || { side: "right", yPct: 0.50 };
     const placeFab = (opts = {}) => {
         const w = btn.offsetWidth || 92;
         const h = btn.offsetHeight || 38;
