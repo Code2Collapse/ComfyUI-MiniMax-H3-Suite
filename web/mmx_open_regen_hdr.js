@@ -5,9 +5,9 @@
  * Guarantees:
  * - Python default stays `"off"` so saved workflows & API calls never change.
  * - A FRESH user-added `MiniMaxH3_OpenRegen` node starts with `hdr = "auto"`.
- * - Workflow load (`app.configuringGraph`), paste, undo, duplicate, and subgraph convert
- *   all invoke `onConfigure` synchronously after `onNodeCreated`, cancelling the pending
- *   fresh-node flip so existing workflows keep their saved value (or `"off"` when absent).
+ * - Workflow load (`app.configuringGraph`), API-JSON load (`beforeLoadGraph`/`afterLoadGraph`),
+ *   paste, undo, duplicate, and subgraph convert all cancel the pending fresh-node flip so
+ *   existing workflows keep their saved value (or `"off"` when absent).
  * - When `ui.text[0]` starts with `WARNING:`, shows that first line on the node (reusing
  *   `_c2c_exec_notice` when already shown by `mmx_node_layout.js`, else a compact amber strip).
  *
@@ -32,6 +32,20 @@ const ST_KEY = "_mmxOpenRegenHdrUi";
 const STYLE_ID = "mmx-open-regen-hdr-v1";
 const WARN_WIDGET = "_mmx_open_regen_warn";
 const LAYOUT_NOTICE_WIDGET = "_c2c_exec_notice";
+
+let _graphLoading = false;
+
+/**
+ * Set/read module-level graph-load guard driven by ComfyUI 1.53's
+ * `beforeLoadGraph` / `afterLoadGraph` / `onGraphLoadError` hooks.
+ */
+export function setGraphLoading(active) {
+    _graphLoading = Boolean(active);
+}
+
+export function isGraphLoading() {
+    return _graphLoading;
+}
 
 /**
  * Pure helper: extract the first line of `ui.text[0]` (or `report`) iff it starts with `WARNING:`.
@@ -62,6 +76,9 @@ export function setFreshHdrAuto(node, appObj) {
         w.value = "auto";
     }
     try { w.callback?.(w.value, appObj?.canvas, node); } catch (_e) { /* ignore */ }
+    if (vueNodesActive()) {
+        try { vueSyncNodeWidgets(node); } catch (_e) { /* ignore */ }
+    }
     node?.setDirtyCanvas?.(true, true);
     return true;
 }
@@ -76,17 +93,39 @@ export function markConfigured(node) {
 
 /**
  * Schedule `hdr = "auto"` ONLY for a genuinely fresh user-added node.
- * Because LiteGraph calls `onConfigure` synchronously after `onNodeCreated` on load, paste,
- * undo, duplicate, and subgraph convert, deferring to a microtask ensures only fresh nodes flip.
+ * - During workflow or API-JSON loads, `beforeLoadGraph` sets `_graphLoading = true`
+ *   (cleared by `afterLoadGraph` / `onGraphLoadError`), so we bail synchronously.
+ * - LiteGraph calls `onConfigure` synchronously after `onNodeCreated` on load, paste,
+ *   undo, duplicate, and subgraph convert, cancelling the pending microtask.
+ * - As a secondary guard (e.g., older ComfyUI without `beforeLoadGraph`), if `hdr.callback`
+ *   fires synchronously before the microtask, the flip is also cancelled.
  */
 export function scheduleFreshHdrDefault(node, appObj, scheduleFn = queueMicrotask) {
-    if (!node || appObj?.configuringGraph) {
+    if (!node || appObj?.configuringGraph || _graphLoading) {
         markConfigured(node);
         return false;
     }
     node.__mmxOpenRegenFresh = true;
+
+    const hdrW = widgetByName(node, "hdr");
+    let unhookHdr = null;
+    if (hdrW && !hdrW.__mmxOpenRegenCbGuarded) {
+        const origCb = hdrW.callback;
+        const guardedCb = function (...args) {
+            if (node.__mmxOpenRegenFresh) node.__mmxOpenRegenFresh = false;
+            return origCb?.apply(this, args);
+        };
+        hdrW.callback = guardedCb;
+        hdrW.__mmxOpenRegenCbGuarded = true;
+        unhookHdr = () => {
+            if (hdrW.callback === guardedCb) hdrW.callback = origCb;
+            delete hdrW.__mmxOpenRegenCbGuarded;
+        };
+    }
+
     scheduleFn(() => {
-        if (!node.__mmxOpenRegenFresh || appObj?.configuringGraph) return;
+        try { unhookHdr?.(); } catch (_e) { /* ignore */ }
+        if (!node.__mmxOpenRegenFresh || appObj?.configuringGraph || _graphLoading) return;
         node.__mmxOpenRegenFresh = false;
         setFreshHdrAuto(node, appObj);
     });
@@ -164,6 +203,15 @@ function updateWarningBanner(node, warningLine) {
 
 app.registerExtension({
     name: "MMX.OpenRegenHDR",
+    beforeLoadGraph() {
+        setGraphLoading(true);
+    },
+    afterLoadGraph() {
+        setGraphLoading(false);
+    },
+    onGraphLoadError() {
+        setGraphLoading(false);
+    },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData?.name !== NODE) return;
 
