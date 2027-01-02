@@ -53,6 +53,10 @@ import {
     clampFabPosition,
     targetSyncStatus,
 } from "./mmx_h3_writer_core.js";
+import { computeWorkflowId, normalizeAudit } from "./mmx_h3_writer_p2_core.js";
+import { createChecksController } from "./mmx_h3_writer_checks.js";
+import { createVersionsController } from "./mmx_h3_writer_versions.js";
+import { createPresetsDraftsController } from "./mmx_h3_writer_presets.js";
 
 const FAB_BTN_ID = "mmx-h3-writer-fab";
 const FAB_PREF_KEY = "mmx.h3_writer.fab.v1";
@@ -309,6 +313,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         modelDrawerOpen: false,
         refineOpen: false,
         dragPickedIdx: null,
+        diagRanges: [],
+        cancelling: false,
     };
 
     const mPrefs = loadModelPrefs();
@@ -508,12 +514,17 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     tabPromptBtn.className = "mmx-hw__seg-btn";
     tabPromptBtn.setAttribute("aria-pressed", "true");
     tabPromptBtn.textContent = "Prompt";
+    const tabVersionsBtn = document.createElement("button");
+    tabVersionsBtn.type = "button";
+    tabVersionsBtn.className = "mmx-hw__seg-btn";
+    tabVersionsBtn.setAttribute("aria-pressed", "false");
+    tabVersionsBtn.textContent = "Versions";
     const tabSeesBtn = document.createElement("button");
     tabSeesBtn.type = "button";
     tabSeesBtn.className = "mmx-hw__seg-btn";
     tabSeesBtn.setAttribute("aria-pressed", "false");
     tabSeesBtn.textContent = "What model sees";
-    rightTabs.append(tabPromptBtn, tabSeesBtn);
+    rightTabs.append(tabPromptBtn, tabVersionsBtn, tabSeesBtn);
     outBar.append(rightTitle, rightTabs);
     subBar.append(modeBar, outBar);
 
@@ -634,6 +645,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     durRange.oninput = () => {
         state.seconds = String(durRange.value);
         syncDurTrack();
+        checksCtrl?.scheduleCheck(300);
+        presetsCtrl?.scheduleDraftSave();
     };
     durBox.appendChild(durRange);
     durField.append(durTop, durBox);
@@ -678,6 +691,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             ratioMenu.hidden = true;
             ratioBtn.setAttribute("aria-expanded", "false");
             syncRatioBtn();
+            presetsCtrl?.scheduleDraftSave();
         };
         ratioMenu.appendChild(item);
     }
@@ -716,6 +730,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         state.brief = briefTa.value;
         syncBriefCount();
         persistMeta();
+        presetsCtrl?.scheduleDraftSave();
     };
     briefField.append(briefTop, briefTa, briefCount);
 
@@ -734,7 +749,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     trigInp.className = "mmx-hw__input";
     trigInp.placeholder = "Trigger line (e.g. FaceSwap)";
     trigInp.value = state.trigger_line;
-    trigInp.oninput = () => { state.trigger_line = trigInp.value; persistMeta(); };
+    trigInp.oninput = () => { state.trigger_line = trigInp.value; persistMeta(); presetsCtrl?.scheduleDraftSave(); };
 
     const negTa = document.createElement("textarea");
     negTa.className = "mmx-hw__ta";
@@ -742,7 +757,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     negTa.style.minHeight = "48px";
     negTa.placeholder = "Negative prompt (optional)";
     negTa.value = state.negative;
-    negTa.oninput = () => { state.negative = negTa.value; };
+    negTa.oninput = () => { state.negative = negTa.value; presetsCtrl?.scheduleDraftSave(); };
 
     const samplesRow = document.createElement("div");
     samplesRow.className = "mmx-hw__row";
@@ -983,6 +998,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     };
     settingsHost.append(settingsNote, settingsOpenModel, settingsOpenExtra, settingsResetFab);
 
+    const presetsSlot = document.createElement("div");
+
     paneLeft.append(
         mediaSecHdr,
         shotInfo,
@@ -992,6 +1009,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         mediaGrid,
         keyframesWrap,
         fileInput,
+        presetsSlot,
         controlsGrid,
         briefField,
         extraDetails,
@@ -1091,7 +1109,14 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnRefineGo.textContent = "Apply refine";
     refineBar.append(refineInp, btnRefineGo);
 
-    paneRight.append(chipsBar, editorWrap, seesPane, metaStrip, dynNote, refineControlsRow, refineBar);
+    const checksSlot = document.createElement("div");
+    const versionsSlot = document.createElement("div");
+    versionsSlot.style.display = "none";
+    versionsSlot.style.flex = "1 1 auto";
+    versionsSlot.style.minHeight = "0";
+    versionsSlot.style.flexDirection = "column";
+
+    paneRight.append(chipsBar, editorWrap, versionsSlot, seesPane, metaStrip, checksSlot, dynNote, refineControlsRow, refineBar);
 
     // ── Footer Bar (58px: Free ComfyUI VRAM + plain status left | Undo + Apply + Generate right)
     const ftr = document.createElement("div");
@@ -1155,6 +1180,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         btnSettings.setAttribute("aria-expanded", "false");
         ratioMenu.hidden = true;
         ratioBtn.setAttribute("aria-expanded", "false");
+        presetsCtrl?.closeMenus?.();
         for (const cm of win.querySelectorAll(".mmx-hw__card-menu")) cm.hidden = true;
     }
 
@@ -1269,12 +1295,157 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     // ── Highlighting + Scroll Sync + Hover-Peek ──────────────────────────────────────────
     function syncEditorHighlights() {
-        highlighter.paint(editorMirror, promptTa.value, "official");
+        highlighter.paint(editorMirror, promptTa.value, "official", state.diagRanges);
         editorMirror.scrollTop = promptTa.scrollTop;
         editorMirror.scrollLeft = promptTa.scrollLeft;
         metaCounts.textContent = formatCountMeta(promptTa.value, state.usage);
         syncApplyAndSyncDot();
     }
+
+    function showStatusPill(text, tone = "") {
+        applyStatus.style.display = text ? "" : "none";
+        applyStatus.dataset.tone = tone;
+        applyStatus.textContent = String(text || "");
+    }
+
+    function applyStatePatch(next, { fromPreset = null, fromDraft = false } = {}) {
+        if (!next || typeof next !== "object") return;
+        const prevMode = state.mode;
+        if (next.mode && WRITER_MODES.includes(next.mode) && next.mode !== prevMode) {
+            state.mode = next.mode;
+            for (const [m, b] of modeButtons) b.setAttribute("aria-selected", String(m === state.mode));
+        }
+        if (typeof next.brief === "string") {
+            state.brief = next.brief;
+            briefTa.value = state.brief;
+            syncBriefCount();
+        }
+        if (typeof next.negative === "string") {
+            state.negative = next.negative;
+            negTa.value = state.negative;
+        }
+        if (typeof next.trigger_line === "string") {
+            state.trigger_line = next.trigger_line;
+            trigInp.value = state.trigger_line;
+        }
+        if (typeof next.video_role === "string") state.video_role = next.video_role;
+        if (typeof next.media === "string") {
+            state.media = next.media;
+            mediaSel.value = state.media;
+        }
+        if (typeof next.ratio === "string") {
+            state.ratio = next.ratio;
+            syncRatioBtn();
+        }
+        if (next.seconds !== undefined && next.seconds !== "") {
+            state.seconds = String(next.seconds);
+            durRange.value = String(Math.max(1, Math.min(15, Number(state.seconds) || 6)));
+            syncDurTrack();
+        }
+        if (typeof next.provider === "string") {
+            state.provider = next.provider;
+            provSel.value = state.provider;
+        }
+        if (typeof next.model === "string") {
+            state.model = next.model;
+            modelInp.value = state.model;
+        }
+        if (next.options && typeof next.options === "object") {
+            state.options = { ...state.options, ...next.options };
+        }
+        if (typeof next.instruction === "string" && next.instruction) {
+            refineInp.value = next.instruction;
+        }
+        if (typeof next.last_prompt === "string" && (fromDraft || !fromPreset)) {
+            state.last_prompt = next.last_prompt;
+            promptTa.value = next.last_prompt;
+        }
+        syncRelevantControls();
+        renderModelSummary();
+        renderRefs();
+        syncEditorHighlights();
+        renderFooterState();
+        persistMeta();
+        checksCtrl.scheduleCheck(150);
+    }
+
+    const checksCtrl = createChecksController({
+        state,
+        promptTa,
+        apiCall,
+        onPromptMutated: (nextText) => {
+            state.last_prompt = nextText;
+            state.prompt_for_dynamic_box = nextText;
+            syncEditorHighlights();
+            persistMeta();
+            presetsCtrl.scheduleDraftSave();
+        },
+        onDiagnosticsChanged: (ranges) => {
+            state.diagRanges = ranges || [];
+            highlighter.setDiagnostics(editorMirror, state.diagRanges);
+        },
+        openRefineWith: (sentence) => {
+            state.refineOpen = true;
+            refineBar.hidden = false;
+            refineInp.value = sentence;
+            refineInp.focus();
+        },
+    });
+    checksSlot.appendChild(checksCtrl.el);
+
+    const versionsCtrl = createVersionsController({
+        state,
+        apiCall,
+        getWorkflowId: () => computeWorkflowId(app),
+        getPrompt: () => promptTa.value,
+        setPromptAndMeta: ({ prompt, negative, prompt_for_dynamic_box, dynamic_box_note }) => {
+            state.last_prompt = prompt || "";
+            state.last_negative = negative || "";
+            state.prompt_for_dynamic_box = prompt_for_dynamic_box || state.last_prompt;
+            state.dynamic_box_note = dynamic_box_note || "";
+            promptTa.value = state.last_prompt;
+            if (negative != null) { state.negative = negative; negTa.value = negative; }
+            setRightView("prompt");
+            syncEditorHighlights();
+            renderAudit();
+            renderFooterState();
+            persistMeta();
+            presetsCtrl.scheduleDraftSave();
+        },
+        applySettingsFromVersion: (settings, brief) => {
+            const patch = { ...(settings || {}) };
+            if (typeof brief === "string" && brief) patch.brief = brief;
+            applyStatePatch(patch);
+        },
+        onError: (err) => setError(err),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+        onBeforeRefineLoaded: (before) => {
+            if (before?.text && !state.prev_prompt_before_refine) {
+                state.prev_prompt_before_refine = String(before.text);
+                renderFooterState();
+            }
+        },
+        runLiveCheck: () => checksCtrl.runCheckNow(),
+    });
+    versionsSlot.appendChild(versionsCtrl.el);
+    versionsCtrl.el.hidden = false;
+
+    const presetsCtrl = createPresetsDraftsController({
+        state,
+        apiCall,
+        getWorkflowId: () => computeWorkflowId(app),
+        getPrompt: () => promptTa.value,
+        applyStatePatch,
+        onError: (err) => setError(err),
+        onStatus: (msg, tone) => showStatusPill(msg, tone),
+        closeOtherMenus: () => {
+            targetMenu.hidden = true;
+            guidesMenu.hidden = true;
+            settingsMenu.hidden = true;
+            ratioMenu.hidden = true;
+        },
+    });
+    presetsSlot.appendChild(presetsCtrl.el);
 
     function updatePeekAtCaret() {
         const tag = findRefTagAtOffset(promptTa.value, promptTa.selectionStart);
@@ -1303,9 +1474,12 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     promptTa.oninput = () => {
         state.last_prompt = promptTa.value;
+        state.prompt_for_dynamic_box = promptTa.value;
         syncEditorHighlights();
         updatePeekAtCaret();
         persistMeta();
+        checksCtrl.scheduleCheck(300);
+        presetsCtrl.scheduleDraftSave();
     };
     promptTa.onscroll = () => {
         editorMirror.scrollTop = promptTa.scrollTop;
@@ -1317,14 +1491,21 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     function setRightView(view) {
         state.rightView = view;
+        const isPrompt = view === "prompt";
+        const isVersions = view === "versions";
         const isSees = view === "sees";
-        editorWrap.style.display = isSees ? "none" : "";
-        chipsBar.style.display = (!isSees && chipsBar.childElementCount > 0) ? "flex" : "none";
+        editorWrap.style.display = isPrompt ? "" : "none";
+        chipsBar.style.display = (isPrompt && chipsBar.childElementCount > 0) ? "flex" : "none";
+        checksSlot.style.display = isPrompt ? "" : "none";
+        versionsSlot.style.display = isVersions ? "flex" : "none";
         seesPane.hidden = !isSees;
-        tabPromptBtn.setAttribute("aria-pressed", String(!isSees));
+        tabPromptBtn.setAttribute("aria-pressed", String(isPrompt));
+        tabVersionsBtn.setAttribute("aria-pressed", String(isVersions));
         tabSeesBtn.setAttribute("aria-pressed", String(isSees));
+        if (isVersions) versionsCtrl.refresh();
     }
     tabPromptBtn.onclick = () => setRightView("prompt");
+    tabVersionsBtn.onclick = () => setRightView("versions");
     tabSeesBtn.onclick = () => runAssemble();
 
     // ── Mode Switching (with per-mode in-memory drafts) ──────────────────────────────────
@@ -1352,6 +1533,10 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
         renderRefs();
         persistMeta();
+        checksCtrl.scheduleCheck(200);
+        presetsCtrl.scheduleDraftSave();
+        versionsCtrl.loadBeforeRefine();
+        if (state.rightView === "versions") versionsCtrl.refresh();
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────
@@ -1613,7 +1798,9 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             const sp = document.createElement("span");
             sp.className = "mmx-hw__spinner";
             const lbl = document.createElement("span");
-            lbl.textContent = state.job.state === "waiting" ? "Cancel (queued)" : "Cancel";
+            lbl.textContent = state.cancelling
+                ? "Cancelling…"
+                : (state.job.state === "waiting" ? "Cancel (queued)" : "Cancel");
             btnGenerate.append(sp, lbl);
             btnGenerate.classList.remove("mmx-hw__btn--primary");
             btnGenerate.classList.add("mmx-hw__btn--danger");
@@ -2167,7 +2354,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     }
 
     async function queuePartial(promptObj, queue) {
-        const chk = canQueuePartialExecution(app, api, state.supports_partial_execution);
+        const chk = canQueuePartialExecution({ supports_partial_execution: state.supports_partial_execution }, api);
         if (!chk.ok) throw new Error(chk.message);
         return api.queuePrompt(
             queue.number ?? -1,
@@ -2365,6 +2552,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             kind,
             request: req,
             graph: p.output,
+            workflow: computeWorkflowId(app),
             allow_now: canRunNowLane(state.provider),
             client_id: api.clientId || "",
         };
@@ -2424,10 +2612,17 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 state.last_prompt = r.prompt || "";
                 state.last_negative = r.negative || "";
                 state.prompt_for_dynamic_box = r.prompt_for_dynamic_box || state.last_prompt;
-                state.dynamic_box_note = r.dynamic_box_note || "";
+                const extraNotes = [
+                    r.dynamic_box_note,
+                    res.version_note,
+                    ...(Array.isArray(res.notes) ? res.notes : []),
+                    ...(Array.isArray(r.notes) ? r.notes : []),
+                ].filter(Boolean);
+                state.dynamic_box_note = extraNotes.join(" · ");
                 state.audit = r.audit || null;
                 state.repaired = Boolean(r.repaired);
                 state.usage = r.usage || null;
+                state.cancelling = false;
                 promptTa.value = state.last_prompt;
                 setRightView("prompt");
                 syncEditorHighlights();
@@ -2437,10 +2632,14 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 updateFabState({ status: "ready" });
                 renderFooterState();
                 refreshStatus();
+                checksCtrl.runCheckNow();
+                versionsCtrl.refresh();
+                presetsCtrl.scheduleDraftSave();
                 return;
             }
             if (res.state === "failed" || res.state === "cancelled") {
                 state.job = null;
+                state.cancelling = false;
                 renderFooterState();
                 if (res.error) setError(res.error, (host) => runJob(res.kind || "write", host || ""));
                 refreshStatus();
@@ -2454,11 +2653,14 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     function renderAudit() {
         auditStrip.textContent = "";
-        if (state.audit) {
+        const norm = normalizeAudit(state.audit);
+        if (norm) {
             const p = document.createElement("span");
             p.className = "mmx-hw__pill";
-            p.dataset.tone = state.audit.ok ? "ok" : "warn";
-            p.textContent = state.audit.ok ? "Audit PASS" : `Audit: ${(state.audit.issues || []).length} issue(s)`;
+            p.dataset.tone = norm.pass ? (norm.warnings.length ? "warn" : "ok") : "danger";
+            p.textContent = norm.pass
+                ? (norm.warnings.length ? `Audit PASS (${norm.warnings.length} warn)` : "Audit PASS")
+                : `Audit: ${norm.failures.length} issue(s)`;
             auditStrip.appendChild(p);
         }
         if (state.repaired) {
@@ -2499,11 +2701,18 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnGenerate.onclick = async () => {
         const running = Boolean(state.job && (state.job.state === "running" || state.job.state === "waiting"));
         if (running) {
+            if (state.cancelling) return;
             state.stopRequestedDuringQueue = true;
-            await apiCall(`/job/${encodeURIComponent(state.job.job_id)}/cancel`, { method: "POST", body: {} });
-            clearPoll();
-            state.job = null;
+            state.cancelling = true;
             renderFooterState();
+            const jobId = state.job.job_id;
+            const cRes = await apiCall(`/job/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: {} });
+            // Per API_writer_core / CLAUDE n166 #3: keep polling until state is final ("running" means too late)
+            if (cRes.ok && (cRes.state === "cancelled" || cRes.state === "done" || cRes.state === "failed")) {
+                pollJob(jobId);
+            } else {
+                pollJob(jobId);
+            }
             return;
         }
         runJob("write");
@@ -2622,6 +2831,10 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     };
 
     const close = () => {
+        presetsCtrl.flushDraftSave();
+        presetsCtrl.destroy();
+        checksCtrl.destroy();
+        versionsCtrl.destroy();
         clearPoll();
         highlighter.clear();
         api.removeEventListener("mmx.h3_writer.job", onWsJob);
@@ -2662,6 +2875,11 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         fetchKeys();
         fetchModels();
         pullFromWorkflow(false);
+        versionsCtrl.loadBeforeRefine();
+        checksCtrl.scheduleCheck(150);
+        if (!String(state.brief || "").trim() && !String(promptTa.value || "").trim()) {
+            presetsCtrl.loadDraftForMode(state.mode);
+        }
     };
 
     activeWindow = { win, close, focusWith };

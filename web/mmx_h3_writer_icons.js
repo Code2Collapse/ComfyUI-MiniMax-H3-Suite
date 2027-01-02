@@ -113,6 +113,73 @@ const ICON_SHAPES = {
         ["path", { d: "M9 7V4h6v3" }],
         ["path", { d: "M6 7l1 13h10l1-13" }],
     ],
+    check_list: [
+        ["path", { d: "M9 6h11M9 12h11M9 18h11" }],
+        ["path", { d: "M3.5 6l1.5 1.5 2.5-2.5" }],
+        ["path", { d: "M3.5 12l1.5 1.5 2.5-2.5" }],
+        ["circle", { cx: "5", cy: "18", r: "1.2" }],
+    ],
+    history: [
+        ["path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }],
+        ["path", { d: "M3 3v5h5" }],
+        ["path", { d: "M12 7v5l3 2" }],
+    ],
+    diff: [
+        ["path", { d: "M12 4v16" }],
+        ["path", { d: "M5 9h4M7 7v4" }],
+        ["path", { d: "M15 15h4" }],
+    ],
+    bookmark: [
+        ["path", { d: "M6 4h12v17l-6-4-6 4z" }],
+    ],
+    download: [
+        ["path", { d: "M12 4v11" }],
+        ["path", { d: "M7 11l5 5 5-5" }],
+        ["path", { d: "M4 19h16" }],
+    ],
+    upload: [
+        ["path", { d: "M12 16V5" }],
+        ["path", { d: "M7 9l5-5 5 5" }],
+        ["path", { d: "M4 19h16" }],
+    ],
+    layers: [
+        ["path", { d: "M12 3l9 4.5-9 4.5-9-4.5z" }],
+        ["path", { d: "M3 12l9 4.5 9-4.5" }],
+        ["path", { d: "M3 16.5l9 4.5 9-4.5" }],
+    ],
+    judge: [
+        ["circle", { cx: "11", cy: "11", r: "7" }],
+        ["path", { d: "M20 20l-3.8-3.8" }],
+        ["path", { d: "M8.5 11.2l1.8 1.8 3.4-3.6" }],
+    ],
+    film: [
+        ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2" }],
+        ["path", { d: "M7 4v16M17 4v16M3 9h4M17 9h4M3 15h4M17 15h4" }],
+    ],
+    music: [
+        ["path", { d: "M9 18V6l11-2v12" }],
+        ["circle", { cx: "6.5", cy: "18", r: "2.5" }],
+        ["circle", { cx: "17.5", cy: "16", r: "2.5" }],
+    ],
+    crop: [
+        ["path", { d: "M6 2v14a2 2 0 0 0 2 2h14" }],
+        ["path", { d: "M18 22V8a2 2 0 0 0-2-2H2" }],
+    ],
+    scissors: [
+        ["circle", { cx: "6", cy: "6", r: "2.5" }],
+        ["circle", { cx: "6", cy: "18", r: "2.5" }],
+        ["path", { d: "M20 4L8.2 15.8" }],
+        ["path", { d: "M14.5 14.5L20 20M8.2 8.2L12 12" }],
+    ],
+    eye: [
+        ["path", { d: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" }],
+        ["circle", { cx: "12", cy: "12", r: "2.5" }],
+    ],
+    save: [
+        ["path", { d: "M5 4h11l3 3v13H5z" }],
+        ["path", { d: "M8 4v5h7V4" }],
+        ["rect", { x: "8", y: "13", width: "8", height: "7" }],
+    ],
 };
 
 export function createIcon(name, size = 16) {

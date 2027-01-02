@@ -149,8 +149,19 @@ export function createPromptHighlighter(doc, idPrefix = "mmx-hw-hl") {
     const registry = win?.CSS?.highlights || null;
     const HighlightCtor = win?.Highlight || null;
     const groups = new Map();
+    const diagGroups = new Map();
+
+    function clearDiagnostics() {
+        for (const [name, group] of diagGroups) {
+            try {
+                if (registry?.get(name) === group) registry.delete(name);
+            } catch (_e) { /* ignore */ }
+        }
+        diagGroups.clear();
+    }
 
     function clear() {
+        clearDiagnostics();
         for (const [name, group] of groups) {
             try {
                 if (registry?.get(name) === group) registry.delete(name);
@@ -159,33 +170,65 @@ export function createPromptHighlighter(doc, idPrefix = "mmx-hw-hl") {
         groups.clear();
     }
 
-    function paint(layer, text, format = "official") {
+    function applyDiagnosticRanges(layer, diagRanges = []) {
+        clearDiagnostics();
+        if (!registry || !HighlightCtor || !layer) return;
+        const textNode = layer.firstChild;
+        if (!textNode || textNode.nodeType !== 3) return;
+        const maxLen = textNode.nodeValue?.length || 0;
+        for (const d of Array.isArray(diagRanges) ? diagRanges : []) {
+            const start = Number(d?.start);
+            const end = Number(d?.end);
+            if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start || start < 0 || end > maxLen) continue;
+            const sev = d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "hint";
+            const name = `${idPrefix}-diag-${sev}`;
+            let group = diagGroups.get(name);
+            if (!group) {
+                group = new HighlightCtor();
+                diagGroups.set(name, group);
+                registry.set(name, group);
+            }
+            const range = doc.createRange();
+            range.setStart(textNode, start);
+            range.setEnd(textNode, end);
+            group.add(range);
+        }
+    }
+
+    function paint(layer, text, format = "official", diagRanges = null) {
         if (!layer) return;
         const raw = String(text ?? "");
         const display = `${raw}\n`;
         const tokens = tokenizePrompt(raw, format);
 
         if (registry && HighlightCtor) {
-            clear();
+            for (const [name, group] of groups) {
+                try {
+                    if (registry.get(name) === group) registry.delete(name);
+                } catch (_e) { /* ignore */ }
+            }
+            groups.clear();
             if (layer.textContent !== display || layer.childNodes.length !== 1 || layer.firstChild?.nodeType !== 3) {
                 layer.textContent = display;
             }
             const textNode = layer.firstChild;
-            if (!textNode || !tokens.length) return;
-            for (const tok of tokens) {
-                if (tok.end <= tok.start || tok.end > display.length) continue;
-                const name = `${idPrefix}-${tok.kind}`;
-                let group = groups.get(name);
-                if (!group) {
-                    group = new HighlightCtor();
-                    groups.set(name, group);
-                    registry.set(name, group);
+            if (textNode && tokens.length) {
+                for (const tok of tokens) {
+                    if (tok.end <= tok.start || tok.end > display.length) continue;
+                    const name = `${idPrefix}-${tok.kind}`;
+                    let group = groups.get(name);
+                    if (!group) {
+                        group = new HighlightCtor();
+                        groups.set(name, group);
+                        registry.set(name, group);
+                    }
+                    const range = doc.createRange();
+                    range.setStart(textNode, tok.start);
+                    range.setEnd(textNode, tok.end);
+                    group.add(range);
                 }
-                const range = doc.createRange();
-                range.setStart(textNode, tok.start);
-                range.setEnd(textNode, tok.end);
-                group.add(range);
             }
+            if (diagRanges !== null) applyDiagnosticRanges(layer, diagRanges);
             return;
         }
 
@@ -211,5 +254,5 @@ export function createPromptHighlighter(doc, idPrefix = "mmx-hw-hl") {
         layer.appendChild(frag);
     }
 
-    return { clear, paint };
+    return { clear, clearDiagnostics, setDiagnostics: applyDiagnosticRanges, paint };
 }
