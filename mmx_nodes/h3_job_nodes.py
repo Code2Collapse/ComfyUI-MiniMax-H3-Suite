@@ -849,6 +849,7 @@ def change_check(images: torch.Tensor, p: dict, plate: torch.Tensor, mask: torch
     off, n = accepted_slice(p)
     a0, per = int(p["accepted"][0]), {}
     for t in range(off, min(off + n, images.shape[0])):
+        _c2c_interrupt_check()  # L9.525 Stop button
         inside = m[t].to(images.device) > 0.5
         if inside.any():
             a, b = images[t, ..., :3], plate[t, ..., :3].to(images.device)
