@@ -14,7 +14,7 @@ import math
 import os
 import uuid
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +29,7 @@ from . import h3_job as J
 from . import open_regen_ic as IC
 from . import seam_lock as SL
 from . import subject_track as ST
+from .affine_transform import affine_crop
 from .color_space import is_scene_linear
 from .h3_constants import CANVAS_MULTIPLE, MAX_PIXELS, video_latent_t
 from .h3_grid import is_h3_compatible, snap_frame_count
@@ -40,13 +41,15 @@ TILE, TILE_OVERLAP = 960, 240           # GUESS: px; 960 is what YuNet reads, th
 SAME_OVERLAP = 0.5                      # GUESS: two finds of one face share this much (IoU)
 INSIDE, INSIDE_SIZE = 0.8, 0.3          # GUESS: a face box inside a head box is one face, unless it is far smaller
 LINK_MIN, LINK_MARGIN = 0.4, 0.15       # GUESS: linking from frame to frame (look - half the step in face sizes)
-LOOK_NEW, LOOK_SAME, LOOK_MARGIN = 0.6, 0.85, 0.05   # GUESS: colour likeness: under NEW another face, over SAME the same
+LOOK_NEW, LOOK_SAME, LOOK_MARGIN = 0.6, 0.85, 0.05   # GUESS: colour likeness: under NEW another face, over SAME maybe the same
+COLOUR_ONLY = "the colours fit, but colour alone is no proof that it is the same face"      # two different men gave 0.89
 CROP_FACTOR, CROP_FACTOR_MIN = 2.5, 1.25
 CANVAS = 768
 CANVAS_MAX = int(math.sqrt(MAX_PIXELS)) // CANVAS_MULTIPLE * CANVAS_MULTIPLE     # 992: the largest trained square
 ENLARGE_MAX_PIXELS = 3840 * 2176        # the largest picture the enlarge step makes
 TINY_FACE = 24                          # GUESS: px
 STEADY = 13                             # GUESS: frames of smoothing on the face box
+HOLD = 0.03                             # GUESS: the crop stays as it is until size or place is off by this part of it
 HANDLE, BLEND = 8, 8                    # GUESS: frames before / after a face, frames faded between two clips
 
 
@@ -109,6 +112,8 @@ def _same_face(a: dict, b: dict) -> bool:
 
 
 def _absorb(keep: dict, d: dict) -> None:
+    if not d["cut"]:
+        keep["finds"].append(d)
     if keep["cut"] and d["cut"]:                                        # two pieces of one face: join them
         if keep["mask"] and d["mask"]:
             (ma, ax, ay), (mb, bx, by) = keep["mask"], d["mask"]
@@ -126,7 +131,8 @@ def merge_detections(found: list[tuple[Any, list[dict]]], width: int, height: in
     ``found``: (tile or None for the whole frame, detections). A detection is a box dict in the pixels of its tile,
     with optional "score" and "mask" [tile height, tile width]. Returns box dicts with "score" and "mask" (bool
     [height, width], or None), left to right. The order of the input does not matter. A whole find wins over a piece
-    cut by a tile edge; pieces alone are joined. Boxes with NaN or without area are left out."""
+    cut by a tile edge; pieces alone are joined. Of a head box and a face box the larger one is returned, whatever the
+    scores are, so the box does not flip from frame to frame. Boxes with NaN or without area are left out."""
     todo = []
     for tile, dets in found:
         view = (0, 0, int(width), int(height)) if tile is None else tuple(int(v) for v in tile)
@@ -149,7 +155,7 @@ def merge_detections(found: list[tuple[Any, list[dict]]], width: int, height: in
                     x0, y0, x1, y1 = (int(v) for v in b)
                     mask = (m[y0:y1, x0:x1].clone(), x0 + view[0], y0 + view[1])
             todo.append({"box": box, "view": view, "score": score if math.isfinite(score) else 0.0, "mask": mask,
-                         "cut": _is_cut(box, view, width, height)})
+                         "finds": [], "cut": _is_cut(box, view, width, height)})
     while True:
         todo.sort(key=lambda d: (d["cut"], -d["score"], -_area(d["box"]), d["box"], d["view"]))
         kept: list[dict] = []
@@ -162,6 +168,13 @@ def merge_detections(found: list[tuple[Any, list[dict]]], width: int, height: in
         if len(kept) == len(todo):
             break
         todo = kept                                                     # a joined face may now meet its next piece
+    for d in kept:
+        others = [k for k in kept if k is not d]                        # a box around two faces is nobody's head
+        whole = [m for m in d["finds"] if not any(_same_face(m, k) for k in others)]
+        large = max([d, *whole], key=lambda m: (_area(m["box"]), m["box"]))
+        d["shown"], d["mask"] = large["box"], large["mask"] or d["mask"]
+    for d in kept:
+        d["box"] = d.pop("shown")
     frame = (0, 0, int(width), int(height))
     return [{"x": d["box"][0], "y": d["box"][1], "width": d["box"][2] - d["box"][0], "height": d["box"][3] - d["box"][1],
              "score": d["score"], "mask": None if d["mask"] is None else _mask_in(d, frame)}
@@ -171,11 +184,24 @@ def merge_detections(found: list[tuple[Any, list[dict]]], width: int, height: in
 # ── 2. linking ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 def seen_faces(frame: torch.Tensor, boxes: list[dict]) -> list[dict]:
-    """The merged detections of one frame as subject_track candidates (box corners, mask, colour histogram). Takes any
-    float type and NaN pixels."""
-    clean = torch.nan_to_num(torch.as_tensor(frame).float(), nan=0.0, posinf=1.0, neginf=0.0)
-    masks = [ST.box_mask(ST._xyxy(b), *clean.shape[:2]) if b.get("mask") is None else b["mask"] for b in boxes]
-    return ST.candidates(clean, boxes, masks)
+    """The merged detections of one frame as subject_track candidates: "index", "box" (corners), "score", "area" and
+    "hist". Only the pixels of each face are read, and the mask is not kept: link_shot needs the whole shot at once.
+    Takes any float type and NaN pixels."""
+    frame = torch.as_tensor(frame)
+    out = []
+    for k, b in enumerate(boxes):
+        mask = b.get("mask")
+        area = [round(v) for v in ST._xyxy(b)] if mask is None else BD.bbox(mask)
+        if area is None:
+            continue
+        x0, y0, x1, y1 = (int(v) for v in _clip(area, (0, 0, frame.shape[1], frame.shape[0])))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        part = np.ones((y1 - y0, x1 - x0), np.float32) if mask is None else mask[y0:y1, x0:x1]
+        for c in ST.candidates(_finite(frame[y0:y1, x0:x1]), [b], [part]):
+            del c["mask"]
+            out.append({**c, "index": k})
+    return out
 
 
 def _likeness(hist, cands: list[dict]) -> list[float]:
@@ -242,21 +268,40 @@ def _link_score(t: dict, frame: int, c: dict, look: float) -> float:
     return look if t["doubt"] else look - 0.5 * far
 
 
+def _may_have_swapped(t: dict, frame: int, c: dict, look: float, max_gap: int) -> bool:
+    """Would the face that starts now have fitted one of the last steps of this track about as well as the box the
+    track took there? Then the track may have left its own face at that step."""
+    for n in range(len(t["frames"]) - 1, 0, -1):
+        if frame - t["frames"][n - 1] > max_gap + 1:
+            break
+        past = {"frames": t["frames"][max(0, n - 5):n], "boxes": t["boxes"][max(0, n - 5):n], "doubt": False}
+        taken = _link_score(past, t["frames"][n], {"box": t["boxes"][n]}, look)
+        if _link_score(past, frame, c, look) > max(taken - LINK_MARGIN, -1e6):
+            return True
+    return False
+
+
 def link_shot(frames: dict[int, list[dict]], max_gap: int = FR.FADE_BRIDGE_FRAMES) -> tuple[list[dict], list[dict]]:
     """Link the faces of ONE shot: (tracks, unclear sightings). ``frames``: {frame: seen_faces(...)}.
 
-    A track: "frames", "boxes", "hist", "maybe" (numbers of tracks it might continue; empty = clear). When two faces
-    cannot be told apart, neither track takes the frame; after more than ``max_gap`` missed frames new tracks start
-    and name the old ones in "maybe". Tracks never swap by guess. An unclear sighting: "frame", "box", "maybe", "why"."""
+    A track: "frames", "boxes", "hist", "maybe" (numbers of tracks it might be mixed up with; empty = clear). When two
+    faces cannot be told apart, or the colours are under LOOK_SAME, the track does not take the frame; after more than
+    ``max_gap`` missed frames new tracks start and name the old ones in "maybe". When a face starts where a track of the
+    same colours was a moment ago, both name each other. Not seen: a track whose face leaves for good while another face
+    with the same colours appears at its place. An unclear sighting: "frame", "box", "maybe", "why"."""
     tracks: list[dict] = []
     loose: list[dict] = []
     for f in sorted(frames):
         _stop_check()
         cands = sorted(frames[f], key=lambda c: tuple(c["box"]))
         live = [k for k, t in enumerate(tracks) if f - t["frames"][-1] <= max_gap + 1]
-        scores = [[_link_score(tracks[k], f, c, v) for c, v in zip(cands, _likeness(tracks[k]["hist"], cands))]
-                  for k in live]
+        looks = [_likeness(tracks[k]["hist"], cands) for k in live]
+        scores = [[_link_score(tracks[k], f, c, v) for c, v in zip(cands, row)] for k, row in zip(live, looks)]
         pairs, unclear = match_one_to_one(scores, LINK_MIN, LINK_MARGIN) if cands else ({}, {})
+        for i, j in list(pairs.items()):
+            if looks[i][j] < LOOK_SAME:                                 # near, but it can be somebody else
+                del pairs[i]
+                unclear[i] = {"cols": [j], "why": f"the colour likeness is {looks[i][j]:.2f}, under {LOOK_SAME:g}"}
         for i, j in pairs.items():
             t = tracks[live[i]]
             t["frames"].append(f)
@@ -275,10 +320,23 @@ def link_shot(frames: dict[int, list[dict]], max_gap: int = FR.FADE_BRIDGE_FRAME
                 continue
             lost = [k for k, t in enumerate(tracks) if t["doubt"] and k not in live
                     and _likeness(t["hist"], [c])[0] >= LOOK_NEW]
-            tracks.append({"frames": [f], "boxes": [list(c["box"])], "hist": c["hist"], "maybe": lost, "doubt": False})
+            mixed = [k for i, k in enumerate(live) if looks[i][j] >= LOOK_SAME
+                     and _may_have_swapped(tracks[k], f, c, looks[i][j], max_gap)]
+            for k in mixed:
+                tracks[k]["maybe"].append(len(tracks))
+            tracks.append({"frames": [f], "boxes": [list(c["box"])], "hist": c["hist"], "maybe": lost + mixed,
+                           "doubt": False})
     for t in tracks:
         del t["doubt"]
     return tracks, loose
+
+
+def _match_look(table, likeness, same: float, margin: float, new: float) -> tuple[dict, dict]:
+    """match_one_to_one, but without a ``likeness`` test the table holds colours, and then every pair is unclear."""
+    pairs, unclear = match_one_to_one(table, same, margin, new)
+    if likeness is not None:
+        return pairs, unclear
+    return {}, {**unclear, **{i: {"cols": [j], "why": COLOUR_ONLY} for i, j in pairs.items()}}
 
 
 def join_tracks(shots: list[list[dict]], likeness: Callable[[dict, dict], float] | None = None,
@@ -286,8 +344,8 @@ def join_tracks(shots: list[list[dict]], likeness: Callable[[dict, dict], float]
     """Give tracks of all shots a face number, one to one, by look only (after a cut the position means nothing).
 
     Returns the tracks in time order, each with "shot", "face" and "unclear" ("" or the reason). An unclear track gets a
-    new number and lists the possible ones in "maybe_face". ``likeness(face, track)`` replaces the colour test, for
-    example with InsightFace vectors; give thresholds that fit it."""
+    new number and lists the possible ones in "maybe_face". Colour alone never joins two tracks: that needs
+    ``likeness(face, track)``, for example from InsightFace vectors, with thresholds that fit it."""
     todo = [dict(t, shot=s, unclear="", maybe_face=[]) for s, ts in enumerate(shots) for t in ts]
     todo.sort(key=lambda t: (t["shot"], t["frames"][0], tuple(t["boxes"][0])))
     faces: list[dict] = []
@@ -303,7 +361,7 @@ def join_tracks(shots: list[list[dict]], likeness: Callable[[dict, dict], float]
             row = _likeness(face["hist"], wave) if likeness is None else [float(likeness(face, t)) for t in wave]
             busy = [any(o["shot"] == t["shot"] and o["frames"][-1] >= t["frames"][0] for o in face["tracks"]) for t in wave]
             table.append([-math.inf if b else v for v, b in zip(row, busy)])
-        pairs, unclear = match_one_to_one(table, same, margin, new)
+        pairs, unclear = _match_look(table, likeness, same, margin, new)
         owner = {j: i for i, j in pairs.items()}
         for j, t in enumerate(wave):
             i = owner.get(j)
@@ -312,7 +370,7 @@ def join_tracks(shots: list[list[dict]], likeness: Callable[[dict, dict], float]
                 if t["maybe_face"]:
                     t["unclear"] = next(u["why"] for u in unclear.values() if j in u["cols"])
                 elif t["maybe"]:
-                    t["unclear"] = "two faces met and could not be told apart after that"
+                    t["unclear"] = "two faces met and could not be told apart"
                 i = len(faces)
                 faces.append({"tracks": [], "hist": None})
             face = faces[i]
@@ -324,15 +382,23 @@ def join_tracks(shots: list[list[dict]], likeness: Callable[[dict, dict], float]
     return sorted(done, key=lambda t: (t["shot"], t["frames"][0], tuple(t["boxes"][0])))
 
 
+def _unanswered(e: dict) -> bool:
+    """An entry that was unclear and where the user has set nothing since."""
+    auto = {"label", "frame", "box", "hist", "found", "state", "maybe", "why", "on"}
+    return bool(e.get("maybe")) and bool(e.get("on", True)) and not any(v for k, v in e.items() if k not in auto)
+
+
 def match_saved_faces(saved: dict[str, dict], found: list[dict], width: int, height: int,
-                      same_plate: bool = False) -> dict[str, dict]:
+                      same_plate: bool = False, likeness: Callable[[dict, dict], float] | None = None,
+                      new: float = LOOK_NEW, same: float = LOOK_SAME, margin: float = LOOK_MARGIN) -> dict[str, dict]:
     """The new ``faces_json`` after a run. ``saved``: the old one, keyed by subject id. ``found``: per face "frame",
     "box" (corners in pixels) and "hist".
 
     Each entry has "state": "same" (settings kept), "new", "unclear" (new id, no picture, "maybe" lists the saved ids)
-    or "gone" (kept, not found now), and "found" (index in ``found``, or None). Likeness decides, never the position, so
-    a new seed or another order cannot hand a picture to another person. ``same_plate``: the plate has the same cache
-    key as when ``saved`` was written; only then the same place in the same frame is proof."""
+    or "gone" (kept, not found now), and "found" (index in ``found``, or None). Two things prove "same", and colour is
+    not one of them: ``same_plate`` (the plate has the same cache key as when ``saved`` was written) with the same place
+    in the same frame, or ``likeness(saved entry, found face)``, for example from InsightFace vectors, with thresholds
+    that fit it. Old unclear entries where the user set nothing are dropped, so the list does not grow."""
     sides = (max(width, 1), max(height, 1)) * 2
     part = [[float(v) / sides[k] for k, v in enumerate(f["box"])] for f in found]
     ids = sorted(saved)
@@ -341,21 +407,25 @@ def match_saved_faces(saved: dict[str, dict], found: list[dict], width: int, hei
         table = [[FR.iou(saved[i]["box"], b) if int(saved[i]["frame"]) == int(f["frame"]) else -math.inf
                   for f, b in zip(found, part)] for i in ids]
         owner = {j: ids[i] for i, j in match_one_to_one(table, SAME_OVERLAP, 0.1)[0].items()}
-    rows = [i for i in ids if i not in owner.values()]
+    rows = [i for i in ids if i not in owner.values() and not _unanswered(saved[i])]
     cols = [j for j in range(len(found)) if j not in owner]
-    pairs, unclear = match_one_to_one([_likeness(np.asarray(saved[i]["hist"]), [found[j] for j in cols]) for i in rows],
-                                      LOOK_SAME, LOOK_MARGIN, LOOK_NEW)
+    table = [_likeness(np.asarray(saved[i]["hist"]), [found[j] for j in cols]) if likeness is None else
+             [float(likeness(saved[i], found[j])) for j in cols] for i in rows]
+    pairs, unclear = _match_look(table, likeness, same, margin, new)
     owner.update({cols[j]: rows[i] for i, j in pairs.items()})
-    out = {i: dict(saved[i], state="gone", found=None) for i in ids if i not in owner.values()}
-    used = {str(e.get("label", "")) for e in saved.values()}
+    out = {i: dict(saved[i], state="gone", found=None) for i in rows if i not in owner.values()}
+    used = {str(saved[i].get("label", "")) for i in {*rows, *owner.values()}}
     order = sorted(range(len(found)), key=lambda j: (found[j]["frame"], tuple(found[j]["box"])))
     for j in order:
         f = found[j]
         entry = {"frame": int(f["frame"]), "box": [round(v, 6) for v in part[j]],
                  "hist": [round(float(v), 6) for v in f["hist"]], "found": j}
         if j in owner:
-            old = {k: v for k, v in saved[owner[j]].items() if k not in ("maybe", "why")}
-            out[owner[j]] = {**old, **entry, "state": "same"}
+            old = saved[owner[j]]
+            if _unanswered(old):                        # the same plate again: the question is still open
+                out[owner[j]] = {**old, **entry, "state": "unclear"}
+                continue
+            out[owner[j]] = {**{k: v for k, v in old.items() if k not in ("maybe", "why")}, **entry, "state": "same"}
             continue
         sid, n = ST.subject_id(f["frame"], f["box"], width, height), 1
         while sid in saved or sid in out:               # the same place in a new picture can be another person
@@ -440,6 +510,21 @@ def _filled(boxes: list) -> list | None:
     return np.stack([FR.smooth(FR.interp_gaps(a[:, k], ok), STEADY, trend=True) for k in range(4)], 1).tolist()
 
 
+def _hold(low: np.ndarray, high: np.ndarray, start: float) -> list[float]:
+    """One value per frame between ``low`` and ``high`` that stays where it is as long as it can, then moves only as far
+    as it must. ``start`` 0..1: where it begins in the range that fits the first frames."""
+    a, b = low[0], high[0]
+    for lo, hi in zip(low, high):
+        if max(a, lo) > min(b, hi):
+            break
+        a, b = max(a, lo), min(b, hi)
+    at, out = a + (b - a) * start, []
+    for lo, hi in zip(low, high):
+        at = min(max(at, lo), hi)
+        out.append(float(at))
+    return out
+
+
 def track_boxes(track: dict) -> tuple[int, list]:
     """(first frame, one box or None per frame) of a track."""
     at = dict(zip(track["frames"], track["boxes"]))
@@ -460,11 +545,15 @@ def plan_boxes(boxes: list, width: int, height: int, size: FaceSize) -> list[dic
             at = min(max(at, low), high) if low <= high else at
         return min(max(at, 0), end - side)
 
+    plan = np.array(BD.plan_crops(filled, width, height, 1.0, margin=size.crop_factor))
+    need = np.round(plan[:, 2])
+    sides = np.array(_hold(need, np.floor(need * (1 + HOLD)), 0.0))       # never tighter than planned
+    cx, cy = (_hold(c - sides * HOLD / 2, c + sides * HOLD / 2, 0.5) for c in (plan[:, :2] + plan[:, 2:] / 2).T)
     out = []
-    for face, (x, y, w, _) in zip(boxes, BD.plan_crops(filled, width, height, 1.0, margin=size.crop_factor)):
+    for face, x, y, w in zip(boxes, cx, cy, sides):
         side = max(2, min(round(w), width, height, size.made))      # never larger than the picture that fills it
-        out.append({"x": place(x, side, face, 0, width), "y": place(y, side, face, 1, height), "width": side,
-                    "height": side, "metadata": {"mmx_crop_size": [size.made, size.made]}})
+        out.append({"x": place(x - side / 2, side, face, 0, width), "y": place(y - side / 2, side, face, 1, height),
+                    "width": side, "height": side, "metadata": {"mmx_crop_size": [size.made, size.made]}})
     return out
 
 
@@ -481,6 +570,23 @@ def crop_faces(frames: torch.Tensor, boxes: list[dict], side: int, *, resize_ima
     return out
 
 
+def crop_performance(frames: torch.Tensor, boxes: list[dict], side: int, width: int, height: int) -> torch.Tensor:
+    """[n, side, side, 3] float32 crops for the performance video, from a picture of another size than the plate.
+
+    ``boxes`` were planned on a picture of ``width`` x ``height`` that shows the same view as ``frames``. They are scaled
+    without rounding, so this video and the crop from the plate sit on the same pixels. When the plate was trimmed (2176
+    to 2160), give the size before the trim and boxes moved to match. NaN becomes 0."""
+    if len(frames) != len(boxes):
+        raise ValueError(f"There are {len(frames)} frames but {len(boxes)} face boxes.")
+    size = frames.shape[2], frames.shape[1]
+    out = frames.new_zeros((len(boxes), side, side, 3), dtype=torch.float32)
+    for k, b in enumerate(boxes):
+        _stop_check()
+        x0, y0, x1, y1 = ST.scaled_box(ST._xyxy(b), (width, height), size)
+        out[k] = affine_crop(_finite(frames[k:k + 1]), (x0, y0, x1 - x0, y1 - y0), side, side)[0]
+    return out
+
+
 def _finite(x: torch.Tensor) -> torch.Tensor:
     return torch.nan_to_num(x.float(), nan=0.0, posinf=1.0, neginf=0.0)
 
@@ -490,7 +596,8 @@ def split_shared_pixels(boxes: list[dict], masks: list[torch.Tensor], depth: lis
     """(masks without shared pixels, shared part of the smallest face 0..1) for the faces of ONE frame.
 
     ``masks[k]`` [height, width] fits ``boxes[k]``. A shared pixel goes to the face whose mask holds it more; when equal
-    to the nearer face (``depth``: smaller = nearer), then to the larger one."""
+    to the nearer face (``depth``: smaller = nearer), then to the larger one. Give the results to paste_face as they
+    are, as a list: resizing them again would blur the border and share pixels again."""
     out = [_finite(m).clamp(0, 1).clone() for m in masks]
     plain = [m.clone() for m in out]
     shared = 0.0
@@ -512,15 +619,19 @@ def split_shared_pixels(boxes: list[dict], masks: list[torch.Tensor], depth: lis
     return out, shared
 
 
-def paste_face(done: torch.Tensor, given: torch.Tensor, made: torch.Tensor, boxes: list[dict], masks: torch.Tensor,
-               *, resize_image, resize_mask, feather: int = 8, lock: SL.LockSettings | None = None, air=None,
-               scene_linear: bool | None = None) -> dict:
-    """Paste one face into ``done`` (the frames of its span, changed in place) with seam_lock.locked_paste_frames, on
-    the area around the boxes only. Returns {"ledger", "info", "outside_change"}; outside_change must be 0.0.
+def paste_face(done: torch.Tensor, given: torch.Tensor, made: torch.Tensor, boxes: list[dict],
+               masks: torch.Tensor | list[torch.Tensor], *, resize_image, resize_mask, feather: int = 8,
+               lock: SL.LockSettings | None = None, air=None, scene_linear: bool | None = None) -> dict:
+    """Paste one face into ``done`` (the frames of its span, changed in place) with seam_lock.locked_paste_frames.
+    Returns {"ledger", "info", "outside_change"}; outside_change must be 0.0. It is the largest difference between the
+    finished frames and the plate outside the mask.
 
     ``given``: the crops the model received (crop_faces); ``made``: the crops it returned; ``masks``: [n, h, w] of the
-    crop. A pixel the model did not change keeps the plate's own bits, also when box and crop sizes differ, and so does
-    every pixel outside the mask: NaN, HDR light and the float type included."""
+    crop, or a list with one mask per frame at the size of its box (split_shared_pixels), which is used as it is. A pixel
+    the model did not change keeps the plate's own bits, also when box and crop sizes differ, and so does every pixel
+    outside the mask: NaN, HDR light and the float type included.
+
+    Only a window around the box is copied, and it moves with the box."""
     n = len(boxes)
     if not (len(done) == len(given) == len(made) == len(masks) == n):
         raise ValueError(f"Frames, crops, masks and boxes must be equally long; they are {len(done)}, {len(given)}, "
@@ -528,39 +639,60 @@ def paste_face(done: torch.Tensor, given: torch.Tensor, made: torch.Tensor, boxe
     if not n:
         return {"ledger": [], "info": {}, "outside_change": 0.0}
     height, width = done.shape[1:3]
-    corners = [ST._xyxy(b) for b in boxes]
-    # one spare pixel: the paste fades at a box edge, except where it thinks the frame ends
-    x0, y0 = (max(0, int(min(c[k] for c in corners)) - 1) for k in (0, 1))
-    x1, y1 = (min(end, int(max(c[k] for c in corners)) + 1) for k, end in ((2, width), (3, height)))
-    area = done[:, y0:y1, x0:x1]
-    plate = _finite(area)
-    size = [int(made.shape[2]), int(made.shape[1])]
-    local = [{"x": b["x"] - x0, "y": b["y"] - y0, "width": b["width"], "height": b["height"],
-              "metadata": {"mmx_crop_size": size}} for b in boxes]
-    masks = _finite(masks)
+    lock = lock or SL.LockSettings()
+    rects = [tuple(int(b[k]) for k in ("x", "y", "width", "height")) for b in boxes]
     if scene_linear is None:
-        scene_linear = is_scene_linear(plate)
+        x0, y0 = (min(r[k] for r in rects) for k in (0, 1))
+        x1, y1 = (max(r[k] + r[k + 2] for r in rects) for k in (0, 1))
+        scene_linear = is_scene_linear(done[:, y0:y1, x0:x1])
+    # one spare pixel: the paste fades at a box edge, except where it thinks the frame ends
+    w, h = min(width, max(r[2] for r in rects) + 2), min(height, max(r[3] for r in rects) + 2)
+    corner = [(min(max(r[0] - 1, 0), width - w), min(max(r[1] - 1, 0), height - h)) for r in rects]
+    plate = torch.stack([_finite(done[k, y:y + h, x:x + w]) for k, (x, y) in enumerate(corner)])
+    size = [int(made.shape[2]), int(made.shape[1])]
+    local = [{"x": r[0] - x, "y": r[1] - y, "width": r[2], "height": r[3], "metadata": {"mmx_crop_size": size}}
+             for r, (x, y) in zip(rects, corner)]
+    own = [resize_mask(_finite(m), r[2], r[3]) for m, r in zip(masks, rects)]
+    steadied = None
+    if lock.steady_mask > 0:                                            # follows the plate over time: not in a moving window
+        shots = SL.scene_cuts(plate, scene_linear)
+        jitter = SL.mask_jitter(own, shots)
+        steady, note = SL.steady_masks(own, done, rects, lock.steady_mask, shots, scene_linear=scene_linear)
+        if isinstance(masks, (list, tuple)):                            # the other pixels belong to another face
+            steady = [torch.where(m > 0, s.to(m), 0.0) for s, m in zip(steady, own)]
+        own, lock = steady, replace(lock, steady_mask=0.0)
+        steadied = {"mask_jitter_px": jitter, "mask_jitter_after_px": SL.mask_jitter(own, shots), "note": note}
+        if air is not None:
+            plain_air = air
+
+            def air(crops, _, device):
+                return plain_air(crops, [resize_mask(m, crops[0].shape[1], crops[0].shape[0]) for m in own], device)
     pasted, ledger, info, _ = SL.locked_paste_frames(
-        made.float(), plate, local, feather, masks, "exact outside mask", lock or SL.LockSettings(),
+        made.float(), plate, local, feather, own, "exact outside mask", lock,
         resize_image=resize_image, resize_mask=resize_mask, air=air, scene_linear=scene_linear)
+    info.update(steadied or {})
     outside = 0.0
-    for k, b in enumerate(local):
-        x, y, w, h = b["x"], b["y"], b["width"], b["height"]
+    for k, (r, b, (x0, y0)) in enumerate(zip(rects, local, corner)):
+        ledger[k]["box"] = list(r)
+        box = np.s_[b["y"]:b["y"] + r[3], b["x"]:b["x"] + r[2]]
+        area = done[k, y0:y0 + h, x0:x0 + w]
+        before = area.clone()
         new = pasted[k] != plate[k]
         inside = torch.zeros(new.shape[:2], dtype=torch.bool, device=new.device)
-        inside[y:y + h, x:x + w] = True
-        change = (pasted[k] - plate[k]).abs()[~inside]
-        outside = max(outside, float(change.max()) if change.numel() else 0.0, ledger[k]["max_change_where_preserved"])
+        inside[box] = True
         if given.shape == made.shape:
             touched = (given[k] != made[k]).any(-1).float()[None, None]
-            touched = F.interpolate(touched, size=(h, w), mode="area" if h <= touched.shape[-2] else "nearest")
+            touched = F.interpolate(touched, size=(r[3], r[2]), mode="area" if r[3] <= touched.shape[-2] else "nearest")
             touched = F.max_pool2d(touched, 9, 1, 4)[0, 0] > 0          # the resize reads up to 3 pixels around
-            inside[y:y + h, x:x + w] = touched.to(inside.device)
+            inside[box] = touched.to(inside.device)
         new &= inside[..., None]
-        held = torch.zeros_like(inside)                                 # a broken plate pixel under the mask is replaced
-        held[y:y + h, x:x + w] = resize_mask(masks[k], w, h).to(held.device) > SL._MASK_ZERO_EPS
-        new |= ~torch.isfinite(area[k]) & (held & inside)[..., None]
-        area[k] = torch.where(new, pasted[k].to(area.dtype), area[k])
+        held = torch.zeros_like(inside)
+        held[box] = own[k].to(held.device) > SL._MASK_ZERO_EPS
+        new |= ~torch.isfinite(area) & (held & inside)[..., None]       # a broken plate pixel under the mask is replaced
+        area.copy_(torch.where(new, pasted[k].to(area.dtype), area))
+        moved = (area != before) & ~(area.isnan() & before.isnan()) & ~held[..., None]
+        if bool(moved.any()):
+            outside = max(outside, float(torch.nan_to_num((area.float() - before.float()).abs()[moved], nan=math.inf).max()))
     return {"ledger": ledger, "info": info, "outside_change": outside}
 
 
@@ -627,18 +759,26 @@ def join_clips(made: list[torch.Tensor], clips: list[dict]) -> torch.Tensor:
 
 def require_full_denoise(sigmas, sigma_max: float, what: str = "This schedule") -> None:
     """Stop before sampling unless the schedule starts at the model's sigma_max or above (the test of core
-    Sampler.max_denoise). ``sigma_max`` comes from the loaded model: model_sampling.sigma_max."""
+    Sampler.max_denoise), never rises and ends at 0. ``sigma_max`` comes from the loaded model:
+    model_sampling.sigma_max."""
     values = [float(v) for v in sigmas]
     top = float(sigma_max)
     if len(values) < 2 or not all(math.isfinite(v) for v in values) or not math.isfinite(top):
         raise ValueError(f"{what} is not usable: it needs at least two sigmas and no NaN or infinite values.")
+    if top <= 0:
+        raise ValueError(f"The model's sigma_max is {top:g}, so the start of the schedule cannot be checked.")
     if not (math.isclose(top, values[0], rel_tol=1e-5) or values[0] > top):
         raise ValueError(f"{what} starts at sigma {values[0]:g}, which is a partial pass (full is {top:g}). "
                          "Use hf8 or a full schedule.")
+    if any(b > a + 1e-12 for a, b in zip(values, values[1:])):
+        raise ValueError(f"{what} rises on the way. Sigmas must go down or stay equal.")
+    if abs(values[-1]) > 1e-12:
+        raise ValueError(f"{what} ends at sigma {values[-1]:g}, so noise would stay in the face. It must end at 0.")
 
 
 # ── 7. cache key ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+MODEL_PARTS = ("model_options", "object_patches", "wrappers", "callbacks", "injections")   # change without a new uuid
 _TOKENS: "weakref.WeakKeyDictionary[Any, str]" = weakref.WeakKeyDictionary()
 
 
@@ -652,9 +792,35 @@ def tensor_digest(t: torch.Tensor) -> str:
     return d.hexdigest()
 
 
+def _token(v: Any) -> str:
+    """A name for this very object. One that cannot be remembered gets a new name each time: the cache then misses, which
+    is safe."""
+    try:
+        return _TOKENS.setdefault(v, uuid.uuid4().hex)
+    except TypeError:
+        return uuid.uuid4().hex
+
+
+def _option_part(v: Any) -> Any:
+    """Like _key_part, for what sits on a model: functions and objects count as themselves."""
+    if isinstance(v, dict):
+        return ["dict", sorted(([_option_name(k), _option_part(x)] for k, x in v.items()), key=lambda p: p[0])]
+    if isinstance(v, (list, tuple)):
+        return ["list", [_option_part(x) for x in v]]
+    if v is None or isinstance(v, (bool, int, float, str, np.generic, np.ndarray, torch.Tensor)):
+        return _key_part(v)
+    return ["object", _token(v)]
+
+
+def _option_name(k: Any) -> str:
+    return repr(k) if isinstance(k, (str, int, float, bool, tuple, type(None))) else _token(k)
+
+
 def _key_part(v: Any) -> Any:
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
+    if isinstance(v, (np.bool_, np.integer, np.floating)):              # NumPy numbers count as plain ones
+        return bool(v) if isinstance(v, np.bool_) else int(v) if isinstance(v, np.integer) else float(v)
     if isinstance(v, np.ndarray):
         v = torch.from_numpy(np.ascontiguousarray(v))
     if isinstance(v, torch.Tensor):
@@ -668,18 +834,19 @@ def _key_part(v: Any) -> Any:
         return ["dict", sorted(([repr(k), _key_part(x)] for k, x in v.items()), key=lambda p: p[0])]
     if isinstance(v, (list, tuple)):
         return ["list", [_key_part(x) for x in v]]
-    patches = getattr(v, "patches_uuid", None) or getattr(getattr(v, "patcher", None), "patches_uuid", None)
+    owner = v if getattr(v, "patches_uuid", None) else getattr(v, "patcher", None)
+    patches = getattr(owner, "patches_uuid", None)
     if patches is not None:
-        return ["model", str(patches), _TOKENS.setdefault(v, uuid.uuid4().hex)]
+        return ["model", str(patches), _token(v), [_option_part(getattr(owner, name, None)) for name in MODEL_PARTS]]
     raise TypeError(f"A {type(v).__name__} cannot be part of the cache key: its text does not say what is in it.")
 
 
 def cache_key(**parts: Any) -> str:
     """Key from real content: tensors by their bytes, files (pathlib.Path) by path, size and time, MODEL / CLIP / VAE by
-    patches_uuid plus the object itself, settings by value. Anything else stops the run.
+    patches_uuid, the object itself and what is set on it (MODEL_PARTS), settings by value. Anything else stops the run.
 
-    The object counts because patches_uuid stays the same when only the sampling shift or a model option changes. So a
-    key is valid for this session only, and a model that was loaded again is a new model."""
+    patches_uuid stays the same when only the sampling shift or a model option changes, on a clone or in place. A key is
+    valid for this session only, and a model that was loaded again is a new model."""
     return J.fingerprint(_key_part(parts))
 
 
