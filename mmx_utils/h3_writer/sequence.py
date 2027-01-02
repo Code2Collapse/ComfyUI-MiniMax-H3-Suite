@@ -50,9 +50,19 @@ def _tags(value: Any, item: str) -> list[str] | None:
     return list(dict.fromkeys(value))
 
 
+def _whole_text(value: str, item: str) -> str:
+    """Half an emoji (a lone surrogate) cannot be written into a file or sent to a model."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Problem("bad_request", f"{item} holds half of an emoji or another broken character. Delete it, then save again.",
+                      item) from None
+    return value
+
+
 def _word(d: dict, key: str, most: int) -> str:
     from . import routes as R
-    return R._word(d, key, most=most)
+    return _whole_text(R._word(d, key, most=most), key)
 
 
 def _seconds(value: Any, item: str) -> float:
@@ -67,7 +77,7 @@ def _plan(value: Any) -> dict | None:
     if not isinstance(value, dict) or not all(isinstance(value.get(k), str) and len(value[k]) <= 4000
                                               for k in ("progression", "ending")):
         raise Problem("bad_request", "plan needs progression and ending as text, or null.", "plan")
-    return {k: value[k] for k in ("progression", "ending")} if (value["progression"] + value["ending"]).strip() else None
+    return {k: _whole_text(value[k], "plan") for k in ("progression", "ending")} if (value["progression"] + value["ending"]).strip() else None
 
 
 def _clip(c: Any, old: dict[str, dict]) -> dict[str, Any]:
@@ -117,7 +127,7 @@ def save(body: dict, host: Host) -> dict[str, Any]:
         if len({c["id"] for c in clips}) != len(clips):
             raise Problem("bad_request", "Two clips have the same id.", "clips")
         form, ratio = s.get("format", "official"), s.get("ratio", ASPECT_RATIOS[0])
-        if form not in defaults():
+        if not isinstance(form, str) or form not in defaults():
             raise Problem("bad_request", "format must be official or compact.", "format")
         if ratio not in ASPECT_RATIOS:
             raise Problem("bad_request", f"ratio must be one of {', '.join(ASPECT_RATIOS)}.", "ratio")
@@ -138,6 +148,8 @@ def save(body: dict, host: Host) -> dict[str, Any]:
                     "instructions": own, "format": form, "ratio": ratio,
                     "trigger_line": " ".join(_word(s, "trigger_line", O.TEXT_LIMITS["trigger_line"]).split()),
                     "files": _files(s.get("files")), "references": _tags(s.get("references"), "references"), **ends, "clips": clips}}
+        for i in range(len(clips)):                     # before the file is written, so a refused save changes nothing
+            assets_of(conditioning(data["sequence"], i, tags)[1], i)
         return show(store.save(data), host)
 
 
@@ -148,6 +160,8 @@ def _files(value: Any) -> list[dict]:
     if not isinstance(value, list) or len(value) > REFERENCE_LIMITS["total"] or not all(
             isinstance(f, dict) and all(isinstance(v, keys.get(k, ())) and len(str(v)) <= 1024 for k, v in f.items()) for f in value):
         raise Problem("bad_request", "files must be the list that was sent to /capture/files.", "files")
+    for v in (v for f in value for v in f.values() if isinstance(v, str)):
+        _whole_text(v, "files")
     return value
 
 
@@ -177,8 +191,9 @@ def _not_running(sid: str, host: Host) -> None:
 
 
 def remove(sid: str, host: Host) -> dict:
-    _not_running(sid, host)
-    store.remove(sid)
+    with store.LOCK:
+        _not_running(sid, host)
+        store.remove(sid)
     return {}
 
 
@@ -208,18 +223,22 @@ def conditioning(seq: dict, index: int, tags: list[str]) -> tuple[str, list[tupl
     return mode, items
 
 
-def assets_of(items: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    """The references of one clip with the numbers they have in that clip's prompt."""
+def assets_of(items: list[tuple[str, str]], index: int) -> list[dict[str, Any]]:
+    """The references of one clip with the numbers they have in that clip's prompt, or a Problem when H3 cannot take them."""
+    out = _numbered(items)
+    if len(out) > REFERENCE_LIMITS["total"] or any(sum(a["type"] == k for a in out) > REFERENCE_LIMITS[k] for k in _KIND.values()):
+        raise Problem("too_many_references", f"Clip {index + 1} has {len(out)} references. H3 takes at most 9 pictures, 3 videos and "
+                      "3 sounds, 12 in total. Take some out.", "references")
+    return out
+
+
+def _numbered(items: list[tuple[str, str]]) -> list[dict[str, Any]]:
     count = {"Picture": 0, "Video": 0, "Audio": 0}
     out = []
     for tag, role in items:
         label = tag[1:].split()[0] if tag.startswith("<") else "Picture"
         count[label] += 1
         out.append({"reference": f"<{label} {count[label]}>", "from": tag, "conditioning": role, "type": _KIND[label]})
-    for label, n in count.items():
-        if n > REFERENCE_LIMITS[_KIND[label]] or len(out) > REFERENCE_LIMITS["total"]:
-            raise Problem("too_many_references", f"One clip has {len(out)} references. H3 takes at most 9 pictures, 3 videos and "
-                          "3 sounds, 12 in total. Take some out.", "references")
     return out
 
 
@@ -232,12 +251,15 @@ def show(data: dict, host: Host) -> dict[str, Any]:
     compact = seq["format"] == "compact"
     for i, c in enumerate(timeline(seq)):
         mode, items = conditioning(seq, i, data["tags"])
-        assets, problem = assets_of(items), ""
-        if c["prompt"].strip():
-            try:
+        assets, problem = _numbered(items), ""
+        try:
+            assets_of(items, i)
+            if c["prompt"].strip():
                 check_clip(c["prompt"], mode, c["seconds"], assets, seq["format"])
-            except Invalid as e:
-                problem = advice(e, assets, c["seconds"], compact)
+        except Invalid as e:
+            problem = advice(e, assets, c["seconds"], compact)
+        except Problem as e:                            # shown, not raised: it must load to be repaired
+            problem = e.message
         text = with_trigger(c["prompt"], seq["trigger_line"])
         rows.append({**c, "mode": mode, "problem": problem, "text": text,
                      "text_for_dynamic_box": jobs.box_text(text)["prompt_for_dynamic_box"],
@@ -301,7 +323,7 @@ class Writer:
         seq, rows = self.seq, timeline(self.seq)
         compact, c, n, total = seq["format"] == "compact", rows[index], len(rows), rows[-1]["end"]
         mode, items = conditioning(seq, index, self.data["tags"])
-        assets = assets_of(items)
+        assets = assets_of(items, index)
         parts, bindings = [], []
         for a in assets:
             r = replace(self.refs[a["from"]], ref=a["reference"])
@@ -490,22 +512,24 @@ def write(sid: str, body: dict, host: Host) -> dict[str, Any]:
                               "take it out of the clip.", tag)
     sent = [replace(refs[t]) for t in dict.fromkeys(used)]
     for i in targets if action != "plan" else []:
-        assets_of(conditioning(data["sequence"], i, data["tags"])[1])
+        assets_of(conditioning(data["sequence"], i, data["tags"])[1], i)
     req, to = model_request(request, host, sent)
 
     def start(d: dict) -> None:
         d["tags"] = list(refs)
-        if action == "all":
-            for c in d["sequence"]["clips"]:
-                c["todo"] = bool(c["prompt"].strip())
 
     def work(job: jobs.Job, hooks: service.Hooks) -> service.Result:
         return _work(sid, action, targets, instruction, body.get("replan") is True, start, refs, job, hooks)
     ids = [clips[i]["id"] for i in targets]
-    out = begin("sequence", work, req, sent, to, body, host, {"sequence": _progress(sid, action, None, 0, len(ids), [])}, cap)
-    _RUNNING[sid] = out["job_id"]
-    while len(_RUNNING) > 100:
-        del _RUNNING[next(iter(_RUNNING))]
+    with store.LOCK:                                    # model_request can take a while, and a save was possible until here
+        _not_running(sid, host)
+        if store.load(sid)["revision"] != data["revision"]:
+            raise Problem("sequence_changed", "This sequence was saved again while the writing was prepared, so nothing was written. "
+                          "Load it again, then press Write again.", sid, "reload", "Load again")
+        out = begin("sequence", work, req, sent, to, body, host, {"sequence": _progress(sid, action, None, 0, len(ids), [])}, cap)
+        _RUNNING[sid] = out["job_id"]
+        while len(_RUNNING) > 100:
+            del _RUNNING[next(iter(_RUNNING))]
     return {**out, "clips": ids}
 
 
@@ -569,6 +593,12 @@ def _work(sid, action, targets, instruction, replan, start, refs, job, hooks) ->
             at(len(targets) - 1)
             return model.result("\n".join(f"{i + 1}. {clips[i]['plan']['progression']} -> {clips[i]['plan']['ending']}" for i in targets
                                           if clips[i]["plan"]))
+        if action == "all":                             # only now: until the plan is there, no clip is changed
+            def again(d: dict) -> None:
+                for c in d["sequence"]["clips"]:
+                    c["todo"] = bool(c["prompt"].strip())
+            writer.data = data = store.change(sid, again)
+            clips = data["sequence"]["clips"]
         for k, i in enumerate(targets):
             at(k)
             text, attention = _one(writer, model, hooks, sid, clips[i], i, action, instruction)

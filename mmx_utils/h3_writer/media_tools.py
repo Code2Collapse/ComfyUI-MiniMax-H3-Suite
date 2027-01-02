@@ -47,10 +47,17 @@ class Job:
     result: dict | None = None
     error: Problem | None = None
     stop: threading.Event = field(default_factory=threading.Event)
+    kept: bool = False                  # the new file gets its name: too late to stop
 
     def check(self) -> None:
         if self.stop.is_set():
             raise Stopped
+
+    def keep(self) -> None:
+        """The last look at Stop, right before the new file gets its name."""
+        with _LOCK:
+            self.check()
+            self.kept = True
 
     def step(self, done: int, of: int) -> None:
         self.progress = round(min(0.99, done / max(1, of)), 3)
@@ -70,8 +77,10 @@ def get(job_id: str) -> Job:
 
 
 def cancel(job: Job) -> dict:
-    job.stop.set()
     with _LOCK:
+        if job.kept:                                    # the page goes on asking and gets the finished file
+            return {"state": job.state}
+        job.stop.set()
         if job.state == "waiting":
             job.state, job.error = "cancelled", _stopped()
     return {"state": "cancelled" if job.state in OPEN else job.state}
@@ -191,7 +200,9 @@ def _crop(body: dict, host: Host) -> Callable[[Job], dict]:
     def work(job: Job) -> dict:
         with new_file(f["name"], "crop", ext) as new:
             P.crop(f["path"], f["shown"], rect, new.part)
-        return new.result("image", {**size, "width": rect[2], "height": rect[3]},
+            now = P.info(new.part, f["shown"])
+            job.keep()
+        return new.result("image", now,
                           [f"{rect[2]} x {rect[3]} from x {rect[0]}, y {rect[1]} of {f['shown']}"])
     return work
 
@@ -229,17 +240,24 @@ def _trim(body: dict, host: Host) -> Callable[[Job], dict]:
             if now["frames"] != last - first + 1:
                 raise Problem("internal", f"The new clip has {now['frames']} frames instead of {last - first + 1}, so it was not "
                               "kept. Save the clip again as ProRes, then trim that one.", f["shown"])
+            lost = _read(f, lambda: V.not_kept(f["path"], made[-1].part))
+            job.keep()
             made[-1].publish()
         finally:
             for new in made:
                 if os.path.exists(new.part):
                     os.unlink(new.part)
-        notes = [f"frames {first} to {last} of {f['shown']}", how]
+        notes = [f"frames {first} to {last} of {f['shown']}", how, *lost, *_unread(size)]
         if rect is not None and now["pixel_format"] not in ("yuv420p", "yuvj420p") and size["pixel_format"] in ("yuv420p", "yuvj420p"):
             notes.append("the crop has odd numbers, so the file keeps full colour and some browsers cannot play it; even "
                          "numbers avoid this")
         return made[-1].result("video", now, notes)
     return work
+
+
+def _unread(size: dict) -> list[str]:
+    return ["the video has transparency that ComfyUI cannot read (VP8 / VP9), so the new file has none. Save it as ProRes 4444 to "
+            "keep it"] if size["alpha_unread"] else []
 
 
 def _frame(body: dict, host: Host) -> Callable[[Job], dict]:
@@ -254,12 +272,14 @@ def _frame(body: dict, host: Host) -> Callable[[Job], dict]:
 
     def work(job: Job) -> dict:
         p = _read(f, lambda: V.still(f["path"], n))
+        job.check()
         if rect is not None:
             x, y, w, h = rect
             p.pixels = p.pixels[y:y + h, x:x + w]
         with new_file(f["name"], f"frame{n}", ".exr" if p.linear else ".png") as new:
             P.write(new.part, p)
-        notes = [f"frame {n} of {f['shown']}"]
+            job.keep()
+        notes = [f"frame {n} of {f['shown']}", *_unread(size)]
         if size["hdr"] in ("PQ", "HLG"):
             notes.append(f"the video is HDR ({size['hdr']}): the picture keeps the video's own values, so it looks flat on a "
                          "normal screen")
@@ -292,6 +312,7 @@ def _audio(body: dict, host: Host) -> Callable[[Job], dict]:
     def work(job: Job) -> dict:
         with new_file(f["name"], "sound", ".wav") as new:
             now = _read(f, lambda: V.write_wav(f["path"], f["shown"], new.part, start, end, job.check))
+            job.keep()
         return new.result("audio", now, [note])
     return work
 
@@ -318,7 +339,8 @@ def _collage(body: dict, host: Host) -> Any:
         sheet = collage.draw(layout, pictures(), linear, depth, background, job.check)
         with new_file("collage", f"{len(files)}", ".exr" if linear else ".png") as new:
             P.write(new.part, sheet)
-        notes = ["the sheet is linear light (Rec.709), because one picture is EXR"] if linear else []
+            job.keep()
+        notes = ["the sheet is linear light (Rec.709), because one picture is EXR or a float TIFF"] if linear else []
         return new.result("image", P.info(new_path(new), "collage"), notes, boxes=layout["boxes"])
     return work
 

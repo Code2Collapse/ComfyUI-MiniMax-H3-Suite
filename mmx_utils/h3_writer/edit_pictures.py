@@ -1,6 +1,7 @@
 """Pictures of the writer window (ours): read one as it is stored, cut it, and lay several out on one sheet.
 
 A kept file never loses bits: EXR and .hdr stay half or float with all their channels, 16-bit PNG / TIFF stay 16 bits.
+A half or float TIFF is linear light too. It becomes EXR, because ComfyUI's Load Image cuts a TIFF off at 1.
 Only preview() tone-maps, and only for the screen.
 """
 
@@ -68,15 +69,27 @@ def _depth(buf: Any) -> str:
     return "half" if kinds == {oiio.HALF} else "float" if kinds & {oiio.HALF, oiio.FLOAT, oiio.DOUBLE} else "16"
 
 
+def _linear(path: str, buf: Any) -> bool:
+    return buf is not None and (os.path.splitext(path)[1].lower() in LINEAR or _depth(buf) != "16")
+
+
+def _profile(buf: Any) -> bytes | None:
+    data = buf.spec().getattribute("ICCProfile")
+    return None if data is None else bytes(data)
+
+
+def _rgb_profile(icc: bytes | None) -> bytes | None:
+    """The new PNG is RGB, so a profile for grey or for inks would be wrong in it."""
+    return icc if icc and icc[16:20] == b"RGB " else None
+
+
 def _shallow(path: str) -> Any:
     from PIL import Image, ImageOps
     with Image.open(path) as image:
         image.load()                                    # the first frame of an animation
-        icc = image.info.get("icc_profile")
+        icc = _rgb_profile(image.info.get("icc_profile"))
         image = ImageOps.exif_transpose(image)
         clear = "A" in image.getbands() or "transparency" in image.info
-        if image.mode == "CMYK":
-            icc = None                                  # its profile describes other inks
         out = image.convert("RGBA" if clear else "RGB")
         out.info = {"icc_profile": icc} if icc else {}
         return out
@@ -98,11 +111,10 @@ def read(path: str, shown: str) -> Picture:
     px = buf.get_pixels(oiio.FLOAT, full)
     px = np.array(px, np.float32).reshape(spec.full_height, spec.full_width, spec.nchannels)
     px = px[..., rgb + ([a] if a is not None else [])]
-    linear = os.path.splitext(path)[1].lower() in LINEAR
-    if linear and a is not None:                        # EXR keeps its colours multiplied with the alpha
+    if os.path.splitext(path)[1].lower() in LINEAR and a is not None:                        # EXR keeps its colours multiplied with the alpha
         with np.errstate(divide="ignore", invalid="ignore"):
             px[..., :3] = np.where(px[..., 3:] > 0, px[..., :3] / px[..., 3:], px[..., :3])
-    return Picture(np.ascontiguousarray(px), _depth(buf), linear)
+    return Picture(np.ascontiguousarray(px), _depth(buf), _linear(path, buf))
 
 
 def info(path: str, shown: str) -> dict[str, Any]:
@@ -117,7 +129,7 @@ def info(path: str, shown: str) -> dict[str, Any]:
         return {"kind": "image", "width": w, "height": h, "depth": "8", "hdr": "", "has_alpha": clear}
     spec = buf.spec()
     return {"kind": "image", "width": spec.full_width, "height": spec.full_height, "depth": _depth(buf),
-            "hdr": "linear" if os.path.splitext(path)[1].lower() in LINEAR else "", "has_alpha": spec.alpha_channel >= 0}
+            "hdr": "linear" if _linear(path, buf) else "", "has_alpha": spec.alpha_channel >= 0}
 
 
 def write(path: str, picture: Picture, icc: bytes | None = None) -> None:
@@ -147,6 +159,19 @@ def write(path: str, picture: Picture, icc: bytes | None = None) -> None:
         stream.width, stream.height, stream.pix_fmt = px.shape[1], px.shape[0], fmt + "be"
         for packet in [*stream.encode(av.VideoFrame.from_ndarray(code, format=fmt + "le")), *stream.encode()]:
             out.mux(packet)
+    if icc:
+        _add_profile(path, icc)
+
+
+def _add_profile(path: str, icc: bytes) -> None:
+    """PyAV cannot write the profile of a PNG: put its chunk behind the header."""
+    import struct
+    import zlib
+    body = b"iCCP" + b"icc\0\0" + zlib.compress(icc)
+    with open(path, "r+b") as file:
+        data = file.read()
+        file.seek(33)                                   # 8 bytes of signature, 25 of IHDR
+        file.write(struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + data[33:])
 
 
 def _save(buf: Any, path: str, spec: Any) -> None:
@@ -176,7 +201,7 @@ def inside(crop: Any, width: int, height: int) -> tuple[int, int, int, int] | No
 
 def crop_ext(path: str, shown: str) -> str:
     buf = _deep(path, shown)
-    return ".exr" if buf is not None and os.path.splitext(path)[1].lower() in LINEAR else ".png"
+    return ".exr" if _linear(path, buf) else ".png"
 
 
 def crop(path: str, shown: str, rect: tuple[int, int, int, int], target: str) -> None:
@@ -186,9 +211,9 @@ def crop(path: str, shown: str, rect: tuple[int, int, int, int], target: str) ->
         image = _shallow(path)
         image.crop((x, y, x + w, y + h)).save(target, "PNG", **image.info)
         return
-    if not target.endswith(".exr"):
+    if os.path.splitext(path)[1].lower() not in LINEAR:
         whole = read(path, shown)
-        write(target, Picture(whole.pixels[y:y + h, x:x + w], whole.depth))
+        write(target, Picture(whole.pixels[y:y + h, x:x + w], whole.depth, whole.linear), _rgb_profile(_profile(buf)))
         return
     oiio = _oiio()
     spec = buf.spec()

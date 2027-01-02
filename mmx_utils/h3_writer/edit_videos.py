@@ -28,6 +28,8 @@ HDR = {16: "PQ", 18: "HLG"}
 MAX_TIMES = 20000
 COPY_INTO = (".mov", ".mp4", ".mkv", ".avi")
 BROWSER = ({"h264"}, {"vp8", "vp9", "av1"})
+LIGHT = {"MASTERING_DISPLAY_METADATA": "the HDR10 screen data", "CONTENT_LIGHT_LEVEL": "the HDR10 light levels (MaxCLL)",
+         "DYNAMIC_HDR_PLUS": "the HDR10+ data", "DOVI_METADATA": "the Dolby Vision data", "DYNAMIC_HDR_VIVID": "the HDR Vivid data"}
 _TABLES: dict[tuple, Any] = {}
 
 
@@ -108,6 +110,7 @@ def info(path: str, shown: str) -> dict[str, Any]:
         rate = float(video.average_rate or 0)
         trc = int(getattr(video.codec_context, "color_trc", 0) or 0)
         codec = video.codec_context.name
+        keyed = ("alpha_mode", "1") in ((k.lower(), v) for k, v in video.metadata.items())     # VP8 / VP9 keep the alpha beside the picture; no loader reads it
     frame, t = _first(path), table(path)
     w, h = (frame.height, frame.width) if _turns(frame) % 2 else (frame.width, frame.height)
     if t is not None:
@@ -117,9 +120,10 @@ def info(path: str, shown: str) -> dict[str, Any]:
     ext, fmt = os.path.splitext(path)[1].lower(), frame.format
     plays = (codec in BROWSER[0] and ext in (".mp4", ".m4v", ".mov") and fmt.name in ("yuv420p", "yuvj420p")
              or codec in BROWSER[1] and ext in (".webm", ".mp4"))
+    has_alpha = any(c.is_alpha for c in fmt.components)
     return {"kind": "video", "width": w, "height": h, "frames": count, "fps": round(rate, 3),
             "variable_rate": bool(t and not t.even), "times": times, "seconds": round(seconds, 3), "has_sound": sound,
-            "has_alpha": any(c.is_alpha for c in fmt.components), "depth": _depth(fmt),
+            "has_alpha": has_alpha, "alpha_unread": keyed and not has_alpha, "depth": _depth(fmt),
             "hdr": HDR.get(trc, "linear" if _depth(fmt) in ("half", "float") else ""), "pixel_format": fmt.name,
             "browser_plays": plays}
 
@@ -221,13 +225,17 @@ def _even(frame: Any) -> Any:
 
 
 class Chain:
-    """A small FFmpeg filter chain: the frame keeps its pixel format."""
+    """A small FFmpeg filter chain: the frame keeps its pixel format and its colour tags."""
 
     def __init__(self, frame: Any, steps: list[tuple[str, str]]):
         import av
         g = self.graph = av.filter.Graph()
-        fmt = frame.format.name
-        last = self.source = g.add_buffer(width=frame.width, height=frame.height, format=fmt, time_base=Fraction(1, 1000))
+        # A graph that is not told the matrix works it out again with another one. Any matrix will do when it is the same on
+        # both sides, and 1 (BT.709) is one that swscale knows: it does not know all that a video can be tagged with.
+        self.yuv = len(frame.format.components) > 2 and not frame.format.is_rgb
+        tags = f":colorspace=1:range={int(frame.color_range)}" if self.yuv else ""
+        last = self.source = g.add("buffer", f"video_size={frame.width}x{frame.height}:pix_fmt={frame.format.name}:"
+                                             f"time_base=1/1000{tags}")
         for name, args in steps:
             node = g.add(name, args) if args else g.add(name)
             last.link_to(node)
@@ -237,8 +245,14 @@ class Chain:
         g.configure()
 
     def __call__(self, frame: Any) -> Any:
+        matrix = frame.colorspace
+        if self.yuv:
+            frame.colorspace = 1
         self.source.push(frame)
-        return self.sink.pull()
+        out = self.sink.pull()
+        if self.yuv:
+            out.colorspace = matrix
+        return out
 
 
 # -- a new clip -----------------------------------------------------------------------------------------------------
@@ -289,17 +303,63 @@ def trim(path: str, shown: str, target: Callable[[str], Any], first: int, last: 
     head, t = _first(path), table(path)
     ext = os.path.splitext(path)[1].lower()
     if t is not None and t.keys and rect is None and not _turns(head) and ext in COPY_INTO:
+        if ext == ".mp4" and sound and not _aac_rate(path):
+            ext = ".mkv"                                # holds these pictures and sound without compression
         _copy(path, target(ext), t, first, last, sound, check)
         progress(last - first + 1, last - first + 1)
         return "the pictures were copied without new compression"
     codec, fmt, ext, options = _encoder(_format_for(head, rect), shown)
-    if ext == ".mp4" and sound and sound_channels(path) > 2:
-        ext = ".mov"                                    # holds any number of channels without compression
+    if ext == ".mp4" and sound and (sound_channels(path) > 2 or not _aac_rate(path)):
+        ext = ".mov"                                    # holds any number of channels and any rate without compression
+    options = _with_light(head, codec, options)
     out = target(ext)
     both_ways(lambda counted: _encode(path, out, codec, fmt, options, t, first, last, rect, sound, progress, check, counted),
               path)
     return "the pictures were written again, lossless" if codec == "ffv1" else \
         f"the pictures were written again, near lossless ({'H.264' if codec == 'libx264' else 'H.265'})"
+
+
+def _light(frame: Any) -> dict[str, bytes]:
+    return {s.type.name: bytes(s) for s in frame.side_data if s.type.name in LIGHT}
+
+
+def _with_light(frame: Any, codec: str, options: dict) -> dict:
+    """The encoder options that write the clip's HDR10 data (AVMasteringDisplayMetadata, AVContentLightMetadata) again."""
+    import struct
+    names = {"libx265": ("x265-params", "master-display", "max-cll"), "libx264": ("x264-params", "mastering-display", "cll")}
+    light = _light(frame)
+    if codec not in names or not light:
+        return options
+    key, screen, level = names[codec]
+    more = []
+    if data := light.get("MASTERING_DISPLAY_METADATA"):
+        v = struct.unpack("<22i", data[:88])
+        if v[20] and v[21] and all(v[1:20:2]):
+            n = [round(v[i] / v[i + 1] * (50000 if i < 16 else 10000)) for i in range(0, 20, 2)]
+            more.append(f"{screen}=G({n[2]},{n[3]})B({n[4]},{n[5]})R({n[0]},{n[1]})WP({n[6]},{n[7]})L({n[9]},{n[8]})")
+    if data := light.get("CONTENT_LIGHT_LEVEL"):
+        more.append("{}={},{}".format(level, *struct.unpack("<2I", data[:8])))
+    return {**options, key: ":".join(filter(None, [options.get(key), *more]))}
+
+
+def _shape(path: str) -> Fraction:
+    """Width : height of one pixel as the clip is seen; 1 for square ones."""
+    with media.open_one_file(path) as file:
+        shape = file.streams.video[0].sample_aspect_ratio or Fraction(1)
+    return 1 / shape if _turns(_first(path)) % 2 else shape
+
+
+def not_kept(path: str, new: str) -> list[str]:
+    """What the new clip lost, in words: read back from both files."""
+    out = []
+    shape, now = _shape(path), _shape(new)
+    if abs(shape / now - 1) > 0.01:
+        out.append(f"its pixels are {float(shape):.4g} times as wide as high, which this kind of file could not store: set it in the "
+                   "program that plays it")
+    gone = [LIGHT[k] for k in _light(_first(path)).keys() - _light(_first(new)).keys()]
+    if gone:
+        out.append(f"{' and '.join(sorted(gone))} could not be kept; the picture values and the colour tags are the same")
+    return out
 
 
 def _steps(frame: Any, rect: tuple | None, fmt: str) -> list[tuple[str, str]]:
@@ -341,7 +401,10 @@ def _encode(path, target, codec, fmt, options, t, first, last, rect, sound, prog
                 stream = out.add_stream(codec, rate=rate.limit_denominator(100000))
                 stream.width, stream.height, stream.pix_fmt, stream.options = w, h, fmt, options
                 stream.time_base = stream.codec_context.time_base = base
-                _same_colour(frame, path, stream.codec_context)
+                _same_colour(path, stream.codec_context)
+                shape = _shape(path)
+                if shape != 1:
+                    stream.codec_context.sample_aspect_ratio = shape
                 if codec == "libx265":
                     stream.codec_context.codec_tag = "hvc1"
                 if sound:                               # first: small, so nothing large waits for it in memory
@@ -357,7 +420,7 @@ def _encode(path, target, codec, fmt, options, t, first, last, rect, sound, prog
             out.mux(packet)
 
 
-def _same_colour(frame: Any, path: str, ctx: Any) -> None:
+def _same_colour(path: str, ctx: Any) -> None:
     with media.open_one_file(path) as file:
         src = file.streams.video[0].codec_context
         for key in ("color_primaries", "color_trc", "colorspace", "color_range"):
@@ -430,6 +493,13 @@ def sound_pieces(path: str, start: float, end: float, fmt: str) -> Iterator[Any]
 def sound_channels(path: str) -> int:
     with media.open_one_file(path) as file:
         return file.streams.audio[0].codec_context.channels if file.streams.audio else 0
+
+
+def _aac_rate(path: str) -> bool:
+    """Can AAC, the sound of an .mp4, hold the sample rate of this file?"""
+    from av.codec import Codec
+    with media.open_one_file(path) as file:
+        return not file.streams.audio or file.streams.audio[0].codec_context.sample_rate in (Codec("aac", "w").audio_rates or ())
 
 
 class _SoundOut:
