@@ -62,6 +62,9 @@ if str(_PKG) not in sys.path:
 
 from mmx_nodes import latent_upscale_model as LU  # noqa: E402
 from mmx_utils import open_regen_core as core  # noqa: E402
+from mmx_utils.color_space import is_scene_linear  # noqa: E402
+from mmx_utils.hdr_flow import decode_unclamped  # noqa: E402
+from mmx_utils.open_regen_ic import HDR_WARNING  # noqa: E402
 
 LOG = logging.getLogger("MiniMaxSuite.open_regen")
 CATEGORY = "MiniMax H3/DEPR/Regenerate STD"   # 2026-11-25: replaced by H3 Open Regen (open_regen_all.py)
@@ -525,8 +528,12 @@ class MiniMaxH3_OpenRegenSigmas(io.ComfyNode):
 
 # ====================================================================================================== frames
 
-def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=FPS_MAPS[0], min_real_frames=0):
+def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=FPS_MAPS[0], min_real_frames=0,
+                  clip_wide=False):
     """(frames [P,H,W,3], real frame count N, width, height, report).
+
+    clip_wide False: the clamp is off as soon as one value lies outside 0..1 (kept: saved graphs must give the same picture).
+    True (H3 Open Regen with 'hdr' on): decided for the clip, one overshooting pixel does not count.
 
     fps_map floor = the IC preprocessing (source frame int(i * fps / 24), slmonker / NVIDIA IC); nearest = rdh9616."""
     if not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[0] == 0:
@@ -562,7 +569,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     src_h, src_w = int(images.shape[1]), int(images.shape[2])
     width, height = core.draft_size(str(size).split()[0], src_w, src_h)
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, width, height)
-    is_hdr = bool(images.numel() and (float(images.max()) > 1.01 or float(images.min()) < -1e-3))
+    light = is_scene_linear(images[:count])
+    is_hdr = light if clip_wide else bool(images.numel() and (float(images.max()) > 1.01 or float(images.min()) < -1e-3))
     out = []
     for start in range(0, count, chunk):
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -581,6 +589,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     notes.append(f"{src_w}x{src_h} -> cover {sw}x{sh}, centre crop at (x {x0}, y {y0}) -> {width}x{height}")
     notes.append(f"N = {count} real frames, padded to P = {padded} (17k+5; the tail repeats the last frame)"
                  + (" - shorter than 5 frames, padded to the 5-frame minimum" if count < 5 else ""))
+    if light and not clip_wide:
+        notes.append(HDR_WARNING)
     return frames.contiguous(), count, width, height, "\n".join(notes)
 
 
@@ -1016,25 +1026,32 @@ def load_fast_vae(path, builder=None):
 
 def _native_decode(vae, video, why, clamp_output=True):
     LOG.warning("H3 Open Regen fast VAE decode: %s - decoding with the connected H3 VAE instead", why)
-    try:
-        images = vae.decode(video, vae_options={"clamp_output": bool(clamp_output)})
-    except TypeError:
-        images = vae.decode(video)
+    if not clamp_output:
+        images = decode_unclamped(vae, video)       # core's decode has no clamp_output option: asking for it used to
+    else:                                           # end in a plain decode that cut all light above 1.0
+        try:
+            images = vae.decode(video, vae_options={"clamp_output": True})
+        except TypeError:
+            images = vae.decode(video)
     return images.reshape(-1, *images.shape[-3:]) if images.ndim == 5 else images
 
 
-def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_output=True):
-    """(images [B*F, 16H, 16W, 3], report)."""
+def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_output=True, fp32=False):
+    """(images [B*F, 16H, 16W, 3], report). fp32: weights and attention in float32 (default: bf16 attention)."""
     what = "H3 Open Regen Fast VAE Decode"
     mm = _mm()
     z, _ = _h3_video(samples, what)
     device = device or mm.get_torch_device()
     B, _, T, lat_h, lat_w = z.shape
     frames = core.decoded_frames(T)
-    weights = sum(p.numel() * p.element_size() for p in model.parameters())
+    weights = sum(p.numel() * (4 if fp32 else p.element_size()) for p in model.parameters())
     # x (fp32) + q / k / v / attention output (bf16) for the whole clip + one window's / chunk's temporaries
-    need = weights + T * lat_h * lat_w * 26 * 1024 + 3 * 2 ** 30
+    need = weights + T * lat_h * lat_w * (52 if fp32 else 26) * 1024 + (5 if fp32 else 3) * 2 ** 30
     est = f"VRAM estimate ~{need / 2 ** 30:.1f} GB ({T} x {lat_h} x {lat_w} latent, {weights / 2 ** 30:.1f} GB weights)"
+    if not clamp_output:
+        est += "; not clamped: values above 1.0 are kept"
+    if fp32:
+        est += "; fp32"
     if device.type == "cuda":
         mm.free_memory(need, device)
         free = mm.get_free_memory(device)
@@ -1045,10 +1062,12 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
     mean = torch.tensor((.485, .456, .406), device=device).view(1, 3, 1, 1, 1)
     std = torch.tensor((.229, .224, .225), device=device).view(1, 3, 1, 1, 1)
     started = time.perf_counter()
-    oom = False
+    oom, stored = False, [(p, p.dtype) for p in model.parameters() if fp32 and p.dtype != torch.float32]
     try:
         model.to(device)
-        with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16):
+        for p, _ in stored:
+            p.data = p.data.to(torch.float32)
+        with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=not fp32):
             for b in range(B):
                 def sink(f, pixels, base=b * frames):         # pixels [1, 3, n, H, W], ImageNet-normalized
                     mm.throw_exception_if_processing_interrupted()
@@ -1065,6 +1084,8 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
                                "back to the core decoder automatically") from None
         oom = True
     finally:
+        for p, dtype in stored:
+            p.data = p.data.to(dtype)
         if not keep_loaded or oom:
             model.to(mm.unet_offload_device())
         mm.soft_empty_cache()

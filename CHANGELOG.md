@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### H3 Open Regen: HDR output (2027-01-02)
+New inputs `hdr` (default off) and `hdr_model`, new outputs `hdr_images` and `hdr_info`, all last. With `hdr` off and an SDR
+source, `images` is bit-identical to before (tested, also with single values outside 0..1).
+- **`hdr_images`:** scene-linear float frames at the output size. An HDR source keeps its own light. An SDR source gets
+  generated light where it was clipped, from an HDR LoRA you pick or without weights; the report and `hdr_info` say so.
+- **fp32:** with `hdr` on, every VAE encode and decode of this node runs in fp32, whatever `decode_precision` says.
+- **EXR:** `save_prefix` writes a labelled sequence. Values beyond half float's +-65504 are counted in the report.
+- **H3 HDR Save EXR Sequence:** new optional input `hdr_info`. The pixels decide whether the file is called HDR.
+
+Results change in saved graphs:
+- **H3 Open Regen, HDR source with alpha and `fit` pad or crop:** the alpha is now placed like the picture. It was stretched.
+- **H3 Open Regen, fast decoder:** when it runs out of VRAM with an HDR source, the fallback decode keeps light above white.
+  A VAE that can only give 0..1 is refused before sampling. CrispVAE without its ComfyUI decoder now works with HDR sources.
+- **Colour lock on HDR (Open Regen, RefVSR Pro):** the hidden limit at about 29,000x white is gone. Below it nothing changes.
+
+NOT VERIFIED: real weights, GPU, image quality, flicker on footage.
+
 ### Teeth from a picture without control over the lips (2027-01-02)
 **H3 Identity Fusion**, three new optional inputs at the end: `teeth_positive`, `teeth_mask`, `teeth_on_frames`. The teeth
 conditioning gets its own latent and can change only the chosen area and frames; everywhere else the latent is the same as

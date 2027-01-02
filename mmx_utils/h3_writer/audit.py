@@ -156,7 +156,7 @@ def audit_prompt(
         return audit_base_prompt(prompt, mode, duration_seconds)
     positions: dict[str, re.Match[str]] = {}
     for section in REFERENCE_SECTIONS:
-        match = re.search(rf"(?im)^\s*{re.escape(section)}\s*:\s*", prompt)
+        match = re.search(rf"(?im)^[^\S\n]*{re.escape(section)}\s*:\s*", prompt)
         if match:
             positions[section] = match
 
@@ -171,7 +171,7 @@ def audit_prompt(
     detailed = sections.get("detailed_description", "")
     detailed_for_count = re.sub(r"\[Shot\s+\d+\]", "", detailed, flags=re.IGNORECASE)
     detailed_words = len(re.findall(r"[A-Za-z]+(?:[-'][A-Za-z]+)*", detailed_for_count))
-    has_shot_marker = bool(re.search(r"(?im)^\s*\[Shot\s+1\]", detailed))
+    has_shot_marker = bool(re.search(r"(?im)^[^\S\n]*\[Shot\s+1\]", detailed))
 
     summary_match = positions.get("summary")
     task_label = None
@@ -288,7 +288,7 @@ def audit_base_prompt(prompt: str, mode_key: str, duration_seconds: float | None
 
     positions: dict[str, re.Match[str]] = {}
     for section in BASE_SECTIONS:
-        match = re.search(rf"(?im)^\s*{re.escape(section)}\s*:\s*", prompt)
+        match = re.search(rf"(?im)^[^\S\n]*{re.escape(section)}\s*:\s*", prompt)
         if match:
             positions[section] = match
     missing = [s for s in BASE_SECTIONS if s not in positions]

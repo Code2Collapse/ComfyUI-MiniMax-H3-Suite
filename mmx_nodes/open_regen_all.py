@@ -15,10 +15,13 @@ mmx_utils/open_regen_ic.py); this file only orders them. Distributed as part of 
 """
 from __future__ import annotations
 
+import functools
+import gc
 import logging
 import math
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -48,8 +51,10 @@ if str(_PKG) not in sys.path:
 
 from mmx_nodes import latent_upscale_model as LU  # noqa: E402
 from mmx_nodes import open_regen as OR  # noqa: E402
+from mmx_nodes import open_regen_hdr as OH  # noqa: E402
 from mmx_utils import colour_lock as CL  # noqa: E402
 from mmx_utils import h3_aspect as A  # noqa: E402
+from mmx_utils import hdr_flow as HF  # noqa: E402
 from mmx_utils import hdr_pipe as HP  # noqa: E402
 from mmx_utils import open_regen_core as core  # noqa: E402
 from mmx_utils import open_regen_ic as R  # noqa: E402
@@ -70,7 +75,7 @@ def _out(node_output):
 
 
 def _resize_frames(frames, w, h, chunk=16, clamp_sdr=True):
-    """[N, H, W, C] -> [N, h, w, 3]: cover-scale (bilinear, antialiased when shrinking) + centre crop."""
+    """[N, H, W, C] -> [N, h, w, <= 3]: cover-scale (bilinear, antialiased when shrinking) + centre crop."""
     src_h, src_w = int(frames.shape[1]), int(frames.shape[2])
     if (src_w, src_h) == (w, h):
         return frames[..., :3].contiguous()
@@ -134,6 +139,16 @@ def _reference_for_lock(draft, plan, real, clamp_sdr=True):
     return ref
 
 
+def _share_above_white(images):
+    """Share of pixels above 1.0 (over 1.01, so rounding does not count)."""
+    over = total = 0
+    for frame in images:
+        _c2c_interrupt_check()  # L9.525 Stop button
+        total += int(frame.shape[0]) * int(frame.shape[1])
+        over += int((frame[..., :3] > 1.01).any(-1).sum())
+    return over / max(1, total)
+
+
 def _is_dynamic(vae):
     patcher = getattr(vae, "patcher", None)
     return bool(patcher is not None and callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic())
@@ -144,7 +159,10 @@ def _fp32_blocker(vae):
     model = getattr(vae, "first_stage_model", None)
     if model is None or not hasattr(vae, "vae_dtype"):
         return "the VAE object has no first_stage_model / vae_dtype"
-    dynamic = _is_dynamic(vae)
+    return _quantized(model, _is_dynamic(vae))
+
+
+def _quantized(model, dynamic):
     for p in model.parameters():
         quant = type(p).__name__ == "QuantizedTensor" or type(getattr(p, "data", p)).__name__ == "QuantizedTensor"
         if not p.dtype.is_floating_point or quant or (not dynamic and type(p.data) is not torch.Tensor):
@@ -163,29 +181,8 @@ def _is_dtype_mismatch(err):
 
 
 def _vae_decode_maybe_unclamped(vae, video, clamp_output=True):
-    """Decode video latent; when clamp_output=False, bypass [0,1] clamping on CrispVAE and stock MiniMaxH3VideoVAE."""
-    if clamp_output:
-        return vae.decode(video)
-    fsm = getattr(vae, "first_stage_model", None)
-    if fsm is not None and hasattr(fsm, "_finalize_pixels") and hasattr(fsm, "pixel_std") and hasattr(fsm, "pixel_mean"):
-        orig_fin = fsm._finalize_pixels
-        had_ovr = hasattr(fsm, "_clamp_output_override")
-        orig_ovr = getattr(fsm, "_clamp_output_override", None)
-        def _unclamped_fin(p):
-            return p.float() * fsm.pixel_std.to(p.device, dtype=torch.float32) + fsm.pixel_mean.to(p.device, dtype=torch.float32)
-        fsm._finalize_pixels = _unclamped_fin
-        if had_ovr:
-            fsm._clamp_output_override = False
-        try:
-            return vae.decode(video)
-        finally:
-            fsm._finalize_pixels = orig_fin
-            if had_ovr:
-                fsm._clamp_output_override = orig_ovr
-    try:
-        return vae.decode(video, vae_options={"clamp_output": False})
-    except TypeError:
-        return vae.decode(video)
+    """Decode a video latent; clamp_output=False keeps light above 1.0, or raises (hdr_flow.decode_unclamped)."""
+    return vae.decode(video) if clamp_output else HF.decode_unclamped(vae, video)
 
 
 def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
@@ -195,48 +192,123 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
       each weight to the INPUT dtype at use (comfy.ops.cast_bias_weight, cast_to_input in the H3 VAE), so only
       vae.vae_dtype is raised to float32 for this decode (the latent and every layer then run in float32).
       If that decode raises a dtype error, it is redone at the VAE dtype and the report says fp32 was NOT applied."""
-    note = ""
-    if precision == DECODE_PRECISIONS[1]:
-        why = _fp32_blocker(vae)
-        old = getattr(vae, "vae_dtype", None)
-        if why is None and old == torch.float32:
-            note = "; fp32 decode (the VAE is already float32)"
-        elif why is None and _is_dynamic(vae):
-            vae.vae_dtype = torch.float32
-            try:
-                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
-            except RuntimeError as e:
-                if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
-                    raise
-                images = None
-                err = str(e).splitlines()[0][:120]
-            finally:
-                vae.vae_dtype = old
-            if images is not None:
-                return images, "; fp32 decode (dynamic VRAM: weights cast to float32 per layer, VAE dtype " + \
-                    str(old).replace("torch.", "") + " kept)"
-            note = f"; fp32 decode NOT applied (dynamic VRAM: {err}), decoded at the VAE dtype"
-        elif why is None:
-            model = vae.first_stage_model
-            model.to(torch.float32)
-            vae.vae_dtype = torch.float32
-            try:
-                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
-            finally:
-                vae.vae_dtype = old
-                model.to(old)
-            return images, "; fp32 decode (weights restored to " + str(old).replace("torch.", "") + ")"
-        else:
-            note = f"; fp32 decode NOT applied ({why}), decoded at the VAE dtype"
-    return _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output), note
+    def decode():
+        return _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
+
+    return _in_fp32(vae, "decode", decode)[:2] if precision == DECODE_PRECISIONS[1] else (decode(), "")
 
 
-def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True):
+def _worker(vae, op):
+    """(VAE object that really does this step, its model). CrispVAE holds one VAE for encode and one for decode; without the
+    second it decodes with its own model (object None)."""
+    parts = vars(vae) if hasattr(vae, "__dict__") else {}
+    if "_enc_vae" in parts and "_dec_vae" in parts:
+        real = parts["_enc_vae" if op == "encode" else "_dec_vae"]
+        if real is None:
+            return None, parts.get("model") if op == "decode" else None
+        vae = real
+    return vae, getattr(vae, "first_stage_model", None)
+
+
+def _is_oom(err):
+    return isinstance(err, torch.OutOfMemoryError) or (isinstance(err, RuntimeError) and "not enough memory" in str(err).lower())
+
+
+def _float_tensors(model):
+    """[(module, its table, name, dtype)] of every float weight and buffer, to put each one back to exactly its own dtype."""
+    return [(table, name, t.dtype) for m in model.modules() for table in (m._parameters, m._buffers)
+            for name, t in table.items() if t is not None and t.is_floating_point()]
+
+
+def _put_back(stored):
+    for table, name, dtype in stored:
+        t = table[name]
+        if t.dtype != dtype:
+            t.data = t.data.to(dtype)
+
+
+def _in_fp32(vae, op, call):
+    """Run call() (a decode or encode of this VAE) in float32 -> (result, note, done). Everything is put back afterwards."""
+    real, model = _worker(vae, op)
+    own = real is None and isinstance(model, torch.nn.Module)       # CrispVAE's own decoder: no VAE object around it
+    why = _quantized(model, False) if own else _fp32_blocker(real)
+    if why is not None:
+        return call(), f"; fp32 {op} NOT applied ({why}), {op}d at the VAE dtype", False
+    old = next((p.dtype for p in model.parameters()), torch.float32) if own else real.vae_dtype
+    if old == torch.float32:
+        return call(), f"; fp32 {op} (the VAE is already float32)", True
+    name = str(old).replace("torch.", "")
+    if not own and _is_dynamic(real):
+        real.vae_dtype = torch.float32
+        try:
+            return call(), f"; fp32 {op} (dynamic VRAM: weights cast to float32 per layer, VAE dtype {name} kept)", True
+        except RuntimeError as e:
+            if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
+                raise
+            err = str(e).splitlines()[0][:120]
+        finally:
+            real.vae_dtype = old
+        return call(), f"; fp32 {op} NOT applied (dynamic VRAM: {err}), {op}d at the VAE dtype", False
+    stored, ready = _float_tensors(model), False
+    try:
+        model.to(torch.float32)                                 # may run out of memory half way: the finally repairs that
+        ready = True
+        if not own:
+            real.vae_dtype = torch.float32
+        return call(), f"; fp32 {op} (weights restored to {name})", True
+    except Exception as e:
+        if not _is_oom(e) or (ready and not own):               # a VAE object has its own way out of a full VRAM (tiles)
+            raise
+    finally:
+        if not own:
+            real.vae_dtype = old
+        _put_back(stored)
+    gc.collect()
+    return call(), f"; fp32 {op} NOT applied (out of memory in float32), {op}d at the VAE dtype", False
+
+
+class Fp32VAE:
+    """A VAE whose every encode and decode runs in float32; the rest goes to the VAE itself. log: [(step, note, done)]."""
+
+    def __init__(self, vae, label, log):
+        self.__dict__.update(_vae=vae, _label=label, _log=log)
+
+    def __setattr__(self, name, value):
+        setattr(self._vae, name, value)
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name in ("_vae", "_label", "_log"):
+            raise AttributeError(name)
+        value = getattr(self._vae, name)
+        if name not in ("encode", "decode", "encode_tiled", "decode_tiled") or not callable(value):
+            return value
+        op = name.split("_")[0]
+
+        @functools.wraps(value)                                 # its options stay visible to inspect.signature
+        def run(*args, **kwargs):
+            out, note, done = _in_fp32(self._vae, op, lambda: value(*args, **kwargs))
+            self._log.append((f"{self._label} {op}", note.lstrip("; "), done))
+            return out
+        return run
+
+
+def fp32_line(log, choice):
+    """One sentence for the report: what really ran in float32."""
+    failed = sorted({f"{step}: {note}" for step, note, done in log if not done})
+    if failed:
+        return "WARNING: 'hdr' is on, so every VAE step should run in fp32, but not here: " + "; ".join(failed)
+    steps = ", ".join(f"{step} x{n}" for step, n in Counter(step for step, _, _ in log).items())
+    return f"every VAE step ran in fp32 because 'hdr' is on ({steps}); decode_precision {choice!r} was not used"
+
+
+def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True, fast_fp32=False):
     video, _ = OR._h3_video(samples, "H3 Open Regen decode")
     if decoder == DECODERS[1]:
         images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae,
-                                     clamp_output=clamp_output)
-        if precision == DECODE_PRECISIONS[1]:
+                                     clamp_output=clamp_output, fp32=fast_fp32)
+        if fast_fp32 and isinstance(vae, Fp32VAE) and not rep.startswith("fallback"):
+            vae._log.append(("fast decoder", "fp32", True))
+        elif precision == DECODE_PRECISIONS[1]:
             rep += "; fp32 decode NOT applied (the fast decoder has no precision switch)"
         return images, rep
     if precision is None or precision == DECODE_PRECISIONS[0]:
@@ -253,7 +325,20 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
         fast_vae_name="", colour_lock=1.0, upscale_precision="bf16", save_latent=False, audio=None,
         lora_dtype="bf16", sampler_fn=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
         input_space="auto", scale=2.0):
-    """The whole pipeline; returns (images, audio, latent, report). `sampler_fn` is injectable for tests."""
+    """The whole pipeline without the HDR output; returns (images, audio, latent, report)."""
+    return run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
+                   custom_ratio, fit, anchor, upscaler, max_frames, seed, decoder, fast_vae_name, colour_lock,
+                   upscale_precision, save_latent, audio, lora_dtype, sampler_fn, colour_method, decode_precision,
+                   input_space, scale)[:4]
+
+
+def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
+            custom_ratio, fit, anchor, upscaler, max_frames=0, seed=REGEN_SEED, decoder=DECODERS[0],
+            fast_vae_name="", colour_lock=1.0, upscale_precision="bf16", save_latent=False, audio=None,
+            lora_dtype="bf16", sampler_fn=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
+            input_space="auto", scale=2.0, hdr=None, hdr_model=None, hdr_sampler_fn=None):
+    """The whole pipeline; returns (images, audio, latent, report, hdr_images, hdr_info); the last two are None while `hdr`
+    is off. `sampler_fn` / `hdr_sampler_fn` are injectable for tests."""
     choice = mode.get("mode") if isinstance(mode, dict) else mode
     if choice not in (MODE_REGEN, MODE_IC):
         raise ValueError(f"H3 Open Regen: mode must be {MODE_REGEN!r} or {MODE_IC!r}")
@@ -284,32 +369,80 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     else:
         images_sel = images[:int(max_frames)] if int(max_frames) > 0 else images
 
+    bad_px = 0
+    if OH.wanted(hdr):
+        bad_px = OH.count_bad(images_sel)       # cleaned frame by frame where they are read
     src_hdr_full = images_sel
-    work_images, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
-    is_hdr_mode = hdr_state is not None
+    is_hdr_mode = HP.uses_bridge(images_sel, input_space)
+    hdr_state, cut, doubt = None, 0.0, ""
     if is_hdr_mode:
+        hdr_state = HP.fit_clip(images_sel, input_space)
         lines.append(f"HDR bridge active ({input_space}): L_max={hdr_state['L_max']:.2f} (32-bit invertible shoulder + guided log2 gain-map)")
+        why = HF.can_decode_unclamped(vae)      # asked before sampling: a finished run is never lost to this
+        if why:
+            raise ValueError(f"H3 Open Regen: this picture is HDR, but the connected VAE cuts every pixel at white: {why}. "
+                             "Connect the MiniMax H3 video VAE (or CrispVAE) to 'vae', or set input_space to srgb_0_1 to "
+                             "work in SDR.")
+    else:
+        cut = _share_above_white(images_sel)
+        if OH.wanted(hdr) and str(input_space or "auto") == "auto":
+            doubt = OH.linear_doubt(images_sel, cut)
+    job = OH.Job(hdr, model, hdr_model, ic, is_hdr_mode, OR._files("loras"), bad_px)
+    vae_log = []
+    if job.on:                                  # the owner's rule: with HDR every VAE step is fp32, whatever decode_precision says
+        vae, audio_vae = Fp32VAE(vae, "video", vae_log), audio_vae and Fp32VAE(audio_vae, "audio", vae_log)
 
-    cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
-    frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
+    if aspect == "source":   # plan from the draft's TRUE ratio, not the 32 px canvas's rounded one
+        aspect, custom_ratio = "custom", f"{int(images.shape[2])}:{int(images.shape[1])}"
+    eff_scale = max(1.0, min(4.0, float(scale if scale is not None else 2.0)))
+
+    def plan_for(cells):
+        try:
+            return A.plan(cells, size_by, int(width), int(height), eff_scale, float(megapixels), aspect, custom_ratio, fit, anchor)
+        except A.SizingError as exc:
+            raise ValueError(f"H3 Open Regen: {exc}") from None
+
+    cw, chh = draft_canvas(int(images.shape[2]), int(images.shape[1]))
+    checked = None
+    if job.on:                                  # RAM and disk, before the first large copy is made
+        kept_w, kept_h = core.draft_size("keep", cw, chh)
+        checked = plan_for((kept_h // 16, kept_w // 16)).out_px
+        job.check_size(int(images_sel.shape[0]), *checked, draft_px=kept_w * kept_h)
+    if is_hdr_mode and not job.on:              # as before, to the last bit: frame by frame the vectorised log rounds differently
+        coded, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
+        hdr_state["pos_src"] = hdr_state["neg_src"] = None
+        frames = _resize_frames(coded, cw, chh, clamp_sdr=False)
+        del coded
+    elif is_hdr_mode or bad_px:                 # one frame at a time: a coded copy of a 4K clip would not fit beside it
+        frames = None
+        for i in range(int(images_sel.shape[0])):
+            _c2c_interrupt_check()  # L9.525 Stop button
+            part = OH.clean_frame(images_sel[i:i + 1]) if bad_px else images_sel[i:i + 1]
+            part = _resize_frames(HP.code_frame(part, hdr_state) if is_hdr_mode else part, cw, chh, clamp_sdr=not is_hdr_mode)
+            if frames is None:
+                frames = torch.empty((int(images_sel.shape[0]),) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
+            frames[i:i + 1] = part
+    else:
+        frames = _resize_frames(images_sel, cw, chh)
     min_real = R.MIN_REAL_FRAMES if ic else 0
     draft, real, dw, dh, rep = OR.prepare_draft(frames, "keep (snap to 32)", int(max_frames), core.FPS,
                                                 fps_map=OR.FPS_MAPS[1] if ic else OR.FPS_MAPS[0],
-                                                min_real_frames=min_real)
+                                                min_real_frames=min_real, clip_wide=job.on)
+    del frames
+    if not job.on:          # the older nodes' warning does not fit here: this node codes HDR before the VAE
+        rep = "\n".join(x for x in rep.split("\n") if x != R.HDR_WARNING)
     padded = int(draft.shape[0])
+    if cut:
+        now = "are cut to white" if float(draft.max()) <= 1.01 else \
+            "stay as they are (the source already has the size of the draft canvas)"
+        lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
+                     f"above 1.0 and {now}. If that is light, set input_space to linear_hdr")
     lines += [f"draft canvas {dw}x{dh} px (source {images.shape[2]}x{images.shape[1]})", rep]
 
     # 2. encode + plan + upscale
     latent = {"samples": vae.encode(draft[:, :, :, :3])}
     src_cells = tuple(int(v) for v in OR._h3_video(latent, "H3 Open Regen")[0].shape[-2:])
-    if aspect == "source":   # plan from the draft's TRUE ratio, not the 32 px canvas's rounded one
-        aspect, custom_ratio = "custom", f"{int(images.shape[2])}:{int(images.shape[1])}"
-    eff_scale = max(1.0, min(4.0, float(scale if scale is not None else 2.0)))
-    try:
-        plan = A.plan(src_cells, size_by, int(width), int(height), eff_scale, float(megapixels), aspect, custom_ratio,
-                      fit, anchor)
-    except A.SizingError as exc:
-        raise ValueError(f"H3 Open Regen: {exc}") from None
+    plan = plan_for(src_cells)
     lines.append(plan.report())
     mid = _intermediate_cells(plan.content_cells, src_cells)
     if mid is not None:
@@ -322,6 +455,22 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     if note:
         lines.append(note)
     out_w, out_h = plan.out_px
+
+    def place(i, clip_frames=None, clamp_sdr=not is_hdr_mode):
+        """Source frame i cropped / padded like the output, float32 on the CPU (made when it is needed, never the whole clip)."""
+        clip_frames = src_hdr_full if clip_frames is None else clip_frames
+        i = min(i, int(clip_frames.shape[0]) - 1)
+        frame = OH.clean_frame(clip_frames[i:i + 1]) if bad_px else clip_frames[i:i + 1]
+        return _reference_for_lock(frame, plan, 1, clamp_sdr=clamp_sdr)[0]
+
+    if job.on:
+        if (out_w, out_h) != checked:
+            job.check_size(real, out_w, out_h)
+        if job.lora is not None:
+            if OH.any_clipped(src_hdr_full, job.aces):
+                job.sample_draft(clip, vae, audio_vae, place, real, out_w, out_h, hdr_sampler_fn)
+            else:
+                job.notes.append("the source has no clipped pixels, so the HDR LoRA pass was skipped: it could add nothing")
 
     # 3. conditioning, target latent, model, sigmas
     if ic:
@@ -372,34 +521,109 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
         lines.append("refined latent saved to output/open_h3_latents/ before decoding")
 
     # 5. decode, finish, HDR re-expansion, colour lock
-    decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision, clamp_output=not is_hdr_mode)
-    lines.append(drep)
-    kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
-    lines.append(frep)
-    if is_hdr_mode:
-        # Place HDR source into the exact output plan geometry before guided gain-map re-expansion
-        hdr_placed = torch.nan_to_num(
-            _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False),
-            nan=0.0, posinf=16384.0, neginf=-16384.0,
-        )
-        kept_hdr_state = dict(hdr_state)
-        kept_hdr_state["pos_src"] = hdr_placed[..., :3].float().clamp_min(0.0).detach().cpu()
-        kept_hdr_state["neg_src"] = hdr_placed[..., :3].float().clamp_max(0.0).detach().cpu()
-        kept = HP.reexpand_hdr_from_sdr(kept, kept_hdr_state, radius=8, guide_eps=1e-3)
-        lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
-    if float(colour_lock) > 0:
-        ref = _reference_for_lock(src_hdr_full if is_hdr_mode else draft, plan, real, clamp_sdr=not is_hdr_mode)
-        k_lo = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                             mode="area").movedim(1, -1)
-        before = CL.mean_colour_error(k_lo, ref[..., :3].float())
-        kept = CL.lock(kept, ref, float(colour_lock), method=colour_method)
-        k_lo_a = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                               mode="area").movedim(1, -1)
-        after = CL.mean_colour_error(k_lo_a, ref[..., :3].float())
-        lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
-                     f"{after:.4f} (low frequencies only; not clamped)")
-    lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
-    return kept, sound, refined, "\n".join(lines)
+    if is_hdr_mode:                             # the lock reads the source itself; RAM for the decode
+        draft = None
+
+    def finish():
+        decoded, drep = _decode(refined, decoder, fast_vae_name, vae, DECODE_PRECISIONS[0] if job.on else decode_precision,
+                                clamp_output=not is_hdr_mode, fast_fp32=job.on)
+        lines.append(drep)
+        kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
+        del decoded
+        lines.append(frep)
+        if is_hdr_mode:
+            kept = _reexpand(kept, hdr_state, place)
+            lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
+        if float(colour_lock) > 0:
+            ref = _PlacedClip(src_hdr_full if is_hdr_mode else draft, real, lambda i, clip_frames: place(i, clip_frames))
+            before = _colour_error(kept, ref)
+            own = kept.is_inference() == torch.is_inference_mode_enabled()
+            kept = CL.lock(kept, ref, float(colour_lock), method=colour_method, inplace=own)
+            lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
+                         f"{_colour_error(kept, ref):.4f} (low frequencies only; not clamped)")
+        lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
+        if not job.on:
+            return kept, sound, None, None
+        inside = None
+        if plan.mode == "pad":
+            (oh, ow), (oy, ox), (ch_, cw_) = plan.out_cells, plan.offset_cells, plan.content_cells
+            inside = (oy / oh, (oy + ch_) / oh, ox / ow, (ox + cw_) / ow)
+        frames_hdr, text, info, notes = job.finish(kept, place, inside)
+        lines.extend(notes)
+        lines.append(fp32_line(vae_log, decode_precision))
+        lines[:0] = [doubt] * bool(doubt) + [f"hdr_images: {HF.describe(info)}", OH.slot0_line(kept, is_hdr_mode)]
+        return kept, sound, frames_hdr, text
+
+    def keep_latent():
+        """Sentence for an error or the log. A failed save never hides what went wrong before it."""
+        if save_latent:
+            return "The finished latent was saved before decoding (output/open_h3_latents/)."
+        try:
+            name = OR.save_refined(refined, real, "open_h3_regen", audio)
+        except Exception as err:  # noqa: BLE001
+            return f"Saving the finished latent failed too: {type(err).__name__}: {err}"
+        return (f"The finished latent is saved as output/{OR.LATENT_DIR}/{name}; load it with H3 Open Regen · Load Refined "
+                "Latent, no new sampling needed.")
+
+    try:
+        kept, sound, hdr_images, hdr_info = finish()
+    except Exception as exc:
+        if not (is_hdr_mode or job.on):
+            raise
+        raise RuntimeError(f"H3 Open Regen: sampling finished, but the HDR decode after it failed: {exc}\n{keep_latent()}"
+                           + job.left_over()) from exc
+    except BaseException:                       # Stop: ComfyUI shows no text for it, so the log says what is kept
+        if job.on:
+            LOG.warning("H3 Open Regen: stopped after sampling. %s%s", keep_latent(), job.left_over())
+        raise
+    if not job.on:
+        lines.insert(0, OH.slot0_line(kept, is_hdr_mode) + ". hdr_images is off; set 'hdr' to auto to get scene-linear frames "
+                                                          "with light above white there")
+    return kept, sound, refined, "\n".join(lines), hdr_images, hdr_info
+
+
+class _PlacedClip:
+    """A clip cropped / padded like the output for the colour lock, one frame made at a time (never the whole clip)."""
+    ndim = 4
+
+    def __init__(self, frames, count, place):
+        self.frames, self.count, self.place = frames, min(int(count), int(frames.shape[0])), place
+        self.shape = (self.count,) + tuple(place(0, frames).shape)
+
+    def __iter__(self):
+        return (self.place(i, self.frames) for i in range(self.count))
+
+    def __getitem__(self, index):
+        return torch.stack([self.place(int(i), self.frames) for i in index])
+
+
+def _colour_error(images, ref):
+    """colour_lock.mean_colour_error at the reference's size, frame by frame."""
+    total = n = 0
+    for frame, r in zip(images, ref):
+        _c2c_interrupt_check()  # L9.525 Stop button
+        small = F.interpolate(frame[None, ..., :3].movedim(-1, 1).float(), size=r.shape[:2], mode="area").movedim(1, -1)
+        total, n = total + CL.mean_colour_error(small, r[None, ..., :3].float()), n + 1
+    return total / max(1, n)
+
+
+def _reexpand(kept, hdr_state, place):
+    """hdr_pipe.reexpand_hdr_from_sdr one frame at a time with the source placed like the output: the same result as on the
+    whole clip, without the placed source and its positive and negative copies in RAM."""
+    own = kept.dtype == torch.float32 and kept.shape[-1] == 3 and hdr_state["alpha"] is None \
+        and kept.is_inference() == torch.is_inference_mode_enabled()
+    out = kept if own else None
+    for i in range(int(kept.shape[0])):
+        _c2c_interrupt_check()  # L9.525 Stop button
+        src = torch.nan_to_num(place(i)[None, ..., :3].float(), nan=0.0, posinf=16384.0, neginf=-16384.0).detach().cpu()
+        alpha = hdr_state["alpha"]
+        state = dict(hdr_state, pos_src=src.clamp_min(0.0), neg_src=src.clamp_max(0.0),
+                     alpha=None if alpha is None else place(i, alpha, False)[None])      # cropped / padded like the picture
+        frame = HP.reexpand_hdr_from_sdr(kept[i:i + 1], state, radius=8, guide_eps=1e-3)
+        if out is None:
+            out = torch.empty((int(kept.shape[0]),) + tuple(frame.shape[1:]), dtype=frame.dtype, device=frame.device)
+        out[i:i + 1] = frame
+    return out
 
 
 def _lora_list():
@@ -533,12 +757,15 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                                optional=True,
                                tooltip="size_by = scale: spatial upscale multiplier applied to draft canvas.",
                                extra_dict={"c2c_show_if": {"size_by": ["scale"]}}),
+                *OH.schema_inputs(loras),
             ],
             outputs=[io.Image.Output("images", tooltip="Regenerated frames at 24 fps, real frames only."),
                      io.Audio.Output("audio", tooltip="The draft's soundtrack cut to the kept frames (None when "
                                                       "no audio is connected)."),
                      io.Latent.Output("latent", tooltip="The refined H3 AV latent (for re-decoding)."),
-                     io.String.Output("report", tooltip="Every step's sizes, files, sigmas and the colour lock.")],
+                     io.String.Output("report", tooltip="Every step's sizes, files, sigmas and the colour lock."),
+                     *OH.schema_outputs()],
+            hidden=[io.Hidden.dynprompt, io.Hidden.unique_id],  # only to refuse an unknown word in 'hdr' (never saved)
         )
 
     @classmethod
@@ -546,15 +773,18 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                 custom_ratio, width, height, fit, upscaler, max_frames, seed, decoder, colour_lock,
                 anchor="center", fast_vae_name="", upscale_precision="bf16", lora_dtype="bf16", save_latent=False,
                 audio=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
-                input_space="auto", scale=2.0) -> io.NodeOutput:
-        imgs, sound, latent, report = run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width,
-                                          height, megapixels, aspect, custom_ratio, fit, anchor, upscaler,
-                                          max_frames, seed, decoder, fast_vae_name, colour_lock, upscale_precision,
-                                          save_latent, audio, lora_dtype, colour_method=colour_method,
-                                          decode_precision=decode_precision or DECODE_PRECISIONS[0],
-                                          input_space=input_space or "auto", scale=2.0 if scale is None else scale)
+                input_space="auto", scale=2.0, hdr=None, hdr_model=None) -> io.NodeOutput:
+        OH.check_raw(getattr(cls, "hidden", None))
+        imgs, sound, latent, report, light, info = run_hdr(
+            model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
+            custom_ratio, fit, anchor, upscaler, max_frames, seed, decoder, fast_vae_name, colour_lock, upscale_precision,
+            save_latent, audio, lora_dtype, colour_method=colour_method,
+            decode_precision=decode_precision or DECODE_PRECISIONS[0], input_space=input_space or "auto",
+            scale=2.0 if scale is None else scale, hdr=hdr, hdr_model=hdr_model)
         LOG.info(report)
-        return io.NodeOutput(imgs, sound, latent, report, ui={"text": [report]})
+        if info is None:
+            light, info = OH.blocked()
+        return io.NodeOutput(imgs, sound, latent, report, light, info, ui={"text": [report]})
 
 
 NODES = [MiniMaxH3_OpenRegen]

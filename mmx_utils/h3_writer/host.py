@@ -118,6 +118,18 @@ class Host:
                           "Pick another file")
         return path
 
+    def writer_folder(self) -> str | None:
+        """Where the window keeps versions, drafts and presets: a part of ComfyUI's user folder that its web page cannot read.
+        None without a running ComfyUI, so a test or a tool never writes there."""
+        try:
+            import folder_paths
+            from server import PromptServer
+            PromptServer.instance.prompt_queue  # noqa: B018
+            own = getattr(folder_paths, "get_system_user_directory", None)
+            return own("mmx_h3_writer") if own else os.path.join(folder_paths.get_user_directory(), "__mmx_h3_writer")
+        except Exception:  # noqa: BLE001 - no server
+            return None
+
     # -- the server ------------------------------------------------------------------------------------------------
     def listen_names(self) -> list[str]:
         """The names or addresses ComfyUI was told to listen on (--listen)."""

@@ -44,6 +44,8 @@ TASK = (
     "Restore fine details and remove degradation. Do not continue or change the scene."
 )
 PROMPT_JOIN = "\n\nScene description: "
+HDR_WARNING = ("WARNING: these frames hold light above 1.0. This older node gives them to the SDR-trained H3 VAE as they are, "
+               "which damages bright areas. Use 'H3 Open Regen (Regenerate + IC)': it keeps HDR")
 
 SIGMAS = {
     "up3": [0.834942, 0.696852, 0.468753, 0.0],
@@ -137,7 +139,7 @@ def _rgb_nchw(frames: torch.Tensor) -> torch.Tensor:
 
 
 def cover_resize(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
-    """[T,H,W,C] -> [T,height,width,3]: scale to cover, centre crop, clamp 0..1."""
+    """[T,H,W,C] -> [T,height,width,3]: scale to cover, centre crop, clamp 0..1 (not when a value lies outside)."""
     is_hdr = bool(frames.numel() and (float(frames.max()) > 1.01 or float(frames.min()) < -1e-3))
     out = []
     for i in range(0, frames.shape[0], RESIZE_CHUNK):

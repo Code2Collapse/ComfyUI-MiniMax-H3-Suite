@@ -1399,6 +1399,33 @@ What you set:
 - **Decoding:** the core H3 VAE (default, best fidelity) or NVIDIA's fast decoder.
 - **Colour:** `colour_lock` (default 1.0) puts each frame's colour and broad contrast back to the draft's, keeping the
   new detail and clamping nothing. `colour_method` local also fixes regional drift.
+- **HDR (`hdr`, off by default):** set it to `auto` and use the `hdr_images` output: scene-linear float frames at the
+  output size, for H3 HDR Save EXR Sequence. `images` stays what it was: an SDR picture for an SDR source.
+  - An HDR source keeps its own light (label `measured`).
+  - An SDR source gets light above white only where it was clipped, and that light is generated: by an HDR LoRA you pick
+    (`hdr_lora`, experimental, not yet checked with real weights), or without weights by smooth growth.
+  - How much light: codes from .957 upward count gradually, white counts fully, and nearby frames are averaged where the
+    picture is the same. So a sky that wobbles between 8-bit codes 250 and 252 changes by at most .08 stops per frame
+    (synthetic test), and one hot pixel does nothing. A clip that never reaches white gets no added light. If it does reach
+    white somewhere, an even area at .97 elsewhere also gets some (.7 stops without weights).
+  - ACES view: its exact way back is steep near white. Codes 250 and 252 alone lie .4 stops apart, so 8-bit noise in a
+    nearly white sky stays visible there.
+  - `hdr_info` and the report say which of these it is. If nothing is above white they say NOT HDR.
+  - Linear (EXR) source: set `input_space` to `linear_hdr` if little or nothing in it is above 1.0. `auto` then reads it as an
+    SDR picture and the midtones come out wrong by up to 3 stops. With `hdr` on, the report starts with a warning when a few
+    pixels are above 1.0, or when all values are exact 16-bit floats. A dark linear clip that was resized or graded in
+    between can not be recognised.
+  - Single pixels above 1.0 in a source read as SDR are cut to white when the clip is resized to the draft canvas. A source
+    that already has that size keeps them. The report says which happened.
+  - RAM from the decode on, beside the source, measured in output-size float32 clips (124 frames, CPU stand-in VAE, without
+    the VAE's own work memory; the same for stretch, pad and crop): `full frames` 2.1; `EXR only` 1.3 for an SDR source, 1.6
+    for an HDR source. One clip is 5.1 GiB at 2K and 11.6 GiB at 4K. An SDR source also keeps one copy at draft size.
+    RAM and disk are checked before the first large copy. With `hdr` on, an HDR source is coded frame by frame (.2 source
+    clips extra before the encode, instead of 5.8); with `hdr` off it works as before.
+  - `save_prefix` and the EXR writer are checked before sampling. Stop or an error after sampling keeps the finished latent.
+  - While `hdr` is on, every VAE encode and decode runs in fp32, whatever `decode_precision` says; the report confirms it, or
+    warns when a VAE can not (quantized weights, or out of memory in fp32: then it decodes at the VAE's own precision). So `images` can differ by rounding from a run with `hdr` off.
+  - API: `"hdr": "auto"` is enough, its settings are optional. An unknown word is an error.
 
 The older 14 Regenerate STD / IC nodes are under **MiniMax H3 / DEPR** and still load saved workflows.
 
@@ -1695,6 +1722,8 @@ Outputs are unchanged: measured bit-identical against the previous code.
 - (L9.669, 2026-12-27) Neon's stabilising branch is merged (Python part). HDR `dual_end_32bit_creative`: light error in a clipped synthetic fire with a perfect draft falls from 4.6 to 0.08 stops, and the new smoothing acts only where light is rebuilt (before this correction it removed 94 % of skin texture in the same picture). Reference clips and restored clips share one HDR curve. The mouth opening is measured correctly on turned heads. Region Edit `audio_mode` starts at `keep` again.
 - (L9.671, 2026-12-27) Reference pictures and videos in Tagged Reference to Video, Reference to Video HiRes and Open Regen (IC) keep full precision but stay in the 0..1 range the model knows. Since L9.669 sharp edges could reach the model as -0.33..1.37. Director stills got the same guard.
 - (L9.668, 2026-12-28) H3 HDR Gain Map Join: new optional last input `source` for `model_light`: the original camera clip an edited video was made from. Where both show the same thing, the result takes the source's colour, light and pixels; only the new part (hair, face, object) comes from the edited video, on the source's own clean background. Channels the source still holds are kept and only clipped ones are rebuilt. On one real 34-frame shot the colour difference outside the new part went from 6.9 to 0.0 of 255 and the compression blocks there were gone. Flames the edited video drew differently over the new part stay as drawn. Without `source` nothing changes.
+- **2027-01-02 (L9.525)** Stop now also works while H3 NegPiP encodes its terms, while the HDR dataset draws orbit frames and while a subject's look is measured over many frames. Results are the same.
+- **2027-01-02 (L9.701)** H3 Prompt Writer window, Python side for the next screens (the screens themselves are not in yet): rule checks with fixes, saved versions with a word diff, several variants side by side, a judge that looks at a finished clip, sections, a Sequence of clips, Music 3 captions and lyrics, and media tools (crop, trim, take a frame, audio, collage). Media tools run on the CPU beside a render, always write a new file and never change the source; Stop ends them at the next frame. CPU tested only: not yet run in a browser, in a running ComfyUI or with a real model.
 - **2027-01-02 H3 Context Window Sampling: `warm_up_frames` (experimental, L9.680):** new last input, default 0 (off, same numbers as before). The first frames of every later window then only give the model context and the picture comes from the window before, followed by a short fade. For lips or motion that go soft where a window starts. Must be shorter than the overlap. UNIT TESTED, not yet compared in a full-size render.
 - **2027-01-02 H3 Context Window Sampling: `reference_videos` (experimental, L9.680):** new last input, default as before. `cut to each window` gives every window only its own part of the reference videos, and counts time from the window's start; pictures stay whole. Before, each window still carried the whole reference videos. Made for long video replacements that drift back to the face of the source video near the end. In a small test (294 frames at 416x512, one step, one seed) two windows of 209 frames kept the new face stronger to the last frame than one pass did. A full-size render has not been compared yet.
 - **2027-01-02 H3 Identity Fusion: `teeth_positive`, `teeth_mask`, `teeth_on_frames` (experimental, L9.680):** three new last inputs, off when not connected. A second conditioning with a teeth picture gets its own latent and can only change the cells inside the mask and frames you allow, so its picture cannot open or close the lips elsewhere. The latent outside is bit-identical to the render without it (CPU, tiny H3); the decode can change pixels right next to the area slightly. About twice the time per step, and more graphics memory when it has more reference pictures. UNIT TESTED, not yet run on real weights.

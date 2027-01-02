@@ -7,6 +7,8 @@ STATUS = {
     "bad_key_name": 400, "file_not_allowed": 400,
     "not_local": 403, "address_blocked": 403, "consent_needed": 403,
     "target_missing": 404, "unknown_capture": 404, "unknown_job": 404, "file_missing": 404,
+    "unknown_version": 404, "unknown_preset": 404, "built_in": 409, "no_folder": 409,
+    "unknown_sequence": 404, "sequence_changed": 409,
     "capture_stale": 409, "capture_not_ready": 409, "queue_busy": 409, "role_needed": 409,
     "too_large": 413,
     "target_muted": 422, "target_unsupported": 422, "model_cannot_see": 422, "missing_node_type": 422,

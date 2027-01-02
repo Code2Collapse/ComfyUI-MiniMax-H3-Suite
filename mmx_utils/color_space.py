@@ -54,6 +54,11 @@ _RING_LO, _RING_HI = -0.25, 1.25
 _FAR_SHARE, _NEAR_SHARE = 1e-5, 0.05
 
 
+def holds_light(total: int, near: int, far: int) -> bool:
+    """The one rule for "is this HDR": near = pixels just outside 0..1, far = beyond any resize overshoot, of total."""
+    return far >= max(2, _FAR_SHARE * total) or (total > 0 and near >= _NEAR_SHARE * total)
+
+
 def is_scene_linear(*images: torch.Tensor | None) -> bool:
     """Do these clips hold scene-linear HDR (True) or display-referred 0..1 frames with, at most, resize overshoot?
 
@@ -62,7 +67,7 @@ def is_scene_linear(*images: torch.Tensor | None) -> bool:
     pixel at 1.02 must not switch the colour maths of a clip."""
     total = far = near = 0
     for img in images:
-        if img is None or not torch.is_tensor(img) or not img.is_floating_point() or img.numel() == 0:
+        if img is None or (torch.is_tensor(img) and (not img.is_floating_point() or img.numel() == 0)):
             continue
         for frame in (img if img.ndim > 3 else img[None]):
             rgb = frame[..., :3]
@@ -73,7 +78,7 @@ def is_scene_linear(*images: torch.Tensor | None) -> bool:
             total += hi.numel()
             near += int(((hi > 1.01) | (lo < -1e-3)).sum())
             far += int(((hi > _RING_HI) | (lo < _RING_LO)).sum())
-    return far >= max(2, _FAR_SHARE * total) or (total > 0 and near >= _NEAR_SHARE * total)
+    return holds_light(total, near, far)
 
 
 def limit_new_values(new: torch.Tensor, old: torch.Tensor) -> torch.Tensor:
