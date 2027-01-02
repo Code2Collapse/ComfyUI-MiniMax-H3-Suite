@@ -12,6 +12,7 @@ not raise, because the page has no node to show an error on.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import secrets
@@ -23,7 +24,7 @@ from typing import Any
 from mmx_utils import llm_http as L
 
 from . import capture as C
-from . import media, service
+from . import media, service, versions
 from .host import Host, ending, is_ours, locate
 from .modes import NotAllowedOutside, WriterError
 from .problems import Problem, from_writer
@@ -40,7 +41,7 @@ OPEN = ("waiting", "running")
 @dataclass
 class Job:
     id: str
-    kind: str                       # write | refine
+    kind: str                       # write | refine | variants | judge
     request: service.Request
     refs: list[media.Reference]
     prompt: str = ""
@@ -60,6 +61,10 @@ class Job:
     ended: float | None = None
     stop: threading.Event = field(default_factory=threading.Event)
     lock: Any = field(default_factory=threading.RLock)
+    work: Any = None                # variants, judge: work(job, hooks, host) fills data instead of writing one prompt
+    data: dict = field(default_factory=dict)                    # more keys for the reply, changed only under the lock
+    leaves: str = ""                # what goes to may_send_to, in words ('' = as write() sends it)
+    origin: versions.Origin | None = None                       # where its version belongs
 
     @property
     def outputs(self) -> list[str]:
@@ -94,12 +99,12 @@ def current(host: Host) -> Job | None:
 
 
 def create(kind: str, request: service.Request, refs: list[media.Reference], host: Host, prompt: str = "",
-           instruction: str = "", may_send_to: str = LOCAL, lane: str = "queue") -> Job:
+           instruction: str = "", may_send_to: str = LOCAL, lane: str = "queue", **more: Any) -> Job:
     with _LOCK:
         busy = current(host)
         if busy is not None:
             raise Problem("queue_busy", "A prompt is already being written.", "", "cancel_job", "Stop it", job_id=busy.id)
-        job = Job(secrets.token_hex(16), kind, request, refs, prompt, instruction, may_send_to, lane)
+        job = Job(secrets.token_hex(16), kind, request, refs, prompt, instruction, may_send_to, lane, **more)
         _JOBS[job.id] = job
         while len(_JOBS) > MAX_JOBS:
             del _JOBS[next(iter(_JOBS))]
@@ -172,10 +177,14 @@ def view(job: Job, host: Host) -> dict[str, Any]:
         if job.state == "waiting":
             out["runs_after"] = before
         if job.result is not None:
-            r = job.result
-            out.update(prompt=r.prompt, negative=r.negative, report=r.report, repaired=r.repaired, usage=r.usage,
-                       brief_json=r.brief_json, audit=audit_view(r.audit), **box_text(r.prompt))
+            out.update(result_view(job.result))
+        out.update(copy.deepcopy(job.data))
     return out
+
+
+def result_view(r: service.Result) -> dict:
+    return dict(prompt=r.prompt, negative=r.negative, report=r.report, repaired=r.repaired, usage=r.usage,
+                brief_json=r.brief_json, audit=audit_view(r.audit), **box_text(r.prompt))
 
 
 def audit_view(audit: dict) -> dict:
@@ -269,6 +278,21 @@ class _Live:
         self.host.send(EVENT, data, self.client)
 
 
+def problem_of(e: Exception, job: Job) -> Problem:
+    """What the window shows when a model call failed; also logs it."""
+    if isinstance(e, Problem):
+        return e
+    if not isinstance(e, WriterError):
+        _LOG.error("H3 Prompt Writer window: the job failed", exc_info=e)
+        return Problem("internal", f"The writer failed ({type(e).__name__}). ComfyUI's log has the details.", "", "retry",
+                       "Try again")
+    _LOG.warning("H3 Prompt Writer window: %s", e.message)
+    if isinstance(e, NotAllowedOutside):
+        ask = f"{e.message} Sending it now sends {job.leaves or service.what_leaves(job.request, job.refs)} to {e.host}."
+        return Problem("consent_needed", ask, e.host, "consent", f"Send to {e.host}", host=e.host)
+    return from_writer(e.message, job.request.provider)
+
+
 def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_provider=None,
         host: Host | None = None, client: str | None = None) -> str:
     """Returns the line for the node's report. Raises only ComfyUI's own Stop; the window's Stop ends the job normally,
@@ -299,28 +323,25 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
                           job.may_send_to, lambda: not host.queue_items()[1])
     try:
         look()
-        if job.kind == "refine":
+        if job.work is not None:
+            job.work(job, hooks, host)
+            result = None
+        elif job.kind == "refine":
             result = service.refine(job.request, job.refs, job.prompt, job.instruction, hooks)
         else:
             result = service.write(job.request, job.refs, hooks)
+        if result is not None and job.origin is not None:
+            source = {"instruction": job.instruction, "before": job.prompt} if job.kind == "refine" else {}
+            kept = versions.keep(host, job.origin, job.kind, result, source, audit_view(result.audit))
+            with job.lock:
+                job.data.update(kept)
         with job.lock:
             job.result, job.phase = result, "done"
         job.finish("done")
         return "window job: done"
-    except NotAllowedOutside as e:
-        ask = f"{e.message} Sending it now sends {service.what_leaves(job.request, job.refs)} to {e.host}."
-        job.finish("failed", Problem("consent_needed", ask, e.host, "consent", f"Send to {e.host}", host=e.host))
-        _LOG.warning("H3 Prompt Writer window: %s", e.message)
-        return "window job: " + e.message
-    except WriterError as e:
-        job.finish("failed", from_writer(e.message, job.request.provider))
-        _LOG.warning("H3 Prompt Writer window: %s", e.message)
-        return "window job: " + e.message
     except Exception as e:  # noqa: BLE001 - the window shows it; the log keeps the details
-        _LOG.exception("H3 Prompt Writer window: the job failed")
-        job.finish("failed", Problem("internal", f"The writer failed ({type(e).__name__}). ComfyUI's log has the details.",
-                                     "", "retry", "Try again"))
-        return "window job: failed"
+        job.finish("failed", problem_of(e, job))
+        return "window job: " + (e.message if isinstance(e, WriterError) else "failed")
     except BaseException as e:                      # a Stop: the window's own, or ComfyUI's
         job.finish("cancelled", stopped_by_user())
         if any(e is w for w in window_stop):

@@ -10,6 +10,7 @@ English word patterns, no parser: unusual wording can slip through. Stdlib only.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 _BODY = frozenset(
     "tagtag he she it they him her them i we someone somebody who man men woman women person persons people boy boys girl "
@@ -216,6 +217,7 @@ _ALREADY = re.compile(r"(?i)\balready\s+(?:(?:fully|completely|entirely)\s+)?(?:
                       r"in place|replaced|transformed|there\b|present\b)")
 
 
+@lru_cache(64)                                 # the live checks ask about the same brief again and again
 def on_screen_change(brief: str) -> bool:
     """True when the brief itself asks for a visible change over time. It is not enough to name one: a brief that rules
     it out, or says the replacement is there on the first frame, keeps the first-frame rule."""
