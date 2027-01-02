@@ -505,7 +505,7 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                               tooltip="Where teeth may appear, for example the inner mouth of the cropped picture: one frame, or "
                                       "one per frame of the clip. On frames with an empty mask no teeth are allowed. The area "
                                       "is rounded out to blocks of 32 pixels, and frames in a row share one area, so the "
-                                      "teeth do not flicker. Not connected: the whole picture on the frames in teeth_on_frames.",
+                                      "teeth do not flicker; lips inside these blocks follow teeth_positive. Not connected: the whole picture on the frames in teeth_on_frames.",
                               extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
                 io.String.Input("teeth_on_frames", default="", optional=True,
                                 tooltip="Frames that may show the teeth, for example 5-42, 52-85; start with 'not' for all "
