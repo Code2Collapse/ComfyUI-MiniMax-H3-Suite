@@ -1401,8 +1401,19 @@ What you set:
   - An HDR source keeps its own light (label `measured`).
   - An SDR source gets light above white only where it was clipped, and that light is generated: by an HDR LoRA you pick
     (`hdr_lora`, experimental, not yet checked with real weights), or without weights by smooth growth.
+  - How much light: codes from .957 upward count gradually, white counts fully, and nearby frames are averaged where the
+    picture is the same. So a sky that wobbles between 8-bit codes 250 and 252 changes by at most .08 stops per frame
+    (synthetic test), and one hot pixel does nothing. A clip that never reaches white gets no added light. If it does reach
+    white somewhere, an even area at .97 elsewhere also gets some (.7 stops without weights).
+  - ACES view: its exact way back is steep near white. Codes 250 and 252 alone lie .4 stops apart, so 8-bit noise in a
+    nearly white sky stays visible there.
   - `hdr_info` and the report say which of these it is. If nothing is above white they say NOT HDR.
-  - RAM: `full frames` needs two output-size float32 clips beside the source, `EXR only` one.
+  - RAM from the decode on, beside the source, measured in output-size float32 clips (124 frames, CPU stand-in VAE, without
+    the VAE's own work memory; the same for stretch, pad and crop): `full frames` 2.1; `EXR only` 1.3 for an SDR source, 1.6
+    for an HDR source. One clip is 5.1 GiB at 2K and 11.6 GiB at 4K. An SDR source also keeps one copy at draft size.
+  - `save_prefix` and the EXR writer are checked before sampling. Stop or an error after sampling keeps the finished latent.
+  - While `hdr` is on, an HDR source and the HDR LoRA pass are decoded in fp32. An SDR source follows `decode_precision`.
+  - API: `"hdr": "auto"` is enough, its settings are optional. An unknown word is an error.
 
 The older 14 Regenerate STD / IC nodes are under **MiniMax H3 / DEPR** and still load saved workflows.
 

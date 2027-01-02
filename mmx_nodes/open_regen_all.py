@@ -289,6 +289,9 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
     else:
         images_sel = images[:int(max_frames)] if int(max_frames) > 0 else images
 
+    bad_px = 0
+    if OH.wanted(hdr):
+        images_sel, bad_px = OH.clean(images_sel)
     src_hdr_full = images_sel
     work_images, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
     is_hdr_mode = hdr_state is not None
@@ -304,7 +307,7 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
         if cut:
             lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
                          "above 1.0 and are cut to white. If that is light, set input_space to linear_hdr")
-    job = OH.Job(hdr, model, hdr_model, ic, is_hdr_mode, OR._files("loras"))
+    job = OH.Job(hdr, model, hdr_model, ic, is_hdr_mode, OR._files("loras"), bad_px)
 
     cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
     frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
@@ -314,7 +317,10 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
     min_real = R.MIN_REAL_FRAMES if ic else 0
     draft, real, dw, dh, rep = OR.prepare_draft(frames, "keep (snap to 32)", int(max_frames), core.FPS,
                                                 fps_map=OR.FPS_MAPS[1] if ic else OR.FPS_MAPS[0],
-                                                min_real_frames=min_real)
+                                                min_real_frames=min_real, clip_wide=job.on)
+    del frames
+    if not job.on:          # the older nodes' warning does not fit here: this node codes HDR before the VAE
+        rep = "\n".join(x for x in rep.split("\n") if x != R.HDR_WARNING)
     padded = int(draft.shape[0])
     lines += [f"draft canvas {dw}x{dh} px (source {images.shape[2]}x{images.shape[1]})", rep]
 
@@ -405,6 +411,9 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
         lines.append("refined latent saved to output/open_h3_latents/ before decoding")
 
     # 5. decode, finish, HDR re-expansion, colour lock
+    if is_hdr_mode:                             # the lock reads the source itself; RAM for the decode
+        draft = None
+
     def finish():
         precision = DECODE_PRECISIONS[1] if job.on and is_hdr_mode else decode_precision
         decoded, drep = _decode(refined, decoder, fast_vae_name, vae, precision, clamp_output=not is_hdr_mode)
@@ -416,17 +425,12 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
             kept = _reexpand(kept, hdr_state, place)
             lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
         if float(colour_lock) > 0:
-            ref = _reference_for_lock(src_hdr_full if is_hdr_mode else draft, plan, real, clamp_sdr=not is_hdr_mode)
-            k_lo = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                                 mode="area").movedim(1, -1)
-            before = CL.mean_colour_error(k_lo, ref[..., :3].float())
-            del k_lo
-            kept = CL.lock(kept, ref, float(colour_lock), method=colour_method, inplace=is_hdr_mode)
-            k_lo_a = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                                   mode="area").movedim(1, -1)
-            after = CL.mean_colour_error(k_lo_a, ref[..., :3].float())
+            ref = _PlacedClip(src_hdr_full if is_hdr_mode else draft, real, lambda i, clip_frames: place(i, clip_frames))
+            before = _colour_error(kept, ref)
+            own = kept.is_inference() == torch.is_inference_mode_enabled()
+            kept = CL.lock(kept, ref, float(colour_lock), method=colour_method, inplace=own)
             lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
-                         f"{after:.4f} (low frequencies only; not clamped)")
+                         f"{_colour_error(kept, ref):.4f} (low frequencies only; not clamped)")
         lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
         if not job.on:
             return kept, sound, None, None
@@ -436,25 +440,60 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
             inside = (oy / oh, (oy + ch_) / oh, ox / ow, (ox + cw_) / ow)
         frames_hdr, text, info, notes = job.finish(kept, place, inside)
         lines.extend(notes)
-        lines.insert(0, f"hdr_images: {HF.describe(info)}")
-        if not is_hdr_mode:
-            lines.insert(1, "images stays an SDR picture: for light above white use hdr_images")
+        lines[:0] = [f"hdr_images: {HF.describe(info)}", OH.slot0_line(kept, is_hdr_mode)]
         return kept, sound, frames_hdr, text
+
+    def keep_latent():
+        """Sentence for an error or the log. A failed save never hides what went wrong before it."""
+        if save_latent:
+            return "The finished latent was saved before decoding (output/open_h3_latents/)."
+        try:
+            name = OR.save_refined(refined, real, "open_h3_regen", audio)
+        except Exception as err:  # noqa: BLE001
+            return f"Saving the finished latent failed too: {type(err).__name__}: {err}"
+        return (f"The finished latent is saved as output/{OR.LATENT_DIR}/{name}; load it with H3 Open Regen · Load Refined "
+                "Latent, no new sampling needed.")
 
     try:
         kept, sound, hdr_images, hdr_info = finish()
-    except Exception as exc:  # noqa: BLE001 - Stop is a BaseException and passes through
-        if save_latent or not (is_hdr_mode or job.on):
+    except Exception as exc:
+        if not (is_hdr_mode or job.on):
             raise
-        name = OR.save_refined(refined, real, "open_h3_regen", audio)
-        raise RuntimeError(f"H3 Open Regen: sampling finished, but the HDR decode after it failed: {exc}\nThe finished "
-                           f"latent is saved as output/{OR.LATENT_DIR}/{name}; load it with H3 Open Regen · Load Refined "
-                           "Latent, no new sampling needed.") from exc
+        raise RuntimeError(f"H3 Open Regen: sampling finished, but the HDR decode after it failed: {exc}\n{keep_latent()}"
+                           + job.left_over()) from exc
+    except BaseException:                       # Stop: ComfyUI shows no text for it, so the log says what is kept
+        if job.on:
+            LOG.warning("H3 Open Regen: stopped after sampling. %s%s", keep_latent(), job.left_over())
+        raise
     if not job.on:
-        lines.insert(0, ("images holds the source's light above white (scene-linear float)" if is_hdr_mode else
-                         "images is an SDR picture, nothing above white") +
-                     "; hdr_images is off. Set 'hdr' to auto to get scene-linear frames with light above white there")
+        lines.insert(0, OH.slot0_line(kept, is_hdr_mode) + ". hdr_images is off; set 'hdr' to auto to get scene-linear frames "
+                                                          "with light above white there")
     return kept, sound, refined, "\n".join(lines), hdr_images, hdr_info
+
+
+class _PlacedClip:
+    """A clip cropped / padded like the output for the colour lock, one frame made at a time (never the whole clip)."""
+    ndim = 4
+
+    def __init__(self, frames, count, place):
+        self.frames, self.count, self.place = frames, min(int(count), int(frames.shape[0])), place
+        self.shape = (self.count,) + tuple(place(0, frames).shape)
+
+    def __iter__(self):
+        return (self.place(i, self.frames) for i in range(self.count))
+
+    def __getitem__(self, index):
+        return torch.stack([self.place(int(i), self.frames) for i in index])
+
+
+def _colour_error(images, ref):
+    """colour_lock.mean_colour_error at the reference's size, frame by frame."""
+    total = n = 0
+    for frame, r in zip(images, ref):
+        _c2c_interrupt_check()  # L9.525 Stop button
+        small = F.interpolate(frame[None, ..., :3].movedim(-1, 1).float(), size=r.shape[:2], mode="area").movedim(1, -1)
+        total, n = total + CL.mean_colour_error(small, r[None, ..., :3].float()), n + 1
+    return total / max(1, n)
 
 
 def _reexpand(kept, hdr_state, place):
@@ -615,6 +654,7 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                      io.Latent.Output("latent", tooltip="The refined H3 AV latent (for re-decoding)."),
                      io.String.Output("report", tooltip="Every step's sizes, files, sigmas and the colour lock."),
                      *OH.schema_outputs()],
+            hidden=[io.Hidden.dynprompt, io.Hidden.unique_id],  # only to refuse an unknown word in 'hdr' (never saved)
         )
 
     @classmethod
@@ -623,6 +663,7 @@ class MiniMaxH3_OpenRegen(io.ComfyNode):
                 anchor="center", fast_vae_name="", upscale_precision="bf16", lora_dtype="bf16", save_latent=False,
                 audio=None, colour_method="global", decode_precision=DECODE_PRECISIONS[0],
                 input_space="auto", scale=2.0, hdr=None, hdr_model=None) -> io.NodeOutput:
+        OH.check_raw(getattr(cls, "hidden", None))
         imgs, sound, latent, report, light, info = run_hdr(
             model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, height, megapixels, aspect,
             custom_ratio, fit, anchor, upscaler, max_frames, seed, decoder, fast_vae_name, colour_lock, upscale_precision,

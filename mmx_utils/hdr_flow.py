@@ -13,13 +13,12 @@ import math
 import os
 import threading
 
-import cv2
-import numpy as np
 import torch
 import torch.nn.functional as F
 
 from . import hdr_aces as HA
-from .hdr_match import VIEWS, _hard_edge, display_light
+from .color_space import holds_light
+from .hdr_match import VIEWS, display_light
 from .hdr_model_light import _blur, _smooth
 from .interrupt_check import check as _c2c_check_interrupt
 
@@ -112,13 +111,17 @@ class Meter:
     """Peak and share above white, always from the pixels; frames go in one by one."""
 
     def __init__(self):
-        self.total = self.near = self.far = self.above = 0
+        self.total = self.near = self.far = self.above = self.bad = 0
         self.peak = 0.0
 
     def add(self, frame) -> tuple[float, float]:
-        """frame [H, W, C]; returns (peak, share above white) of this frame."""
-        top = torch.nan_to_num(frame[..., :3].float(), nan=0.0, posinf=0.0, neginf=0.0).amax(-1)
-        peak, above, n = float(top.max()), int((top > 1.0).sum()), top.numel()
+        """frame [H, W, C]; returns (peak, share above white) of this frame. NaN and inf are counted, not measured."""
+        rgb = frame[..., :3].float()
+        top, n = rgb.amax(-1), rgb.shape[0] * rgb.shape[1]
+        if not bool(torch.isfinite(rgb).all()):
+            self.bad += int((~torch.isfinite(rgb)).any(-1).sum())
+            top = torch.nan_to_num(rgb, nan=0.0, posinf=0.0, neginf=0.0).amax(-1)
+        peak, above = float(top.max()), int((top > 1.0).sum())
         self.peak = max(self.peak, peak)
         self.total, self.above = self.total + n, self.above + above
         self.near, self.far = self.near + int((top > 1.01).sum()), self.far + int((top > 1.25).sum())
@@ -126,7 +129,7 @@ class Meter:
 
     def hdr(self) -> bool:
         """The rule of color_space.is_scene_linear: a few overshooting pixels are not light."""
-        return self.far >= max(2, 1e-6 * self.total) or (self.total > 0 and self.near >= 0.05 * self.total)
+        return holds_light(self.total, self.near, self.far)
 
 
 def measure(frames) -> Meter:
@@ -168,54 +171,109 @@ def read_info(text) -> dict:
 def describe(info: dict) -> str:
     """The one sentence for reports. Only this calls a picture HDR."""
     if not info.get("hdr"):
-        return f"NOT HDR: {LIGHTS['none_above_white']} (peak {info['peak']:.3g}x)"
+        trace = f"only {100 * info['share_above_white']:.5f} % of the pixels are above white, too few to be light" \
+            if info["share_above_white"] else LIGHTS["none_above_white"]
+        return f"NOT HDR: {trace} (peak {info['peak']:.3g}x)"
     origin = LIGHTS.get(info.get("light"), "where the light comes from is not known (no hdr_info wired)")
     return (f"HDR: peak {info['peak']:.4g}x white, {100 * info['share_above_white']:.4f} % of the pixels above white; {origin}"
             + (f" ({info['weights']})" if info.get("weights") else ""))
 
 
 # ------------------------------------------------------------------------------------------- SDR source: where it clipped
-CLIP_ON, CLIP_OFF, BASE_MIN = 0.985, 0.96, 0.8
 ACES_WHITE = 16.3                   # hdr_aces.undo_aces_view_exact: code 1.0
+CLIP_START, CLIP_FULL = 0.957, 1.0  # an even area starts to count as clipped here, and counts fully here
+WORK_SHORT = 540                    # short side the strength is worked out at
+REAL_START, REAL_FULL = 0.975, 0.99  # a clip that never gets this bright in any area has nothing clipped: no light is added
+SCALES = ((1 / 720, 0.25), (1 / 180, 0.35), (1 / 48, 0.40))     # blur as a share of the short side, weight
+TIME_RADIUS, TIME_SIGMA, TIME_ALIKE = 6, 3.0, 0.03
 
 
-def source_clip_mask(source: torch.Tensor) -> np.ndarray:
-    """[H, W, 3] SDR code of the SOURCE -> bool [H, W]: one or more channels are clipped (a flame is clipped in red long
-    before green and blue). On at 0.985, held down to 0.96 where it touches such a pixel, one pixel smaller."""
-    top = source[..., :3].amax(-1).cpu().numpy()
-    wide = (top >= CLIP_OFF).astype(np.uint8)
-    if not (top >= CLIP_ON).any():
-        return np.zeros(top.shape, bool)
-    _, label = cv2.connectedComponents(wide, connectivity=8)
-    keep = np.zeros(int(label.max()) + 1, bool)
-    keep[np.unique(label[top >= CLIP_ON])] = True
-    keep[0] = False
-    return cv2.erode(keep[label].astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_REPLICATE) > 0
+def _shrink(x, short):
+    k = min(1.0, short / min(x.shape[-2:]))
+    return F.interpolate(x, size=(max(1, round(x.shape[-2] * k)), max(1, round(x.shape[-1] * k))), mode="area") if k < 1 else x
 
 
-def lift_clipped(base: torch.Tensor, source: torch.Tensor):
-    """(base code with the channels that were clipped in the source back at 1.0, how deep inside the clipped area [H, W]
-    0..1). Both start at 0 on the edge, so there is no ring. The regenerated pixel has to be bright too (over 0.8)."""
-    code = torch.nan_to_num(base[..., :3].float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0).cpu()
-    area = source_clip_mask(source) & (code.amax(-1).numpy() > BASE_MIN)
-    if not area.any():
-        return code, None
-    solid = area.astype(np.uint8)
-    d = cv2.distanceTransform(solid, cv2.DIST_L2, 5)
-    # How fast light grows from the edge: slowly where the picture runs smoothly into the clipped area (a flame, a sky), or
-    # the edge would show as a ring; quickly at a hard edge (a lamp, a window), where the light really jumps.
-    short = min(area.shape)
-    slow, fast = max(2.0, short / 48.0), max(1.0, short / 180.0)
-    rim = (solid - cv2.erode(solid, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_REPLICATE)).astype(np.float32)
-    top = display_light(source[..., :3].float().cpu().clamp(0.0, 1.0).amax(-1), VIEWS[0]).clamp_min(1e-4).numpy()
-    hard = torch.from_numpy(np.stack([rim * _hard_edge(top, max(2, round(short / 360.0))), rim]))[:, None]
-    hard = _blur(hard, slow).clamp_min(0.0)
-    hard = (hard[0, 0] / hard[1, 0].clamp_min(1e-5)).clamp(0.0, 1.0).numpy()
-    deep = 1.0 - np.exp(-d / (slow + (fast - slow) * hard))
-    deep = np.minimum(deep, cv2.GaussianBlur(deep, (0, 0), max(0.8, slow / 4.0), borderType=cv2.BORDER_REPLICATE)) * area
-    near = torch.from_numpy(1.0 - np.exp(-d.astype(np.float32)))[..., None]
-    gone = ((source[..., :3].float().cpu() - CLIP_OFF) / (CLIP_ON - CLIP_OFF)).clamp(0.0, 1.0)      # per channel
-    return code + (1.0 - code) * near * gone, torch.from_numpy(deep.astype(np.float32))
+def clip_level(frames, view=VIEWS[0]) -> float:
+    """0..1: does this clip reach white anywhere, in an area larger than a hot pixel? One number for the whole clip, so it can
+    not flicker."""
+    best = 0.0
+    for frame in frames:
+        _c2c_check_interrupt()  # L9.525 Stop button
+        x = torch.nan_to_num(frame[..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0)
+        x = _shrink((x.amin(-1) if view == VIEWS[2] else x.amax(-1))[None, None], WORK_SHORT)
+        near = ((x - REAL_START) / (REAL_FULL - REAL_START)).clamp(0.0, 1.0)
+        best = max(best, float(_blur(near, max(1.0, min(x.shape[-2:]) / 360.0)).max()))
+        if best >= 0.75:
+            return 1.0
+    return float(_smooth(torch.tensor((best - 0.25) / 0.5)))
+
+
+class ClipStrength:
+    """How clipped the SOURCE is, 0..1 for every pixel and frame, without any on/off decision.
+
+    Codes from .914 to 1 count gradually. That is averaged over three distances, and only the part above one half counts:
+    so an edge starts at 0 (no ring), one hot pixel does nothing, and a one-code wobble moves the strength a little. Then
+    each frame is averaged with its neighbours in time (+-6 frames, centred: no lag), pixel by pixel and only as far as
+    the source shows the same brightness there: a cut, a flash and a moving lamp do not match, so nothing smears.
+    The regenerated picture must be bright there too (fades in from .7 to .9), and the clip must reach white somewhere
+    (`clip_level`): in a clip that never does, the strength is 0 everywhere.
+    Most clipped channel: a flame is clipped in red long before green and blue. ACES view: least clipped channel, because
+    that view mixes the channels and the others still tell the light."""
+
+    def __init__(self, images, source, view=VIEWS[0]):
+        self.images, self.source, self.aces = images, source, view == VIEWS[2]
+        self.n, h, w = images.shape[:3]
+        self.full = (h, w)
+        k = min(1.0, WORK_SHORT / min(h, w))
+        self.size = (max(1, round(h * k)), max(1, round(w * k)))
+        self.raw = {}
+        self.level = clip_level((source(i) for i in range(self.n)), view)
+
+    def _one(self, i):
+        if i not in self.raw:
+            self.raw = {j: v for j, v in self.raw.items() if abs(j - i) <= 2 * TIME_RADIUS}
+            src = torch.nan_to_num(self.source(i)[..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+            base = torch.nan_to_num(self.images[i][..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0)
+            x = torch.stack([src.amax(-1), src.amin(-1), base.amax(-1)])[None]
+            if src.shape[:2] != self.size:
+                x = F.interpolate(x, size=self.size, mode="area")
+            gate = _smooth((x[:, 2:] - 0.7) / 0.2)
+            low = 2 * CLIP_START - CLIP_FULL
+            near = ((x[:, :2] - low) / (CLIP_FULL - low)).clamp(0.0, 1.0) * gate
+            short = min(self.size)
+            deep = sum(k * _smooth(2.0 * _blur(near, max(0.5, r * short)) - 1.0) for r, k in SCALES)
+            self.raw[i] = deep[0], _blur(x[:, :1], max(0.5, short / 360.0))[0]
+        return self.raw[i]
+
+    def at(self, i):
+        """(strength, strength counting only pixels clipped in all channels), both [H, W] at the output size."""
+        if self.level <= 0:
+            none = torch.zeros(self.full)
+            return none, none
+        mine = self._one(i)[1]
+        num = den = 0.0
+        for j in range(max(0, i - TIME_RADIUS), min(self.n, i + TIME_RADIUS + 1)):
+            _c2c_check_interrupt()  # L9.525 Stop button
+            deep, look = self._one(j)
+            k = math.exp(-0.5 * ((j - i) / TIME_SIGMA) ** 2) * torch.exp(-((look - mine) / TIME_ALIKE) ** 2)
+            num, den = num + k * deep, den + k
+        s = (num / den)[None] * self.level
+        if self.size != self.full:
+            s = F.interpolate(s, size=self.full, mode="bilinear", align_corners=False)
+        return (s[0, 1], s[0, 1]) if self.aces else (s[0, 0], s[0, 1])
+
+
+def _still(base, source, view):
+    """Strength of a single frame (no neighbours)."""
+    return ClipStrength(base[None], lambda i: source, view).at(0)
+
+
+def lift_clipped(base: torch.Tensor, source: torch.Tensor, strength=None, view: str = VIEWS[0]):
+    """(base code with the channels that were clipped in the source raised to 1.0 by the strength, strength [H, W])."""
+    strength = _still(base, source, view)[0] if strength is None else strength
+    code = torch.nan_to_num(base[..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    src = torch.nan_to_num(source[..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0)
+    return code + (1.0 - code) * strength[..., None] * _smooth((src - 0.90) / 0.08), strength
 
 
 def extra_stops(view: str, max_stops: float) -> float:
@@ -230,13 +288,13 @@ def view_light(code: torch.Tensor, view: str) -> torch.Tensor:
     return torch.from_numpy(HA.undo_aces_view_exact(code.numpy(), check=_c2c_check_interrupt)[0])
 
 
-def expand_clipped(base: torch.Tensor, source: torch.Tensor, view: str, max_stops: float) -> torch.Tensor:
+def expand_clipped(base: torch.Tensor, source: torch.Tensor, view: str, max_stops: float, strength=None) -> torch.Tensor:
     """Light without weights: the view undone, then clipped areas grow from their edge inward. One factor for R, G and B
-    (hue kept) and one strength for the clip. Outside the clipped areas nothing is added."""
-    code, deep = lift_clipped(base, source)
+    (hue kept). Where nothing was clipped nothing is added. strength: ClipStrength.at(i)[0]; without it one still frame."""
+    code, deep = lift_clipped(base, source, strength, view)
     light = view_light(code, view)
     ev = extra_stops(view, max_stops)
-    return light if deep is None or ev <= 0 else light * torch.exp2(ev * deep)[..., None]
+    return light if ev <= 0 else light * torch.exp2(ev * deep)[..., None]
 
 
 # ----------------------------------------------------------------------------------------- HDR source: follow the plate

@@ -52,6 +52,7 @@ def lock(out: torch.Tensor, reference: torch.Tensor, strength: float = 1.0, grid
     method global (default): per-frame colour offset + broad-contrast gain (cannot create halos). local: the
     low-frequency difference is added back (also fixes regional drift, but a small very bright highlight can leave
     a soft halo around it).
+    reference may also be an object with shape, ndim, len-T iteration and [index tensor]: frames made when needed.
     inplace: write into a float32 `out` itself, which saves one copy of the clip."""
     if method not in METHODS:
         raise ValueError(f"colour lock method must be one of {', '.join(METHODS)}")

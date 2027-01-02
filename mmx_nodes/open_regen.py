@@ -528,8 +528,12 @@ class MiniMaxH3_OpenRegenSigmas(io.ComfyNode):
 
 # ====================================================================================================== frames
 
-def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=FPS_MAPS[0], min_real_frames=0):
+def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=FPS_MAPS[0], min_real_frames=0,
+                  clip_wide=False):
     """(frames [P,H,W,3], real frame count N, width, height, report).
+
+    clip_wide False: the clamp is off as soon as one value lies outside 0..1 (kept: saved graphs must give the same picture).
+    True (H3 Open Regen with 'hdr' on): decided for the clip, one overshooting pixel does not count.
 
     fps_map floor = the IC preprocessing (source frame int(i * fps / 24), slmonker / NVIDIA IC); nearest = rdh9616."""
     if not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[0] == 0:
@@ -565,7 +569,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     src_h, src_w = int(images.shape[1]), int(images.shape[2])
     width, height = core.draft_size(str(size).split()[0], src_w, src_h)
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, width, height)
-    is_hdr = is_scene_linear(images[:count])        # once per clip: one overshooting pixel used to switch the clamp off
+    light = is_scene_linear(images[:count])
+    is_hdr = light if clip_wide else bool(images.numel() and (float(images.max()) > 1.01 or float(images.min()) < -1e-3))
     out = []
     for start in range(0, count, chunk):
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -584,7 +589,7 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     notes.append(f"{src_w}x{src_h} -> cover {sw}x{sh}, centre crop at (x {x0}, y {y0}) -> {width}x{height}")
     notes.append(f"N = {count} real frames, padded to P = {padded} (17k+5; the tail repeats the last frame)"
                  + (" - shorter than 5 frames, padded to the 5-frame minimum" if count < 5 else ""))
-    if is_hdr:
+    if light and not clip_wide:
         notes.append(HDR_WARNING)
     return frames.contiguous(), count, width, height, "\n".join(notes)
 

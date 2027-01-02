@@ -248,14 +248,42 @@ class _Draft:
         return ys, xs, ev
 
 
+class _SoftDraft(_Draft):
+    """The render joined by a gradual strength. No pixel is switched on or off, so a source that wobbles around the clip
+    level does not make the light jump."""
+
+    def __init__(self, draft, pic, soft, check, view):
+        self.soft = soft
+        super().__init__(draft, pic, 0.985, check, view)
+
+    def _small(self, i):
+        light, _ = super()._small(i)
+        return light, F.interpolate(self.soft.at(i)[0][None, None], size=self.size, mode="area")
+
+    def add_light(self, i, light, headroom):
+        """Raises 'light' [H, W, 3] in place; returns how many pixels got light. The level comes from the render by one factor
+        for R, G and B; its colour only where all channels were clipped."""
+        strength, whole = self.soft.at(i)
+        if float(strength.max()) <= 1e-4:
+            return 0
+        d = F.interpolate(self.matched(i, self._small(i)[0]), size=light.shape[:2], mode="bilinear",
+                          align_corners=False)[0].permute(1, 2, 0)
+        made, have = _luma(d).clamp_min(1e-4), _luma(light).clamp_min(1e-4)
+        ev = (torch.log2(made / have).clamp(0.0, 14.0) * self.pull[i] + headroom) * strength
+        hue = torch.log2(d.clamp_min(1e-5) / made[..., None]) - torch.log2(light.clamp_min(1e-5) / have[..., None])
+        light *= torch.exp2(ev[..., None] + hue.clamp(-2.0, 2.0) * whole[..., None])
+        return int((ev > 1e-4).sum())
+
+
 def _pic(pic, i):
     return torch.nan_to_num(pic[i, ..., :3].detach().cpu().float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
 
 
 def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.0, knee=0.5, peak_nits=1000.0,
-               white_nits=100.0, smooth=True, clip=0.985, check=None, sink=None):
+               white_nits=100.0, smooth=True, clip=0.985, check=None, sink=None, soft=None):
     """[T, H, W, 3] SDR code values (and the linear H3 render, any size) -> (linear float32, report).
-    sink(i, frame): takes each finished frame instead of one tensor for the clip; the first value is then None."""
+    sink(i, frame): takes each finished frame instead of one tensor for the clip; the first value is then None.
+    soft: a hdr_flow.ClipStrength; the render's light then comes in by its gradual strength instead of 'code >= clip'."""
     if view not in VIEWS:
         raise ValueError(f"sdr_view {view!r} is not known; choose one of: {', '.join(VIEWS)}")
     if screen and peak_nits < white_nits:
@@ -263,7 +291,8 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
                          "sdr_white_nits to the brightness of the SDR screen.")
     n, h, w = pic.shape[:3]
     clip_out = torch.empty((n, h, w, 3), dtype=torch.float32) if sink is None else None
-    render = _Draft(draft, pic, clip, check, view, screen) if detail else None
+    render = (_Draft(draft, pic, clip, check, view, screen) if soft is None else _SoftDraft(draft, pic, soft, check, view)) \
+        if detail else None
     stops = math.log2(peak_nits / white_nits) if screen else 0.0
     aces = view == VIEWS[2] and not screen
     worst, total, count, lost, touched, outside, steps = 0.0, 0.0, 0, 0, 0, 0, set()
@@ -295,7 +324,9 @@ def match_join(draft, pic, view=VIEWS[0], screen=False, detail=True, headroom=0.
                 err = (back - s[a:b][::4, ::4]).abs().amax(-1)
                 worst, total, count = max(worst, float(err.max())), total + float(err.sum()), count + err.numel()
         extra = None
-        add = render.gain(i, p, out, 0.0 if screen else float(headroom)) if render else None
+        add = render.gain(i, p, out, 0.0 if screen else float(headroom)) if render and soft is None else None
+        if render and soft is not None:
+            touched += render.add_light(i, out, float(headroom))
         if add is not None:
             ys, xs, ev = add
             lit = ev > 1e-4

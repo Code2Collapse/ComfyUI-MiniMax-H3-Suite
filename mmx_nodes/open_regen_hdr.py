@@ -38,11 +38,56 @@ SPACES = [s for s in HA.SAVE_SPACES if s != HA.SAVE_AS_IS]
 PRECISIONS = ("auto", "half", "float32")
 PREVIEW_SHORT = 360
 GIB = 1024.0 ** 3
+# output-size float32 clips from the decode on, beside the source; measured on 124 frames, the same for every 'fit' (README)
+RAM_FULL, RAM_EXR_SDR, RAM_EXR_HDR = 2.1, 1.3, 1.6
 OFF_TEXT = ("H3 Open Regen: 'hdr' is off, so hdr_images and hdr_info are empty. Set 'hdr' to auto to get HDR frames (API: "
-            "send \"hdr\": \"auto\").")
+            "send \"hdr\": \"auto\"; its other settings are optional).")
 SCENE = "<Video 1> re-rendered as high dynamic range footage: the same shot, frame for frame"     # workflows/hdr/a_sdr_to_hdr_exr
 LIGHTING = "bright practical lights and sky with detail, deep shadows"
 CAMERA = "same framing and motion as <Video 1>"
+
+
+def _choice(hdr):
+    return (hdr.get("hdr") if isinstance(hdr, dict) else hdr) or OFF
+
+
+def wanted(hdr) -> bool:
+    return _choice(hdr) != OFF
+
+
+def check_raw(hidden):
+    """ComfyUI drops a value of 'hdr' it does not know before the node sees it, and the run would quietly go on with 'off'.
+    So the prompt itself is read: a wrong word is an error."""
+    dyn, uid = getattr(hidden, "dynprompt", None), getattr(hidden, "unique_id", None)
+    try:
+        raw = (dyn.get_node(uid).get("inputs") or {}).get("hdr", OFF)
+    except Exception:  # noqa: BLE001 - not run by ComfyUI's executor
+        return
+    if not isinstance(raw, (list, tuple)) and raw not in CHOICES:
+        raise ValueError(f"H3 Open Regen: hdr {raw!r} is not known; choose one of: {', '.join(CHOICES)}")
+
+
+def clean(images):
+    """(images, number of pixels with NaN or inf). Those become 0 / +-16384; clean clips are returned as they are."""
+    bad = 0
+    for frame in images:
+        _c2c_check_interrupt()
+        if not bool(torch.isfinite(frame).all()):
+            bad += int((~torch.isfinite(frame)).any(-1).sum())
+    return (torch.nan_to_num(images, nan=0.0, posinf=16384.0, neginf=-16384.0), bad) if bad else (images, 0)
+
+
+def slot0_line(images, source_hdr):
+    """What slot 0 holds, measured."""
+    m = HF.measure(images)
+    share = 100 * m.above / max(1, m.total)
+    bad = f"; {m.bad} pixels are NaN or inf" if m.bad else ""
+    if source_hdr:
+        return f"images is scene-linear float, peak {m.peak:.4g}x white, {share:.4f} % of its pixels above white{bad}"
+    if not m.above:
+        return f"images is an SDR picture, nothing above white{bad}"
+    return (f"images is an SDR picture; {share:.4f} % of its pixels are above 1.0 (peak {m.peak:.3g}): overshoot of the decode or "
+            f"the colour lock, or source values that were not cut, not real light{bad}")
 
 
 def hdr_lora_names(names) -> list[str]:
@@ -54,41 +99,41 @@ def schema_inputs(loras):
     """The two inputs H3 Open Regen appends. 'off' comes first: it is the default, so saved graphs do what they did."""
     def common():
         return [
-            io.Combo.Input("sdr_view", options=list(HX.VIEWS), default=HX.VIEWS[0],
+            io.Combo.Input("sdr_view", optional=True, options=list(HX.VIEWS), default=HX.VIEWS[0],
                            tooltip="SDR source: how it was made from light. ACES Output - Rec.709 for clips rendered out of "
                                    "Nuke with that view (slow at 4K: 7-17 s per frame). Not used for an HDR source."),
-            io.Combo.Input("return", options=[FULL, EXR_ONLY], default=FULL,
-                           tooltip="full frames: hdr_images carries every frame (one more float32 clip in RAM: 5.1 GiB for 124 "
-                                   "frames at 2K, 11.6 GiB at 4K). EXR only: the frames go to disk, hdr_images is a small "
-                                   "preview."),
-            io.String.Input("save_prefix", default="",
+            io.Combo.Input("return", optional=True, options=[FULL, EXR_ONLY], default=FULL,
+                           tooltip="full frames: hdr_images carries every frame (about 2.1 float32 clips in RAM beside the "
+                                   "source; one is 5.1 GiB for 124 frames at 2K, 11.6 GiB at 4K). EXR only: the frames go to disk, hdr_images is a small "
+                                   "preview (about 1.3 clips, 1.6 for an HDR source)."),
+            io.String.Input("save_prefix", optional=True, default="",
                             tooltip="Write an EXR sequence to output/<save_prefix>_NNNNN/ whenever this node runs; empty = do "
                                     "not save (H3 HDR Save EXR Sequence on hdr_images does the same)."),
-            io.Combo.Input("precision", options=list(PRECISIONS), default="auto",
+            io.Combo.Input("precision", optional=True, options=list(PRECISIONS), default="auto",
                            tooltip="EXR files: auto = half float, float32 for the ACES view (half costs 1-3 codes of 255 there)."),
-            io.Combo.Input("colour_space", options=SPACES, default=SPACES[0],
+            io.Combo.Input("colour_space", optional=True, options=SPACES, default=SPACES[0],
                            tooltip="EXR files: converted and tagged. hdr_images itself is always linear Rec.709."),
         ]
 
     def lora():
         names = hdr_lora_names(loras) + [n for n in loras if n not in hdr_lora_names(loras)]
         return [
-            io.Combo.Input("hdr_lora", options=[NO_LORA] + names, default=NO_LORA,
+            io.Combo.Input("hdr_lora", optional=True, options=[NO_LORA] + names, default=NO_LORA,
                            tooltip="A trained HDR IC-LoRA for MiniMax H3 Ref2VA in models/loras (ComfyUI keys). You choose it; "
                                    "the node never guesses. Experimental: judge the first shot by eye."),
-            io.Combo.Input("hdr_curve", options=[FROM_FILE] + CURVES, default=FROM_FILE,
+            io.Combo.Input("hdr_curve", optional=True, options=[FROM_FILE] + CURVES, default=FROM_FILE,
                            tooltip="The log curve this LoRA was trained to put out. The Suite's own trainer stores it in the "
                                    "file; for other LoRAs pick it here. A wrong curve gives wrong light."),
-            io.Int.Input("hdr_steps", default=20, min=1, max=100, tooltip="Steps of the HDR pass (always denoise 1.0)."),
-            io.Int.Input("hdr_seed", default=1, min=0, max=0xFFFFFFFFFFFFFFFF, tooltip="Seed of the HDR pass."),
+            io.Int.Input("hdr_steps", optional=True, default=20, min=1, max=100, tooltip="Steps of the HDR pass (always denoise 1.0)."),
+            io.Int.Input("hdr_seed", optional=True, default=1, min=0, max=0xFFFFFFFFFFFFFFFF, tooltip="Seed of the HDR pass."),
         ]
 
     def stops():
-        return io.Float.Input("max_stops", default=3.0, min=0.0, max=8.0, step=0.1,
+        return io.Float.Input("max_stops", optional=True, default=3.0, min=0.0, max=8.0, step=0.1,
                               tooltip="Without weights: how far above white (in stops) a clipped area may end. 3 = 8x. The ACES "
                                       "view already gives 16.3x for white, so there only values over 4 add light.")
 
-    fire = io.Boolean.Input("fire_colour", default=False,
+    fire = io.Boolean.Input("fire_colour", optional=True, default=False,
                             tooltip="Flames: take the colour of partly clipped edges from the HDR render too (sRGB view only).")
     option = io.DynamicCombo.Option
     return [
@@ -97,7 +142,8 @@ def schema_inputs(loras):
             option(EXPAND, common() + [stops()])],
             tooltip="Fills hdr_images with scene-linear float frames at the output size. auto: an HDR source keeps its own "
                     "light; an SDR source gets generated light where it was clipped (with the LoRA you pick, else without "
-                    "weights). off: hdr_images and hdr_info stay empty."),
+                    "weights). off: hdr_images and hdr_info stay empty. While it is on, an HDR source and the HDR LoRA pass are "
+                    "decoded in fp32, whatever decode_precision says."),
         io.Model.Input("hdr_model", optional=True,
                        tooltip="MiniMax H3 Ref2VA base model for the HDR LoRA pass. Only needed in Regenerate mode; IC mode uses "
                                "'model'."),
@@ -142,13 +188,13 @@ def _curve(name, choice):
 class Job:
     """One run's HDR choices, checked before anything is sampled."""
 
-    def __init__(self, hdr, model, hdr_model, ic, source_hdr, loras=()):
+    def __init__(self, hdr, model, hdr_model, ic, source_hdr, loras=(), bad_px=0):
         self.opts = dict(hdr) if isinstance(hdr, dict) else {"hdr": hdr}
-        self.choice = self.opts.get("hdr") or OFF
+        self.choice = _choice(hdr)
         if self.choice not in CHOICES:
             raise ValueError(f"H3 Open Regen: hdr {self.choice!r} is not known; choose one of: {', '.join(CHOICES)}")
         self.on = self.choice != OFF
-        self.notes, self.lora, self.model, self.draft, self.saved = [], None, None, None, ""
+        self.notes, self.lora, self.model, self.draft, self.folder, self.clipped = [], None, None, None, "", 0
         if not self.on:
             return
         o = self.opts
@@ -162,6 +208,10 @@ class Job:
         if self.ret == EXR_ONLY and not self.prefix:
             raise ValueError(f"H3 Open Regen: 'return' is {EXR_ONLY!r}, but save_prefix is empty, so the frames would go "
                              "nowhere. Write a save_prefix, for example hdr/open_regen.")
+        if self.prefix:                                           # everything about the files is asked before sampling
+            self._check_files()
+        if bad_px:
+            self.notes.append(f"WARNING: the source has {bad_px} pixels with NaN or inf; NaN became 0, inf +-16384")
         self.source_hdr = bool(source_hdr)
         self.aces = self.view == HX.VIEWS[2] and not self.source_hdr
         if self.precision == "auto":
@@ -197,10 +247,31 @@ class Job:
         self.curve, self.curve_from = _curve(name, o.get("hdr_curve"))
         self.lora, self.model = name, base
 
+    def _check_files(self):
+        try:
+            sub, _ = HN._split_prefix(self.prefix)
+        except ValueError as err:                                   # that text names the saver node's own input
+            raise ValueError(f"H3 Open Regen: {str(err).replace('filename_prefix', 'save_prefix')}") from None
+        root = HN._out_root()
+        if os.path.commonpath([root, os.path.abspath(os.path.join(root, sub))]) != root:
+            raise ValueError(f"H3 Open Regen: save_prefix {self.prefix!r} leaves the output folder")
+        if not any(b != "cv2" for b in HIO.exr_backends()):
+            raise ValueError("H3 Open Regen: writing EXR files with their colour tag needs OpenImageIO or OpenEXR; neither is "
+                             "installed. Install OpenImageIO, or empty save_prefix and set 'return' to full frames.")
+
+    def left_over(self):
+        """Sentence about an EXR folder that was not finished."""
+        return f"\nAn incomplete EXR folder stays on disk: {HN._rel(self.folder)}/" if self.folder else ""
+
     def check_size(self, frames, w, h):
         """RAM, disk and time for this size. Called before sampling."""
         clip = frames * w * h * 12 / GIB
-        need = clip * (2 if self.ret == FULL else 1)
+        full, small = RAM_FULL, RAM_EXR_HDR if self.source_hdr else RAM_EXR_SDR
+        if self.lora is not None:                                 # the HDR LoRA's render is kept at draft size
+            from mmx_nodes import open_regen_all as ALL
+            dw, dh = ALL.draft_canvas(w, h)
+            full, small = (x + dw * dh / (w * h) for x in (full, small))
+        need = clip * (full if self.ret == FULL else small)
         try:
             import psutil
             free = psutil.virtual_memory().available / GIB
@@ -211,7 +282,7 @@ class Job:
         if need > free:
             if self.ret == FULL:
                 raise ValueError(f"H3 Open Regen: {frames} frames at {w}x{h} with full HDR frames need about {need:.1f} GiB RAM, "
-                                 f"{free:.1f} GiB are free. Set hdr 'return' to {EXR_ONLY!r} (needs {clip:.1f} GiB), lower "
+                                 f"{free:.1f} GiB are free. Set hdr 'return' to {EXR_ONLY!r} (needs {clip * small:.1f} GiB), lower "
                                  "max_frames or the size.")
             self.notes.append(f"WARNING: only {free:.1f} GiB RAM are free; the decode may fail")
         if self.prefix:
@@ -271,7 +342,7 @@ class Job:
     def _sink(self, n, h, w):
         self.meter = HF.Meter()
         self.full = torch.empty((n, h, w, 3), dtype=torch.float32) if self.ret == FULL else None
-        self.small = []
+        self.small, self.bad = [], 0
         self.folder, self.name = HN._new_target(self.prefix) if self.prefix else ("", "")
         try:
             from comfy.utils import ProgressBar
@@ -280,6 +351,8 @@ class Job:
             bar = None
 
         def store_frame(i, frame):
+            self.bad += int((~torch.isfinite(frame[..., :3])).any(-1).sum())
+            frame = torch.nan_to_num(frame[..., :3], nan=0.0, posinf=HIO.HALF_MAX, neginf=-HIO.HALF_MAX)
             peak, share = self.meter.add(frame)
             if self.folder:
                 self._write(i, frame, peak, share)
@@ -296,7 +369,10 @@ class Job:
     def _write(self, i, frame, peak, share):
         px = HA.convert(frame[..., :3].cpu().numpy(), HA.R709, HA.SAVE_SPACES[self.space])
         if self.precision == "half":
-            px = px.clip(-HIO.HALF_MAX, HIO.HALF_MAX)                # the format's own limit, not a cut at white
+            over = int((abs(px) > HIO.HALF_MAX).any(-1).sum())
+            if over:
+                self.clipped += over
+                px = px.clip(-HIO.HALF_MAX, HIO.HALF_MAX)            # the format's own limit, not a cut at white
         self.backend = HIO.write_exr(
             os.path.join(self.folder, f"{self.name}.{1001 + i:04d}.exr"), px, self.precision, chroma=HA.CHROMA[HA.SAVE_SPACES[self.space]],
             attributes={"c2c:light": self.light if share > 0 else "none_above_white", "c2c:peak": peak,
@@ -322,32 +398,37 @@ class Job:
         else:
             self.light = "generated_no_model" if HF.extra_stops(self.view, self.max_stops) > 0 else "from_sdr_view"
         store_frame = self._sink(n, h, w)
+        strength = None if self.source_hdr else HF.ClipStrength(images, source, self.view)
         if self.source_hdr:
             for i in range(n):
                 _c2c_check_interrupt()
                 store_frame(i, HF.follow_plate(images[i].float().cpu(), place(i).float().cpu(), inside))
         elif self.draft is not None and not self.fire:
-            lifted = _Lifted(images, source)
-            _, line = HX.match_join(self.draft, lifted, view=self.view, smooth=False, check=_c2c_check_interrupt, sink=store_frame)
+            _, line = HX.match_join(self.draft, _Lifted(images, source, strength, self.view), view=self.view, smooth=False,
+                                    check=_c2c_check_interrupt, sink=store_frame, soft=strength)
             self.notes.append(line)
         elif self.draft is not None:
-            from mmx_utils.hdr_model_light import model_light_join
             for i in range(n):
                 _c2c_check_interrupt()
-                code = HF.lift_clipped(images[i], source(i))[0]
-                store_frame(i, model_light_join(self.draft[min(i, len(self.draft) - 1)][None], code[None])[0][0])
+                store_frame(i, fire_light(images[i], source(i), self.draft[min(i, len(self.draft) - 1)], strength.at(i)[0],
+                                          self.view))
         else:
             grown = False
             for i in range(n):
                 _c2c_check_interrupt()
-                s = source(i)
-                grown = grown or bool(HF.source_clip_mask(s).any())
-                store_frame(i, HF.expand_clipped(images[i], s, self.view, self.max_stops))
+                s = strength.at(i)[0]
+                grown = grown or float(s.max()) > 1e-4
+                store_frame(i, HF.expand_clipped(images[i], source(i), self.view, self.max_stops, s))
             if not grown and self.aces:
                 self.light = "from_sdr_view"                         # nothing was clipped, so nothing was generated
         info = HF.make_info(self.light, self.meter, "" if self.source_hdr else self.view,
                             self.lora if self.light == "generated_model" else "")
         lines = list(self.notes)
+        if self.bad:
+            lines.append(f"WARNING: {self.bad} pixels of the result were NaN or inf (they became 0 or +-65504 in hdr_images)")
+        if self.clipped:
+            lines.append(f"WARNING: {self.clipped} pixels beyond +-65504 were cut to that in the EXR files: the limit of half "
+                         "float. Set precision to float32 to keep them")
         if self.folder:
             with open(os.path.join(self.folder, "hdr_info.json"), "w", encoding="utf-8") as f:
                 json.dump(info, f, indent=1)
@@ -358,25 +439,31 @@ class Job:
         return out, json.dumps(info), info, lines
 
 
+def fire_light(base, source, draft, strength, view):
+    """fire_colour: level AND colour of the HDR render, only as far as the source is clipped (strength [H, W])."""
+    from mmx_utils.hdr_model_light import model_light_join
+    code = HF.lift_clipped(base, source, strength, view)[0]
+    light = HF.view_light(code, view)
+    if float(strength.max()) <= 0:
+        return light
+    made = model_light_join(draft[None], code[None])[0][0]
+    return light * torch.exp2(torch.log2(made.clamp_min(1e-4) / light.clamp_min(1e-4)) * strength[..., None])
+
+
 class _Lifted:
-    """The regenerated clip as match_join reads it, with the channels that were clipped in the source back at white. One
+    """The regenerated clip as match_join reads it, with the channels that were clipped in the source raised towards white. One
     frame is made at a time, so the clip is never copied."""
 
-    def __init__(self, images, source):
-        self.images, self.source = images, source
+    def __init__(self, images, source, strength, view=HX.VIEWS[0]):
+        self.images, self.source, self.strength, self.view = images, source, strength, view
         self.shape = tuple(images.shape[:3]) + (3,)
 
     def __getitem__(self, key):
         i, rest = (key[0], key[1:]) if isinstance(key, tuple) else (key, ())
-        frame = HF.lift_clipped(self.images[i], self.source(i))[0]
+        frame = HF.lift_clipped(self.images[i], self.source(i), self.strength.at(i)[0], self.view)[0]
         return frame[rest] if rest else frame
 
 
 def any_clipped(source, aces):
     """Does the source hold clipped pixels an HDR render could fill? (ACES: only where all three channels are gone.)"""
-    for frame in source:
-        _c2c_check_interrupt()
-        over = frame[..., :3] >= HF.CLIP_ON
-        if bool((over.all(-1) if aces else over.any(-1)).any()):
-            return True
-    return False
+    return HF.clip_level(source, HX.VIEWS[2] if aces else HX.VIEWS[0]) > 0
