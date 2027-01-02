@@ -115,7 +115,7 @@ export const WRITER_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   height: 34px;
-  max-width: 300px;
+  max-width: 340px;
   padding: 0 11px;
   border-radius: 7px;
   border: 1px solid var(--cu-edge-strong);

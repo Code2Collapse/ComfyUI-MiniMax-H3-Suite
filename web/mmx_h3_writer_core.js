@@ -747,9 +747,13 @@ export function canRunNowLane(provider) {
  */
 export function formatTargetOptionLabel(target) {
     if (!target) return "";
-    const rawTitle = String(target.title || target.class || target.classType || "Node")
+    let rawTitle = String(target.title || target.class || target.classType || "Node")
         .replace(/\s*\(Prompt\)\s*$/i, "")
         .trim();
+    if (/^MiniMaxH3_(?:ImageAnd)?ReferenceToVideo$/i.test(target.classType || target.class || "")
+        && /^H3 Image \+ Reference to Video$/i.test(rawTitle)) {
+        rawTitle = "H3 Ref2VA";
+    }
     const prefix = target.inSubgraph && target.label && target.label.includes("›")
         ? `${target.label.split("›")[0].trim()} › `
         : "";
