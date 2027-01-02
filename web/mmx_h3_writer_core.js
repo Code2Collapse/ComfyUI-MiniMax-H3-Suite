@@ -620,3 +620,12 @@ export function loadWorkflowMeta(rootGraph) {
         target_widget: String(m.target_widget || ""),
     };
 }
+
+/**
+ * Extract a non-blocking keyframe warning returned alongside state === "ready"
+ * on /capture/plan or /capture/{id} replies (L9.701).
+ */
+export function extractKeyframeWarning(reply) {
+    const msg = reply && typeof reply.keyframe_error === "string" ? reply.keyframe_error.trim() : "";
+    return msg;
+}

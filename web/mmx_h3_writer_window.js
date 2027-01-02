@@ -30,6 +30,7 @@ import {
     applyWsEvent,
     saveWorkflowMeta,
     loadWorkflowMeta,
+    extractKeyframeWarning,
 } from "./mmx_h3_writer_core.js";
 
 const STYLE_ID = "mmx-h3-writer-win-css";
@@ -450,6 +451,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         target: null,
         capture_id: "",
         refs: [],
+        keyframe_error: "",
         video_samples: 12,
         brief: "",
         mode: "Replacement",
@@ -698,11 +700,15 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnPrepCancel.style.display = "none";
     prepRow.append(btnPrep, btnPrepCancel);
 
+    const kfWarn = document.createElement("div");
+    kfWarn.className = "mmx-hw__note";
+    kfWarn.style.display = "none";
+
     const refsList = document.createElement("div");
     refsList.style.display = "flex";
     refsList.style.flexDirection = "column";
     refsList.style.gap = "6px";
-    colLeft.append(leftHdr, shotInfo, prepRow, refsList);
+    colLeft.append(leftHdr, shotInfo, prepRow, kfWarn, refsList);
 
     // Middle column elements
     const midTop = document.createElement("div");
@@ -1207,6 +1213,13 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
         const anyNotReady = state.refs.some((r) => !r.ready);
         btnPrep.textContent = anyNotReady ? "Prepare references" : "Prepare again";
+        if (state.keyframe_error) {
+            kfWarn.style.display = "";
+            kfWarn.textContent = `Keyframe warning (references ready): ${state.keyframe_error}`;
+        } else {
+            kfWarn.style.display = "none";
+            kfWarn.textContent = "";
+        }
 
         for (const r of state.refs) {
             const card = document.createElement("div");
@@ -1502,6 +1515,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     async function pullFromWorkflow(force = false, retriedMissing = false) {
         setError(null);
+        state.keyframe_error = "";
         refreshGraphTargets();
         renderTargets();
         const p = await app.graphToPrompt();
@@ -1557,6 +1571,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         if (plan.target) {
             state.capture_id = plan.capture_id || "";
             state.refs = Array.isArray(plan.refs) ? plan.refs : [];
+            state.keyframe_error = extractKeyframeWarning(plan);
             const isNoRefTarget = plan.target.id === null || plan.target.id === undefined;
             state.usingDefaultSize = isNoRefTarget;
             state.defaultSizeTarget = isNoRefTarget ? plan.target : null;
@@ -1606,6 +1621,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             const res = await apiCall(`/capture/${encodeURIComponent(captureId)}`);
             if (!res.ok) { btnPrepCancel.style.display = "none"; setError(res.error); return; }
             state.refs = Array.isArray(res.refs) ? res.refs : state.refs;
+            state.keyframe_error = extractKeyframeWarning(res);
             if (res.target) state.target = res.target;
             renderRefs();
             if (res.state === "ready") {
