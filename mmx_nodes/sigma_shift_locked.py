@@ -73,6 +73,13 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
                                        "0 = off. For lips that run ahead of the plate; in our test shot H3 ran about "
                                        "0.45 frame ahead. The number of frames does not change. Experimental: the "
                                        "effect on lips has not been compared in a render yet."),
+                # L9.680, appended last
+                io.String.Input("picture_moments", default="", optional=True,
+                                tooltip="Which frame of <Video 1> each reference picture shows, one number per picture, "
+                                        "for example 120, 120, 45. Give a picture with a closed mouth a frame where the "
+                                        "mouth is closed. Empty = H3's own place, just before frame 0: the first frames "
+                                        "can then copy the picture's mouth, and in a long clip the last frames can lose "
+                                        "the picture. Needs a reference video. Experimental."),
             ],
             outputs=[
                 io.Model.Output("model", tooltip="Clone of the model with the patched video/audio sigma shifts. "
@@ -92,6 +99,7 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
         ratio=TRAINED_SHIFT_RATIO,
         step_signal="as loaded",
         picture_timing=0.0,
+        picture_moments="",
     ) -> io.NodeOutput:
         sv, sa, note = apply_ratio_lock(
             shift_video,
@@ -124,7 +132,7 @@ class MiniMaxH3_SigmaShiftLocked(io.ComfyNode):
             from mmx_utils.exact_modulation import apply_exact_modulation
             report += "\n" + apply_exact_modulation(m)
         from mmx_utils.h3_picture_timing import apply as apply_picture_timing
-        moved = apply_picture_timing(m, picture_timing)
+        moved = apply_picture_timing(m, picture_timing, picture_moments)
         if moved:
             report += "\n" + moved
         return io.NodeOutput(m, report)
