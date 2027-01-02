@@ -159,7 +159,7 @@ class HttpProvider:
         self._asked = False                 # Ollama: a request went out, so the model is (being) loaded
         progress(f"server: {self.name}")
         if self.cfg.api_key_env:
-            progress(f"key: from ${self.cfg.api_key_env} ({'set' if self.cfg.key else 'not set'})")
+            progress(f"key: from ${L.shown_name(self.cfg.api_key_env)} ({'set' if self.cfg.key else 'not set'})")
 
     @property
     def log(self) -> list[str]:

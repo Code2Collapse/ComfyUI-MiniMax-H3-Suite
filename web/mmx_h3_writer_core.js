@@ -468,10 +468,40 @@ export function applyPromptToTarget(rootGraph, targetInfo, result, { app: appObj
 }
 
 /**
- * Copy window settings into a linked MiniMaxH3_H3PromptWriter node with undo snapshot.
+ * Resolve a raw key (e.g. "Replacement", "template", "lip_guide") to a valid option
+ * in a ComfyUI COMBO widget so copying settings into MiniMaxH3_H3PromptWriter never
+ * writes an invalid combo value that fails prompt validation.
  */
-export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null } = {}) {
-    if (!writerNode) return { ok: false, undo: [] };
+export function resolveComboValue(widget, rawVal, wName, copyMap = null) {
+    const vals = widget?.options?.values;
+    if (!Array.isArray(vals) || !vals.length) {
+        return { ok: true, value: rawVal };
+    }
+    if (vals.includes(rawVal)) return { ok: true, value: rawVal };
+    const mapped = copyMap?.[wName]?.[String(rawVal)] ?? copyMap?.[wName]?.[rawVal];
+    if (mapped !== undefined && vals.includes(mapped)) {
+        return { ok: true, value: mapped };
+    }
+    const norm = (s) => String(s || "").toLowerCase().replace(/[_-]+/g, " ").trim();
+    const target = norm(rawVal);
+    if (!target) return { ok: false, value: null };
+    const exactNorm = vals.filter((v) => norm(v) === target);
+    if (exactNorm.length === 1) return { ok: true, value: exactNorm[0] };
+    const prefix = vals.filter((v) => {
+        const nv = norm(v);
+        return nv.startsWith(`${target} `) || nv.startsWith(`${target}(`) || nv.startsWith(`${target} (`);
+    });
+    if (prefix.length === 1) return { ok: true, value: prefix[0] };
+    return { ok: false, value: null };
+}
+
+/**
+ * Copy window settings into a linked MiniMaxH3_H3PromptWriter node with undo snapshot.
+ * Maps raw window keys through copyMap (from GET /options) or safe combo resolution
+ * so combo widgets never receive values rejected by ComfyUI validation.
+ */
+export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null, copyMap = null } = {}) {
+    if (!writerNode) return { ok: false, undo: [], skipped: [] };
     const map = {
         brief: state?.brief,
         video_role: state?.video_role,
@@ -480,9 +510,10 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
         provider: state?.provider,
         model_id: state?.model,
         base_url: state?.base_url,
-        negative_prompt: state?.negative,
+        negative: state?.negative,
     };
     const undo = [];
+    const skipped = [];
     const canvas = appObj?.canvas;
     const g = graph || writerNode.graph || appObj?.rootGraph || appObj?.graph;
     try { canvas?.emitBeforeChange?.(); } catch (_e) { /* ignore */ }
@@ -492,10 +523,15 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
             if (val === undefined || val === null) continue;
             const w = widgetByName(writerNode, wName);
             if (!w) continue;
+            const resolved = resolveComboValue(w, val, wName, copyMap);
+            if (!resolved.ok) {
+                skipped.push(wName);
+                continue;
+            }
             undo.push({ node: writerNode, graph: g, widgetName: wName, prevValue: w.value });
-            w.value = val;
-            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = val;
-            try { w.callback?.(val, canvas, writerNode, [0, 0], null); } catch (_e) { /* ignore */ }
+            w.value = resolved.value;
+            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = resolved.value;
+            try { w.callback?.(resolved.value, canvas, writerNode, [0, 0], null); } catch (_e) { /* ignore */ }
         }
         writerNode.setDirtyCanvas?.(true, true);
     } finally {
@@ -503,7 +539,7 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
         try { canvas?.emitAfterChange?.(); } catch (_e) { /* ignore */ }
         try { appObj?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
     }
-    return { ok: true, undo };
+    return { ok: true, undo, skipped };
 }
 
 /**
@@ -583,4 +619,13 @@ export function loadWorkflowMeta(rootGraph) {
         target_id: String(m.target_id || ""),
         target_widget: String(m.target_widget || ""),
     };
+}
+
+/**
+ * Extract a non-blocking keyframe warning returned alongside state === "ready"
+ * on /capture/plan or /capture/{id} replies (L9.701).
+ */
+export function extractKeyframeWarning(reply) {
+    const msg = reply && typeof reply.keyframe_error === "string" ? reply.keyframe_error.trim() : "";
+    return msg;
 }

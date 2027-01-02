@@ -1,7 +1,8 @@
 """HTTP routes of the floating H3 Prompt Writer window (ours). Prefix /mmx/h3_writer, JSON, every reply has "v": 1.
 
 The routes read, plan and report. Everything that costs GPU time is a small job the page puts into ComfyUI's own queue
-(capture.py, jobs.py). They answer only the ComfyUI page on this machine, take no file path, never return one, and never
+(capture.py, jobs.py). They answer only the ComfyUI page on this machine, take no path but a name inside ComfyUI's input,
+output or temp folder, never return one, and never
 return a key. Nothing here downloads.
 """
 
@@ -11,6 +12,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -19,11 +21,13 @@ from urllib.parse import urlsplit
 
 from mmx_utils import llm_http as L
 
-from . import advice, jobs, lip_guide, ollama_life, pipeline, providers, service
+from . import advice, jobs, ollama_life, providers, service
 from . import capture as C
-from . import downloads as dl
+from . import options as O
+from . import picked
 from .host import Host, is_ours
 from .modes import ASPECT_RATIOS, WriterError, mode_for
+from .options import MEDIA, OPTIONS, PROVIDERS, ROLES
 from .problems import Problem, from_writer
 from .providers import LOCAL
 
@@ -33,14 +37,7 @@ VERSION = 1
 EPOCH = secrets.token_hex(8)                    # new at every start: jobs and captures of an older one are gone
 MAX_BODY = 8 * 1024 ** 2
 REGISTERED: list[str] = []
-PROVIDERS = {"template": L.TEMPLATE, "ollama": L.OLLAMA, "openai_compatible": L.OPENAI_COMPAT, "openai": L.OPENAI,
-             "anthropic": L.ANTHROPIC, "gemini": L.GEMINI}
-MEDIA = {"send": pipeline.MEDIA_CHOICES[0], "no_audio": pipeline.MEDIA_CHOICES[1], "labels": pipeline.MEDIA_CHOICES[2]}
-ROLES = {"auto": lip_guide.AUTO, C.SOURCE_PLATE: lip_guide.SOURCE_PLATE, C.LIP_GUIDE: lip_guide.LIP_GUIDE}
-# option -> (type, least, most); the defaults are service.Request's own unless named here
-OPTIONS: dict[str, tuple] = {"temperature": (float, 0.0, 2.0), "max_tokens": (int, 256, 16384), "seed": (int, 0, 2 ** 31 - 1),
-                             "timeout_s": (float, 5, 1800), "retries": (int, 0, 3), "repair": (bool,),
-                             "unload_after": (bool,), "free_vram_first": (bool,)}
+KEY_VARIABLES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")       # never a name from the caller
 
 
 # -- addresses ------------------------------------------------------------------------------------------------------
@@ -151,24 +148,11 @@ def _word(body: dict, key: str, default: str = "", most: int = 400) -> str:
     return v
 
 
-def _option(options: dict, key: str) -> Any:
-    kind, *limits = OPTIONS[key]
-    v = options[key]
-    if kind is bool:
-        if not isinstance(v, bool):
-            raise Problem("bad_request", f"options.{key} must be true or false.", key)
-        return v
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not limits[0] <= v <= limits[1]:
-        raise Problem("bad_request", f"options.{key} must be a number from {limits[0]} to {limits[1]}.", key)
-    return kind(v)
-
-
 def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = False) -> tuple[C.Capture, service.Request, list, str]:
     """(capture, writing request, references, LOCAL or the host that gets them). sure: see settle_model."""
     if not isinstance(body, dict):
         raise Problem("bad_request", "request must be an object.", "request")
     cap = C.get(_word(body, "capture_id"))
-    refs = C.refs_of(cap)
     provider = PROVIDERS.get(_word(body, "provider", "ollama"))
     if provider is None:
         raise Problem("bad_request", f"provider must be one of: {', '.join(PROVIDERS)}.", "provider", "pick_model",
@@ -182,8 +166,9 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
         mode = mode_for(_word(body, "mode", "Reference"))
     except WriterError as e:
         raise Problem("bad_request", e.message, "mode") from None
+    refs = C.refs_of(cap, mode.key)
     role = _settle_role(cap, role, mode.key)
-    brief = _word(body, "brief", most=20_000)
+    brief = _word(body, "brief", most=O.TEXT_LIMITS["brief"])
     if need_brief and not brief.strip():
         raise Problem("empty_brief", "Write one line that says what should happen.", "brief")
     size = C.view(cap, host)["target"]
@@ -197,15 +182,20 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     unknown = set(options) - set(OPTIONS) if isinstance(options, dict) else {"options"}
     if unknown:
         raise Problem("bad_request", f"Unknown option: {sorted(unknown)[0]}. Known: {', '.join(OPTIONS)}.", "options")
+    chosen = {k: O.option(options, k) for k in options}
+    guides = O.GUIDES[chosen.pop("fetch_guides", False)]
     base_url = _word(body, "base_url").strip()
     if provider in providers.HTTP_PROVIDERS:
         check_address(base_url)
-    model = _word(body, "model").strip()
+    model, key_name = _word(body, "model").strip(), _word(body, "api_key_env").strip()
+    if key_name and not L.KEY_NAME.fullmatch(key_name):             # it can be the key itself: never repeat it
+        raise Problem("bad_key_name", "Type the NAME of the environment variable, for example OPENAI_API_KEY, not the key "
+                      "itself.", "api_key_env")
     req = service.Request(
         mode=mode.label, brief=brief, duration_seconds=float(seconds), aspect_ratio=ratio, provider=provider,
-        model_id=model, base_url=base_url, api_key_env=_word(body, "api_key_env").strip(), media_to_model=sent,
-        video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=200), downloads=dl.DOWNLOAD_CHOICES[1],
-        negative=_word(body, "negative", most=4000), **{k: _option(options, k) for k in options})
+        model_id=model, base_url=base_url, api_key_env=key_name, media_to_model=sent,
+        video_role=ROLES[role], trigger_line=_word(body, "trigger_line", most=O.TEXT_LIMITS["trigger_line"]),
+        downloads=guides, negative=_word(body, "negative", most=O.TEXT_LIMITS["negative"]), **chosen)
     pictures = sent != MEDIA["labels"] and any(r.kind != "audio" for r in refs)
     return cap, req, refs, settle_model(req, pictures, sure)
 
@@ -248,6 +238,11 @@ def do_status(host: Host) -> dict:
             "job": None if job is None else {"job_id": job.id, "state": job.state, "phase": job.phase}, "held": held}
 
 
+def do_keys() -> dict:
+    """Which of the usual key variables are set: true or false, and nothing else about them."""
+    return {"keys": {name: bool(os.environ.get(name, "").strip()) for name in KEY_VARIABLES}}
+
+
 def do_models(query: Any) -> dict:
     def number(key: str, least: float, most: float) -> float | None:
         text = query.get(key) or ""
@@ -266,12 +261,16 @@ def do_models(query: Any) -> dict:
 
 
 def do_plan(body: dict, host: Host) -> dict:
-    samples = body.get("video_samples", C.VIDEO_SAMPLES)
-    if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 24:
-        raise Problem("bad_request", "video_samples must be a whole number from 2 to 24.", "video_samples")
+    samples = O.whole(body, "video_samples", *O.VIDEO_SAMPLES) or C.VIDEO_SAMPLES
     out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host,
                  body.get("allow_no_target") is True)
     return {**out, "waiting_for": _ahead(host)}
+
+
+def do_files(body: dict, host: Host) -> dict:
+    size = {k: O.whole(body, k, *limits) for k, limits in O.SIZE.items()}
+    return {**picked.plan(body.get("files"), size, O.whole(body, "video_samples", *O.VIDEO_SAMPLES) or C.VIDEO_SAMPLES, host),
+            "waiting_for": _ahead(host)}
 
 
 def _ahead(host: Host) -> dict:
@@ -295,7 +294,7 @@ def do_assemble(body: dict, host: Host) -> dict:
         hears = True
     built, report = service.preview(req, refs, sees, hears)
     tokens = providers.message_tokens(built["messages"])
-    assets = {r.ref: f"{PREFIX}/capture/{cap.id}/asset/{n}" for n, r in enumerate(refs)}
+    assets = {r.ref: f"{PREFIX}/capture/{cap.id}/asset/{n}" for n, r in C.indexed_refs(cap, mode_for(req.mode).key)}
     system = next((m for m in built["messages"] if m["role"] == "system"), {"parts": []})
     user = next(m for m in built["messages"] if m["role"] == "user")
     parts = [{"type": p["type"], "tag": p.get("ref", ""), "asset": assets.get(p.get("ref", ""), ""),
@@ -316,12 +315,18 @@ def do_job(body: dict, host: Host) -> dict:
         raise Problem("bad_request", "kind must be write or refine.", "kind")
     request = body.get("request")
     cap, req, refs, to = read_request(request, host, need_brief=kind == "write", sure=True)
-    graph = C.check_graph(body.get("graph"), empty_ok=cap.target["id"] is None)
-    C.require_known_nodes(graph, host)
+    graph = body.get("graph")
+    graph = C.check_graph({} if graph is None and not cap.target["id"] else graph, empty_ok=not cap.target["id"])
     if body.get("allow_stale") is not True:
-        C.require_fresh(cap, graph, host)
+        C.require_fresh(cap, graph, host, mode_for(req.mode).key)
     _need_consent(request, to, req, refs)
-    prompt, instruction = _word(body, "prompt", most=20_000), _word(body, "instruction", most=2000)
+    client = _word(body, "client_id", most=200)
+    lane = jobs.lane_of(req) if body.get("allow_now") is True else "queue"
+    # a canvas with a missing node cannot run, so ComfyUI holds no results of it that our nodes alone would drop
+    alone = lane == "queue" and cap.source == C.FILES and bool(host.missing(graph))
+    if lane == "queue" and not alone:
+        C.require_known_nodes(graph, host)
+    prompt, instruction = (_word(body, k, most=O.TEXT_LIMITS[k]) for k in ("prompt", "instruction"))
     if kind == "refine":
         if not prompt.strip() or not instruction.strip():
             raise Problem("bad_request", "Refine needs the current prompt and an instruction.",
@@ -331,8 +336,12 @@ def do_job(body: dict, host: Host) -> dict:
                           "Pick a model")
         if not req.brief.strip():
             req.brief = instruction
-    job = jobs.create(kind, req, refs, host, prompt, instruction, to)        # 'to' is checked again before sending
-    return {"job_id": job.id, "queue": jobs.queue_of(job, host), "waiting_for": _ahead(host)}
+    job = jobs.create(kind, req, refs, host, prompt, instruction, to, lane)  # 'to' is checked again before sending
+    if lane == "now":
+        jobs.start_now(job, host, client)
+        return {"job_id": job.id, "lane": lane, "queue": None, "waiting_for": {"render": False, "text": ""}}
+    queue = {**jobs.queue_of(job, host), **({"alone": True} if alone else {})}
+    return {"job_id": job.id, "lane": lane, "queue": queue, "waiting_for": _ahead(host)}
 
 
 def _prompt_id(body: dict) -> str:
@@ -362,7 +371,7 @@ def do_unload(body: dict, host: Host) -> dict:
     if (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US:
         return {"released": False, "reason": "This writer did not load it, so it is left alone."}
     job = jobs.current(host)
-    if job is not None and job.state == "running":
+    if job is not None and job.state == "running" and job.lane != "now":      # the now lane uses no local model
         raise Problem("queue_busy", "The model is writing a prompt now.", model, "cancel_job", "Stop it", job_id=job.id)
     said = ollama_life.release(base, model, {})
     return {"released": (base, ollama_life.full_name(model)) not in ollama_life.LOADED_BY_US, "reason": said}
@@ -378,6 +387,21 @@ def _local(request: Any, host: Host) -> None:
     if not named or not all(_own_name(h, host.listen_names()) for h in named):
         raise Problem("not_local", "The writer window answers only under localhost, 127.0.0.1, [::1] or the --listen address. "
                       f"Open ComfyUI there, not as {(named or ['a page without a name'])[0][:100]}.")
+    if not all(_same_place(o, h) for o in request.headers.getall("Origin", []) for h in named):
+        raise Problem("not_local", "This request comes from another web page. The writer window answers only ComfyUI's own "
+                      "page.")
+
+
+def _same_place(origin: str, host: str) -> bool:
+    """Does the page that asks (Origin) come from this very server (Host)? ComfyUI's own test of this is off when it is
+    started with --enable-cors-header."""
+    try:
+        page = urlsplit(origin.strip().lower())
+        usual = {"http": 80, "https": 443}[page.scheme]
+        here = urlsplit("//" + host.strip().lower())
+        return bool(page.hostname) and (page.hostname, page.port or usual) == (here.hostname, here.port or usual)
+    except (KeyError, ValueError):                                  # "null", another scheme, not readable
+        return False
 
 
 def _own_name(value: str, listen: list[str]) -> bool:
@@ -451,11 +475,20 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
     async def status(request):
         return await off(do_status, host)
 
+    async def options(request):
+        return O.describe()
+
+    async def keys(request):
+        return do_keys()
+
     async def models(request):
         return await off(do_models, dict(request.query))
 
     async def plan(request):
         return await off(do_plan, await _body(request), host)
+
+    async def files(request):
+        return await off(do_files, await _body(request), host)
 
     async def capture(request):
         cap = C.get(request.match_info["id"])
@@ -472,7 +505,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return {}
 
     async def capture_cancel(request):
-        return await off(do_capture_cancel, C.get(request.match_info["id"]), host)
+        cap = C.get(request.match_info["id"])
+        await _body(request)                            # holds nothing, but must be JSON like every POST
+        return await off(do_capture_cancel, cap, host)
 
     async def assemble(request):
         return await off(do_assemble, await _body(request), host)
@@ -489,7 +524,7 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
 
     async def job_cancel(request):
         job_ = jobs.get(request.match_info["id"])
-        body = await _body(request) if request.can_read_body else {}
+        body = await _body(request)
         pid = _prompt_id(body) if body.get("prompt_id") is not None else None
         return {"state": await off(jobs.cancel, job_, host, pid)}
 
@@ -497,7 +532,8 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return await off(do_unload, await _body(request), host)
 
     for method, path, call in (
-            ("get", "/status", status), ("get", "/models", models), ("post", "/capture/plan", plan),
+            ("get", "/status", status), ("get", "/options", options), ("get", "/keys", keys),
+            ("get", "/models", models), ("post", "/capture/plan", plan), ("post", "/capture/files", files),
             ("get", "/capture/{id}", capture), ("get", "/capture/{id}/asset/{n}", asset),
             ("post", "/capture/{id}/queued", capture_queued), ("post", "/capture/{id}/cancel", capture_cancel),
             ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),

@@ -30,6 +30,7 @@ import {
     applyWsEvent,
     saveWorkflowMeta,
     loadWorkflowMeta,
+    extractKeyframeWarning,
 } from "./mmx_h3_writer_core.js";
 
 const STYLE_ID = "mmx-h3-writer-win-css";
@@ -444,9 +445,13 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         target_id: "",
         target_widget: "",
         ref_source_id: "",
+        usingDefaultSize: false,
+        defaultSizeTarget: null,
+        copyMap: null,
         target: null,
         capture_id: "",
         refs: [],
+        keyframe_error: "",
         video_samples: 12,
         brief: "",
         mode: "Replacement",
@@ -695,11 +700,15 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     btnPrepCancel.style.display = "none";
     prepRow.append(btnPrep, btnPrepCancel);
 
+    const kfWarn = document.createElement("div");
+    kfWarn.className = "mmx-hw__note";
+    kfWarn.style.display = "none";
+
     const refsList = document.createElement("div");
     refsList.style.display = "flex";
     refsList.style.flexDirection = "column";
     refsList.style.gap = "6px";
-    colLeft.append(leftHdr, shotInfo, prepRow, refsList);
+    colLeft.append(leftHdr, shotInfo, prepRow, kfWarn, refsList);
 
     // Middle column elements
     const midTop = document.createElement("div");
@@ -1048,7 +1057,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 b.className = "mmx-hw__btn";
                 b.textContent = `${t.title || t.class} [${t.id}]`;
                 b.onclick = () => {
-                    state.target_id = t.id;
+                    state.ref_source_id = t.id;
+                    if (!state.target_id) state.target_id = t.id;
                     setError(null);
                     pullFromWorkflow();
                 };
@@ -1186,7 +1196,14 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     function renderRefs() {
         refsList.textContent = "";
         const t = state.target;
-        if (t) {
+        if (state.usingDefaultSize && state.defaultSizeTarget) {
+            const dt = state.defaultSizeTarget;
+            const fStr = dt.length ? `${dt.length}f` : "124f";
+            const sStr = dt.seconds ? ` / ${dt.seconds}s` : "";
+            const whStr = dt.width && dt.height ? ` · ${dt.width}×${dt.height}` : "";
+            const rStr = dt.ratio ? ` · ${dt.ratio}` : "";
+            shotInfo.textContent = `No Ref2VA node — start defaults (${fStr}${sStr}${whStr}${rStr}), not read from workflow.`;
+        } else if (t) {
             const fStr = t.length ? `Frames used by H3: 1-${t.length}` : "Frames: unknown";
             const sStr = t.seconds ? ` (${t.seconds}s)` : "";
             const whStr = t.width && t.height ? ` · ${t.width}×${t.height}` : "";
@@ -1196,6 +1213,13 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
         const anyNotReady = state.refs.some((r) => !r.ready);
         btnPrep.textContent = anyNotReady ? "Prepare references" : "Prepare again";
+        if (state.keyframe_error) {
+            kfWarn.style.display = "";
+            kfWarn.textContent = `Keyframe warning (references ready): ${state.keyframe_error}`;
+        } else {
+            kfWarn.style.display = "none";
+            kfWarn.textContent = "";
+        }
 
         for (const r of state.refs) {
             const card = document.createElement("div");
@@ -1454,6 +1478,16 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         return res;
     }
 
+    async function fetchOptions() {
+        try {
+            const res = await apiCall("/options");
+            if (!res.ok) return;
+            if (res.copy_map && typeof res.copy_map === "object") {
+                state.copyMap = res.copy_map;
+            }
+        } catch (_e) { /* older server without /options */ }
+    }
+
     async function fetchModels() {
         const q = new URLSearchParams();
         if (state.base_url) q.set("base_url", state.base_url);
@@ -1481,6 +1515,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     async function pullFromWorkflow(force = false, retriedMissing = false) {
         setError(null);
+        state.keyframe_error = "";
         refreshGraphTargets();
         renderTargets();
         const p = await app.graphToPrompt();
@@ -1500,16 +1535,18 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 state.ref_source_id = "";
                 return pullFromWorkflow(force, true);
             }
-            if (plan.error?.code === "no_target" || plan.error?.code === "unsupported_target") {
+            if (plan.error?.code === "target_missing" || plan.error?.code === "target_unsupported") {
                 state.serverTargets = [];
                 state.refs = [];
                 state.capture_id = "";
+                state.usingDefaultSize = false;
+                state.defaultSizeTarget = null;
                 refreshGraphTargets();
                 renderTargets();
                 renderRefs();
                 shotInfo.textContent = state.target
-                    ? `Target: ${state.target.label} (no H3 Ref2VA node for reference media).`
-                    : "No prompt box or Ref2VA node found in graph.";
+                    ? `Target: ${state.target.label} (${plan.error?.message || "no H3 Ref2VA node for reference media"}).`
+                    : (plan.error?.message || "No prompt box or Ref2VA node found in graph.");
                 return;
             }
             setError(plan.error, () => pullFromWorkflow(force));
@@ -1517,22 +1554,43 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
 
         state.serverTargets = Array.isArray(plan.targets) ? plan.targets : [];
+        if (plan.capture_id === null && state.serverTargets.filter((x) => x.supported !== false).length > 1) {
+            state.capture_id = "";
+            state.refs = [];
+            state.usingDefaultSize = false;
+            state.defaultSizeTarget = null;
+            refreshGraphTargets();
+            renderTargets();
+            renderRefs();
+            setError({
+                message: "Multiple H3 Reference to Video nodes found. Pick which one supplies reference media:",
+                fix: { action: "pick_target", label: "Pick", targets: state.serverTargets.filter((x) => x.supported !== false) },
+            });
+            return;
+        }
         if (plan.target) {
             state.capture_id = plan.capture_id || "";
             state.refs = Array.isArray(plan.refs) ? plan.refs : [];
+            state.keyframe_error = extractKeyframeWarning(plan);
+            const isNoRefTarget = plan.target.id === null || plan.target.id === undefined;
+            state.usingDefaultSize = isNoRefTarget;
+            state.defaultSizeTarget = isNoRefTarget ? plan.target : null;
             if (!state.trigger_line && plan.target.trigger_guess) {
                 state.trigger_line = plan.target.trigger_guess;
                 trigInp.value = state.trigger_line;
             }
             if (plan.target.seconds) state.seconds = plan.target.seconds;
             if (plan.target.ratio) state.ratio = plan.target.ratio;
-            if (!state.target_id) {
+            if (!isNoRefTarget && !state.target_id) {
                 state.target_id = plan.target.id;
                 state.target_widget = "prompt";
             }
+        } else {
+            state.usingDefaultSize = false;
+            state.defaultSizeTarget = null;
         }
         refreshGraphTargets();
-        if (plan.target && state.target && String(state.target.id) === String(plan.target.id)) {
+        if (plan.target && plan.target.id != null && state.target && String(state.target.id) === String(plan.target.id)) {
             state.target = { ...plan.target, ...state.target, prompt: plan.target.prompt };
         }
         persistMeta();
@@ -1563,6 +1621,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             const res = await apiCall(`/capture/${encodeURIComponent(captureId)}`);
             if (!res.ok) { btnPrepCancel.style.display = "none"; setError(res.error); return; }
             state.refs = Array.isArray(res.refs) ? res.refs : state.refs;
+            state.keyframe_error = extractKeyframeWarning(res);
             if (res.target) state.target = res.target;
             renderRefs();
             if (res.state === "ready") {
@@ -1722,11 +1781,13 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             applyStatus.dataset.tone = "ok";
             applyStatus.textContent = `Applied to ${res.writtenTo} (Ctrl+Z to undo)`;
         } else if (res.reason === "wired_writer" && res.writerNode) {
-            const cRes = copySettingsToWriterNode(res.writerNode, state, { app });
+            const cRes = copySettingsToWriterNode(res.writerNode, state, { app, copyMap: state.copyMap });
             state.undo = cRes.undo;
             btnUndo.disabled = !cRes.undo.length;
             applyStatus.dataset.tone = "ok";
-            applyStatus.textContent = "Copied settings to H3 Prompt Writer";
+            applyStatus.textContent = cRes.skipped?.length
+                ? `Copied to H3 Prompt Writer (skipped: ${cRes.skipped.join(", ")})`
+                : "Copied settings to H3 Prompt Writer";
         } else {
             applyStatus.dataset.tone = "warn";
             applyStatus.textContent = res.message || "Use Copy instead";
@@ -1779,6 +1840,7 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         renderTargets();
         syncRelevantControls();
         refreshStatus();
+        fetchOptions();
         fetchModels();
         pullFromWorkflow(false);
     };
