@@ -142,8 +142,8 @@ def schema_inputs(loras):
             option(EXPAND, common() + [stops()])],
             tooltip="Fills hdr_images with scene-linear float frames at the output size. auto: an HDR source keeps its own "
                     "light; an SDR source gets generated light where it was clipped (with the LoRA you pick, else without "
-                    "weights). off: hdr_images and hdr_info stay empty. While it is on, an HDR source and the HDR LoRA pass are "
-                    "decoded in fp32, whatever decode_precision says."),
+                    "weights). off: hdr_images and hdr_info stay empty. While it is on, every VAE encode and decode runs in "
+                    "fp32, whatever decode_precision says."),
         io.Model.Input("hdr_model", optional=True,
                        tooltip="MiniMax H3 Ref2VA base model for the HDR LoRA pass. Only needed in Regenerate mode; IC mode uses "
                                "'model'."),
@@ -330,7 +330,7 @@ class Job:
                 "res_multistep"), sigmas, latent))[0]
         else:
             done = sampler_fn(m, cond, None, latent, seed)
-        code, note = ALL._core_decode(vae, OR._h3_video(done, "H3 Open Regen HDR pass")[0], ALL.DECODE_PRECISIONS[1])
+        code, note = ALL._core_decode(vae, OR._h3_video(done, "H3 Open Regen HDR pass")[0])     # vae: fp32 (Fp32VAE)
         if code.ndim == 5:
             code = code.reshape(-1, *code.shape[-3:])
         pts = HM.parse_bias_table(HM.MEASURED_H3_VIDEO_VAE_BIAS_TABLE)

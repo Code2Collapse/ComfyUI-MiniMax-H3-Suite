@@ -1036,20 +1036,22 @@ def _native_decode(vae, video, why, clamp_output=True):
     return images.reshape(-1, *images.shape[-3:]) if images.ndim == 5 else images
 
 
-def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_output=True):
-    """(images [B*F, 16H, 16W, 3], report)."""
+def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_output=True, fp32=False):
+    """(images [B*F, 16H, 16W, 3], report). fp32: weights and attention in float32 (default: bf16 attention)."""
     what = "H3 Open Regen Fast VAE Decode"
     mm = _mm()
     z, _ = _h3_video(samples, what)
     device = device or mm.get_torch_device()
     B, _, T, lat_h, lat_w = z.shape
     frames = core.decoded_frames(T)
-    weights = sum(p.numel() * p.element_size() for p in model.parameters())
+    weights = sum(p.numel() * (4 if fp32 else p.element_size()) for p in model.parameters())
     # x (fp32) + q / k / v / attention output (bf16) for the whole clip + one window's / chunk's temporaries
-    need = weights + T * lat_h * lat_w * 26 * 1024 + 3 * 2 ** 30
+    need = weights + T * lat_h * lat_w * (52 if fp32 else 26) * 1024 + (5 if fp32 else 3) * 2 ** 30
     est = f"VRAM estimate ~{need / 2 ** 30:.1f} GB ({T} x {lat_h} x {lat_w} latent, {weights / 2 ** 30:.1f} GB weights)"
     if not clamp_output:
         est += "; not clamped: values above 1.0 are kept"
+    if fp32:
+        est += "; fp32"
     if device.type == "cuda":
         mm.free_memory(need, device)
         free = mm.get_free_memory(device)
@@ -1060,10 +1062,12 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
     mean = torch.tensor((.485, .456, .406), device=device).view(1, 3, 1, 1, 1)
     std = torch.tensor((.229, .224, .225), device=device).view(1, 3, 1, 1, 1)
     started = time.perf_counter()
-    oom = False
+    oom, stored = False, [(p, p.dtype) for p in model.parameters() if fp32 and p.dtype != torch.float32]
     try:
         model.to(device)
-        with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16):
+        for p, _ in stored:
+            p.data = p.data.to(torch.float32)
+        with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=not fp32):
             for b in range(B):
                 def sink(f, pixels, base=b * frames):         # pixels [1, 3, n, H, W], ImageNet-normalized
                     mm.throw_exception_if_processing_interrupted()
@@ -1080,6 +1084,8 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
                                "back to the core decoder automatically") from None
         oom = True
     finally:
+        for p, dtype in stored:
+            p.data = p.data.to(dtype)
         if not keep_loaded or oom:
             model.to(mm.unet_offload_device())
         mm.soft_empty_cache()

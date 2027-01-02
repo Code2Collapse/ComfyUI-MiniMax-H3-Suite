@@ -15,10 +15,12 @@ mmx_utils/open_regen_ic.py); this file only orders them. Distributed as part of 
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -187,48 +189,93 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
       each weight to the INPUT dtype at use (comfy.ops.cast_bias_weight, cast_to_input in the H3 VAE), so only
       vae.vae_dtype is raised to float32 for this decode (the latent and every layer then run in float32).
       If that decode raises a dtype error, it is redone at the VAE dtype and the report says fp32 was NOT applied."""
-    note = ""
-    if precision == DECODE_PRECISIONS[1]:
-        why = _fp32_blocker(vae)
-        old = getattr(vae, "vae_dtype", None)
-        if why is None and old == torch.float32:
-            note = "; fp32 decode (the VAE is already float32)"
-        elif why is None and _is_dynamic(vae):
-            vae.vae_dtype = torch.float32
-            try:
-                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
-            except RuntimeError as e:
-                if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
-                    raise
-                images = None
-                err = str(e).splitlines()[0][:120]
-            finally:
-                vae.vae_dtype = old
-            if images is not None:
-                return images, "; fp32 decode (dynamic VRAM: weights cast to float32 per layer, VAE dtype " + \
-                    str(old).replace("torch.", "") + " kept)"
-            note = f"; fp32 decode NOT applied (dynamic VRAM: {err}), decoded at the VAE dtype"
-        elif why is None:
-            model = vae.first_stage_model
-            model.to(torch.float32)
-            vae.vae_dtype = torch.float32
-            try:
-                images = _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
-            finally:
-                vae.vae_dtype = old
-                model.to(old)
-            return images, "; fp32 decode (weights restored to " + str(old).replace("torch.", "") + ")"
-        else:
-            note = f"; fp32 decode NOT applied ({why}), decoded at the VAE dtype"
-    return _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output), note
+    def decode():
+        return _vae_decode_maybe_unclamped(vae, video, clamp_output=clamp_output)
+
+    return _in_fp32(vae, "decode", decode)[:2] if precision == DECODE_PRECISIONS[1] else (decode(), "")
 
 
-def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True):
+def _worker(vae, op):
+    """The VAE object that really does this step: CrispVAE holds one for encode and one for decode."""
+    parts = vars(vae) if hasattr(vae, "__dict__") else {}
+    if "_enc_vae" in parts and "_dec_vae" in parts:
+        return parts["_enc_vae" if op == "encode" else "_dec_vae"]
+    return vae
+
+
+def _in_fp32(vae, op, call):
+    """Run call() (a decode or encode of this VAE) in float32 -> (result, note, done). Everything is put back afterwards."""
+    real = _worker(vae, op)
+    why = _fp32_blocker(real)
+    old = getattr(real, "vae_dtype", None)
+    if why is not None:
+        return call(), f"; fp32 {op} NOT applied ({why}), {op}d at the VAE dtype", False
+    if old == torch.float32:
+        return call(), f"; fp32 {op} (the VAE is already float32)", True
+    name = str(old).replace("torch.", "")
+    if _is_dynamic(real):
+        real.vae_dtype = torch.float32
+        try:
+            return call(), f"; fp32 {op} (dynamic VRAM: weights cast to float32 per layer, VAE dtype {name} kept)", True
+        except RuntimeError as e:
+            if not _is_dtype_mismatch(e):  # L9.546: only a real dtype mismatch falls back
+                raise
+            err = str(e).splitlines()[0][:120]
+        finally:
+            real.vae_dtype = old
+        return call(), f"; fp32 {op} NOT applied (dynamic VRAM: {err}), {op}d at the VAE dtype", False
+    model = real.first_stage_model
+    model.to(torch.float32)
+    real.vae_dtype = torch.float32
+    try:
+        return call(), f"; fp32 {op} (weights restored to {name})", True
+    finally:
+        real.vae_dtype = old
+        model.to(old)
+
+
+class Fp32VAE:
+    """A VAE whose every encode and decode runs in float32; the rest goes to the VAE itself. log: [(step, note, done)]."""
+
+    def __init__(self, vae, label, log):
+        self.__dict__.update(_vae=vae, _label=label, _log=log)
+
+    def __setattr__(self, name, value):
+        setattr(self._vae, name, value)
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name in ("_vae", "_label", "_log"):
+            raise AttributeError(name)
+        value = getattr(self._vae, name)
+        if name not in ("encode", "decode", "encode_tiled", "decode_tiled") or not callable(value):
+            return value
+        op = name.split("_")[0]
+
+        @functools.wraps(value)                                 # its options stay visible to inspect.signature
+        def run(*args, **kwargs):
+            out, note, done = _in_fp32(self._vae, op, lambda: value(*args, **kwargs))
+            self._log.append((f"{self._label} {op}", note.lstrip("; "), done))
+            return out
+        return run
+
+
+def fp32_line(log, choice):
+    """One sentence for the report: what really ran in float32."""
+    failed = sorted({f"{step}: {note}" for step, note, done in log if not done})
+    if failed:
+        return "WARNING: 'hdr' is on, so every VAE step should run in fp32, but not here: " + "; ".join(failed)
+    steps = ", ".join(f"{step} x{n}" for step, n in Counter(step for step, _, _ in log).items())
+    return f"every VAE step ran in fp32 because 'hdr' is on ({steps}); decode_precision {choice!r} was not used"
+
+
+def _decode(samples, decoder, fast_vae_name, vae, precision=None, clamp_output=True, fast_fp32=False):
     video, _ = OR._h3_video(samples, "H3 Open Regen decode")
     if decoder == DECODERS[1]:
         images, rep = OR.fast_decode(samples, OR.load_fast_vae(OR._full_path("vae", fast_vae_name)), vae=vae,
-                                     clamp_output=clamp_output)
-        if precision == DECODE_PRECISIONS[1]:
+                                     clamp_output=clamp_output, fp32=fast_fp32)
+        if fast_fp32 and isinstance(vae, Fp32VAE) and not rep.startswith("fallback"):
+            vae._log.append(("fast decoder", "fp32", True))
+        elif precision == DECODE_PRECISIONS[1]:
             rep += "; fp32 decode NOT applied (the fast decoder has no precision switch)"
         return images, rep
     if precision is None or precision == DECODE_PRECISIONS[0]:
@@ -308,6 +355,9 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
             lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
                          "above 1.0 and are cut to white. If that is light, set input_space to linear_hdr")
     job = OH.Job(hdr, model, hdr_model, ic, is_hdr_mode, OR._files("loras"), bad_px)
+    vae_log = []
+    if job.on:                                  # the owner's rule: with HDR every VAE step is fp32, whatever decode_precision says
+        vae, audio_vae = Fp32VAE(vae, "video", vae_log), audio_vae and Fp32VAE(audio_vae, "audio", vae_log)
 
     cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
     frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
@@ -415,8 +465,8 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
         draft = None
 
     def finish():
-        precision = DECODE_PRECISIONS[1] if job.on and is_hdr_mode else decode_precision
-        decoded, drep = _decode(refined, decoder, fast_vae_name, vae, precision, clamp_output=not is_hdr_mode)
+        decoded, drep = _decode(refined, decoder, fast_vae_name, vae, DECODE_PRECISIONS[0] if job.on else decode_precision,
+                                clamp_output=not is_hdr_mode, fast_fp32=job.on)
         lines.append(drep)
         kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
         del decoded
@@ -440,6 +490,7 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
             inside = (oy / oh, (oy + ch_) / oh, ox / ow, (ox + cw_) / ow)
         frames_hdr, text, info, notes = job.finish(kept, place, inside)
         lines.extend(notes)
+        lines.append(fp32_line(vae_log, decode_precision))
         lines[:0] = [f"hdr_images: {HF.describe(info)}", OH.slot0_line(kept, is_hdr_mode)]
         return kept, sound, frames_hdr, text
 

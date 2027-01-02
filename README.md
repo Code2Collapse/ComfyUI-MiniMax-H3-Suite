@@ -1412,7 +1412,8 @@ What you set:
     the VAE's own work memory; the same for stretch, pad and crop): `full frames` 2.1; `EXR only` 1.3 for an SDR source, 1.6
     for an HDR source. One clip is 5.1 GiB at 2K and 11.6 GiB at 4K. An SDR source also keeps one copy at draft size.
   - `save_prefix` and the EXR writer are checked before sampling. Stop or an error after sampling keeps the finished latent.
-  - While `hdr` is on, an HDR source and the HDR LoRA pass are decoded in fp32. An SDR source follows `decode_precision`.
+  - While `hdr` is on, every VAE encode and decode runs in fp32, whatever `decode_precision` says; the report confirms it, or
+    warns when a VAE (quantized weights) can not. So `images` can differ by rounding from a run with `hdr` off.
   - API: `"hdr": "auto"` is enough, its settings are optional. An unknown word is an error.
 
 The older 14 Regenerate STD / IC nodes are under **MiniMax H3 / DEPR** and still load saved workflows.

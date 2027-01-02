@@ -7,6 +7,7 @@ New inputs `hdr` (default off) and `hdr_model`, new outputs `hdr_images` and `hd
 source, `images` is bit-identical to before (tested, also with single values outside 0..1).
 - **`hdr_images`:** scene-linear float frames at the output size. An HDR source keeps its own light. An SDR source gets
   generated light where it was clipped, from an HDR LoRA you pick or without weights; the report and `hdr_info` say so.
+- **fp32:** with `hdr` on, every VAE encode and decode of this node runs in fp32, whatever `decode_precision` says.
 - **EXR:** `save_prefix` writes a labelled sequence. Values beyond half float's +-65504 are counted in the report.
 - **H3 HDR Save EXR Sequence:** new optional input `hdr_info`. The pixels decide whether the file is called HDR.
 
