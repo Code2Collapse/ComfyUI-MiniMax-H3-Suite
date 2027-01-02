@@ -281,6 +281,8 @@ _PORTED_SPECS: tuple[tuple[str, str], ...] = (
     (".mmx_nodes.remake", "MiniMaxH3_BidirectionalJoin"),
     # TaoMate-RefVSR Pro wrapper (resolution, aspect ratio, IMAGE/VIDEO I/O, 32-bit float finishing)
     (".mmx_nodes.refvsr_pro", "MiniMaxH3_RefVSR"),
+    # every check, report and compare node in one (the older QC nodes stay registered for saved workflows)
+    (".mmx_nodes.h3_qc", "MiniMaxH3_QC"),
 )
 
 
