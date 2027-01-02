@@ -214,11 +214,12 @@ GAMUT_NAMES = {"rec709": "sRGB / Rec.709", "rec2020": "Rec.2020", "acescg": H.WO
 
 
 def _clusters(v: np.ndarray, tol: float = 1e-5) -> int:
-    """Distinct values, where neighbours closer than ``tol`` (relative) are one: a float matrix adds such noise."""
+    """Distinct values, where neighbours closer than ``tol`` (relative) are one: a float matrix adds such noise, as
+    large as the brightest channel's rounding."""
     v = np.sort(np.asarray(v, np.float64))
     if not v.size:
         return 0
-    floor = np.abs(v).max() * 1e-3
+    floor = np.abs(v).max() * 3e-2
     return 1 + int((np.diff(v) > tol * np.maximum(np.abs(v[1:]), floor)).sum())
 
 
@@ -233,44 +234,6 @@ def source_levels(sample: np.ndarray, gamut_name: str) -> dict[str, int]:
     made in: the SMALLEST count is the one that tells."""
     return {g: max(_clusters(c[:, k]) for k in range(3))
             for g, c in ((g, _convert(sample, gamut_name, g)) for g in GAMUT_NAMES)}
-
-
-def eight_bit_steps(sample: np.ndarray, gamut_name: str) -> dict | None:
-    """Do the levels sit on even steps as wide as 8-bit ones? Few levels alone prove nothing: a dark, clean 16-bit
-    gradient has few too, but its steps are far finer. An 8-bit picture turned into light is value = gain * (a + code) ^ p:
-    sRGB, gamma 2.2 / 2.4 and linear expansion all have that form (the sRGB toe aside), so for the right p its steps are
-    even. None = no such steps in any gamut, which does NOT prove a deeper source (grain or a resize hides them)."""
-    for g in GAMUT_NAMES:
-        rgb = _convert(sample, gamut_name, g)
-        seen = []
-        for k in range(3):
-            v = np.sort(rgb[:, k].astype(np.float64))
-            toe = max(v[-1], 0.0) * 0.01
-            dark, v = _clusters(v[v <= toe]), v[v > toe]
-            if v.size:
-                v = v[np.concatenate([[True], np.diff(v) > 1e-5 * v[1:]])]
-            if v.size >= 24:                                        # fewer levels (flat colours) fit any grid
-                seen.append(_even_steps(v, dark) if v.size <= LIMITS["quantised_levels_max"] else None)
-        if seen and all(seen):
-            return {"gamut": g, "codes": max(s[0] for s in seen), "power": seen[0][1]}
-    return None
-
-
-def _even_steps(v: np.ndarray, dark: int) -> tuple[int, float] | None:
-    """(codes, power) when ``v`` (sorted, above 1 % of the peak) is an even 8-bit grid. ``dark`` = levels below that 1 %:
-    8 bits have room for only a few there, so more of them means a finer source."""
-    for power in np.arange(1.0, 3.01, 0.1):
-        if dark > 0.01 ** (1.0 / power) * 255 + 12:
-            continue
-        u = v ** (1.0 / power)
-        d = np.diff(u)
-        step = float(np.percentile(d, 25))
-        n = np.maximum(np.round(d / step), 1)
-        step = float((u[-1] - u[0]) / n.sum())
-        codes = int(round(u[-1] / step))
-        if step >= 0.9 / 255 and codes <= 280 and np.mean(np.abs(d / step - np.round(d / step)) < 0.08) >= 0.95:
-            return codes, round(float(power), 1)
-    return None
 
 
 class _Temporal:
@@ -360,20 +323,27 @@ class _Compare:
 
 
 def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=None, footroom=None, read_ref=None,
-               n_ref: int = 0, white_nits: float = 100.0) -> dict:
+               n_ref: int = 0, white_nits: float = 100.0, progress=None) -> dict:
     """``run`` for clips of any length, with one frame (and the one before it) in memory.
 
     ``read_frame(i)`` -> frame i as scene-linear [H, W, 3] in ``gamut_name``. ``read_codes(i)`` -> its log codes and
     ``footroom(codes)`` -> share below the black code (None = the curve has none). ``read_ref(i)`` -> the true HDR frame,
     in the same gamut. Every pixel is measured; only the count of distinct source values uses a sample, spread over all
-    frames (its size is in the report). Unlike ``run``, that count is taken in every gamut (see source_levels)."""
+    frames (its size is in the report). Unlike ``run``, that count is taken in every gamut (see source_levels), and the
+    plateau in the clip's own channels (the log codes, or ``gamut_name``): a gamut matrix mixes a clipped channel with
+    the others, so the flat spot would be gone. ``progress()`` is called twice per frame."""
     if n < 1:
         raise ValueError("the clip has no frames")
-    above_n, px_n, tex, per_frame, top = 0, 0, [], [], -np.inf
+    above_n, px_n, tex, per_frame, top, peak = 0, 0, [], [], -np.inf, -np.inf
     neg = neg2020 = bad = 0.0
     foot, samples, grid = [], [], read_codes is not None
     temp, comp, rng = _Temporal(), None, np.random.default_rng(0)
-    size = None
+    size, dark = None, []
+
+    def own(i, src):
+        """The brightest channel of each pixel where clipping happened: in the file's own values."""
+        x = src if read_codes is None else np.nan_to_num(np.asarray(read_codes(i), np.float32)[..., :3])
+        return x.max(-1)
 
     def load(i):
         """(source frame with broken pixels at 0, the same in ACEScg, share of broken pixels)"""
@@ -393,7 +363,9 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
         count = int(above.sum())
         above_n, px_n = above_n + count, px_n + y.size
         if count:
-            top = max(top, float(lin.max(-1)[above].max()))
+            top, peak = max(top, float(own(i, src)[above].max())), max(peak, float(src.max(-1)[above].max()))
+        if int((y > 1.001).sum()) < 1e-4 * y.size:              # clipped at 1.0 is not light above white
+            dark.append(i)
         if count >= 16:
             tex.append(float(np.log2(np.maximum(y[above], 1e-6)).std()))
         per_frame.append(H.stops_above_white(lin[None]))
@@ -413,22 +385,30 @@ def run_stream(read_frame, n: int, *, gamut_name: str = "acescg", read_codes=Non
         if read_ref is not None and i < min(n, n_ref):
             comp = comp or _Compare(min(n, n_ref), y.size, white_nits)
             comp.take_frame(lin, y, _convert(np.asarray(read_ref(i), np.float32)[..., :3], gamut_name, "acescg"))
+        if progress:
+            progress()
     plateau = None
     if above_n >= 16:                                # a second pass: the plateau needs the brightest value of the clip
         at_top = 0
         for i in range(n):
             _c2c_interrupt_check()  # L9.525 Stop button
-            _src, lin, _ = load(i)
-            at_top += int((lin.max(-1)[H.luminance(lin) >= 1.0] >= top * (1 - 1e-3)).sum())
+            src, lin, _ = load(i)
+            near = top * (1 - 1e-3) if read_codes is None else top - 2e-4         # about 0.1 % of light in a log code
+            at_top += int((own(i, src)[H.luminance(lin) >= 1.0] >= near).sum())
+            if progress:
+                progress()
         plateau = at_top / above_n
+    elif progress:
+        for _ in range(n):
+            progress()
     sample = np.concatenate(samples)
     levels = source_levels(sample, gamut_name)
     hl = {"share_above_white": above_n / px_n, "plateau_fraction": plateau, "texture_stops": None}
     if above_n >= 16:
-        hl.update(texture_stops=float(np.median(tex)) if tex else None, peak_linear=top)
+        hl.update(texture_stops=float(np.median(tex)) if tex else None, peak_linear=peak)
     rep = {"frames": n, "size": size, "stops_above_white": float(np.median(per_frame)), "highlights": hl,
+           "frames_without_light": dark,
            "quantised": {"distinct_levels_per_channel": min(levels.values()), "levels_in_each_gamut": levels,
-                         "eight_bit_steps": eight_bit_steps(sample, gamut_name),
                          "pixels_sampled": int(sample.shape[0]), **({"codes_on_8bit_grid": grid} if read_codes else {})},
            "negative_light": neg, "non_finite": bad, "temporal": temp.report(n),
            "gamut": {"negative_ap1": neg, "negative_rec2020": neg2020}, "alpha": {"present": False}}
@@ -448,12 +428,8 @@ def verdict(rep: dict, lim: dict | None = None) -> dict:
         fail.append(f"no highlight range: {rep['stops_above_white']:+.2f} stops above diffuse white")
     q = rep["quantised"]
     if q["distinct_levels_per_channel"] <= lim["quantised_levels_max"]:
-        if "eight_bit_steps" in q and not q["eight_bit_steps"]:     # run_stream looks at the steps too
-            check.append(f"only {q['distinct_levels_per_channel']} distinct values per channel, but not in even 8-bit "
-                         "steps: a flat or dark picture can look like this")
-        else:
-            fail.append(f"quantised source: only {q['distinct_levels_per_channel']} distinct values per "
-                        "channel (an 8-bit picture in a deeper file)")
+        fail.append(f"quantised source: only {q['distinct_levels_per_channel']} distinct values per "
+                    "channel (an 8-bit picture in a deeper file)")
     if hl["plateau_fraction"] is not None and hl["plateau_fraction"] > lim["plateau_max"]:
         fail.append(f"clipped highlights: {hl['plateau_fraction']:.0%} of above-white pixels sit at one level")
     if hl["texture_stops"] is not None and hl["texture_stops"] < lim["highlight_texture_min"]:

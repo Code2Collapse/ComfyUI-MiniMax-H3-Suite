@@ -52,6 +52,25 @@ def inject_pixel_shift(image: torch.Tensor, dx: float, dy: float) -> torch.Tenso
     )
 
 
+def exterior_of(edit_mask: torch.Tensor, t: int, size: tuple[int, int]) -> torch.Tensor:
+    """[t, H, W]: 1 where the background is measured, for ``t`` frames of ``size`` (height, width)."""
+    em = edit_mask.unsqueeze(0) if edit_mask.ndim == 2 else edit_mask
+    if em.ndim == 4:
+        em = em[..., 0] if em.shape[-1] == 1 else em.mean(dim=-1)
+    if 1 < int(em.shape[0]) < t:                                 # L9.447: IndexError in the middle of the run before
+        raise ValueError(f"H3 Drift QC: edit_mask has {int(em.shape[0])} frames and the clips {t} - give one mask per "
+                         "frame, or a single mask for all.")
+    if tuple(em.shape[-2:]) != size:       # any soft edge still counts as edit: never evidence
+        em = F.interpolate(em.unsqueeze(1).float(), size=size, mode="bilinear",
+                                  align_corners=False).squeeze(1).gt(0).float()
+    ext = exterior_mask_from_edit(em)
+    if ext.ndim == 2:
+        ext = ext.unsqueeze(0).expand(t, -1, -1)
+    elif ext.shape[0] == 1 and t > 1:
+        ext = ext.expand(t, -1, -1)
+    return ext[:t]
+
+
 def measure_exterior_drift(
     original: torch.Tensor,
     edited: torch.Tensor,
@@ -94,21 +113,7 @@ def measure_exterior_drift(
     original = original[:t, ..., :3]                             # RGBA clips: drift is measured on the colour
     edited = edited[:t, ..., :3]
 
-    em = edit_mask.unsqueeze(0) if edit_mask.ndim == 2 else edit_mask
-    if em.ndim == 4:
-        em = em[..., 0] if em.shape[-1] == 1 else em.mean(dim=-1)
-    if 1 < int(em.shape[0]) < t:                                 # L9.447: IndexError in the middle of the run before
-        raise ValueError(f"H3 Drift QC: edit_mask has {int(em.shape[0])} frames and the clips {t} - give one mask per "
-                         "frame, or a single mask for all.")
-    if tuple(em.shape[-2:]) != tuple(original.shape[1:3]):       # any soft edge still counts as edit: never evidence
-        em = F.interpolate(em.unsqueeze(1).float(), size=tuple(original.shape[1:3]), mode="bilinear",
-                                  align_corners=False).squeeze(1).gt(0).float()
-    ext = exterior_mask_from_edit(em)
-    if ext.ndim == 2:
-        ext = ext.unsqueeze(0).expand(t, -1, -1)
-    elif ext.shape[0] == 1 and t > 1:
-        ext = ext.expand(t, -1, -1)
-    ext = ext[:t]
+    ext = exterior_of(edit_mask, t, tuple(original.shape[1:3]))
 
     # Follow the CALLER's device — do not hardcode CPU here.
     # Hardcoding cpu had two bugs: (1) `pair` went to cpu while `ext` (derived from the

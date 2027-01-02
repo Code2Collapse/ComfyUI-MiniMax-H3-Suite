@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from .interrupt_check import check as _c2c_interrupt_check
 from .ocio_bridge import roundtrip_plane
 
 HDR_PROBE_VALUES: tuple[float, ...] = (0.0, 0.5, 1.0, 4.0, 16.0)
@@ -71,7 +72,11 @@ def evaluate_roundtrip(
     context: str = "",
 ) -> RoundTripResult:
     max_error, err_map, ch = _error_stats(original, recovered)
-    hdr_ok, hdr_note = _hdr_probe_preserved(original, recovered)
+    return _roundtrip_result(max_error, err_map, ch, *_hdr_probe_preserved(original, recovered), tolerance, context)
+
+
+def _roundtrip_result(max_error: float, err_map: np.ndarray, ch: str, hdr_ok: bool, hdr_note: str, tolerance: float,
+                      context: str = "") -> RoundTripResult:
     passed = max_error <= float(tolerance) and hdr_ok
     prefix = f"{context}\n" if context else ""
     if passed:
@@ -128,22 +133,22 @@ def run_display_roundtrip_qc(
         image = image.unsqueeze(0)
     frames = image.detach().cpu().numpy()
     b, h = int(frames.shape[0]), int(frames.shape[1])
-    plane = frames.reshape(b * h, *frames.shape[2:])
-    clamp_note = _detect_scene_linear_clamp(plane, scene_colorspace)
-    # Chunk OCIO per frame to avoid allocating a single giant stacked copy for long 4K clips.
-    rec_frames = [
-        roundtrip_plane(
-            frames[i],
-            scene_colorspace=scene_colorspace,
-            display=display,
-            view=view,
-            config=config,
-        )
-        for i in range(b)
-    ]
-    recovered = np.concatenate(rec_frames, axis=0)
-    result = evaluate_roundtrip(plane, recovered, tolerance=tolerance)
-    err_map = result.error_map.reshape(b, h, *result.error_map.shape[1:])
+    clamp_note = _detect_scene_linear_clamp(frames, scene_colorspace)
+    # One frame at a time: OCIO and the 64-bit comparison of a whole clip need many times its size in memory.
+    err_map = np.empty((b, h, int(frames.shape[2]), 3), np.float32)
+    max_error, ch, preserved, low = -1.0, "R", True, None
+    for i in range(b):
+        _c2c_interrupt_check()  # L9.525 Stop button
+        recovered = roundtrip_plane(frames[i], scene_colorspace=scene_colorspace, display=display, view=view, config=config)
+        error, err_map[i], channel = _error_stats(frames[i], recovered)
+        if error > max_error or (np.isnan(error) and not np.isnan(max_error)):
+            max_error, ch = error, channel
+        bright = frames[i] > 1.0
+        if bright.any():
+            kept = recovered[bright].astype(np.float64)
+            preserved, low = preserved and bool(np.all(kept > 1.0)), np.minimum(np.inf if low is None else low, kept.min())
+    note = "no HDR probe samples >1.0" if low is None else f"HDR probe: min recovered value where original>1 was {low:.6g}"
+    result = _roundtrip_result(max_error, err_map, ch, preserved, note, tolerance)
     worst = int(np.argmax(err_map.reshape(b, -1).max(axis=1)))
     report = f"{result.report}\n{b} frame(s) checked; largest error in frame {worst} (from 0)"
     if clamp_note:
