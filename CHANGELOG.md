@@ -4,8 +4,8 @@
 
 ### Teeth from a picture without control over the lips (2027-01-02)
 **H3 Identity Fusion**, three new optional inputs at the end: `teeth_positive`, `teeth_mask`, `teeth_on_frames`. The teeth
-conditioning gets its own latent and can change only the chosen area and frames; everywhere else the result is the same as
-without it. Not connected = nothing changes. About twice the time per step. UNIT TESTED on CPU with a tiny real H3 model; not
+conditioning gets its own latent and can change only the chosen area and frames; everywhere else the latent is the same as
+without it. The decode can still change pixels right next to that area slightly. Not connected = nothing changes. About twice the time per step. UNIT TESTED on CPU with a tiny real H3 model; not
 yet compared in a render.
 
 ### Colour, grain and haze faults (L9.695, 2027-01-01)

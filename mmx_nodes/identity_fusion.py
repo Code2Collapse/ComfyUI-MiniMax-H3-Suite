@@ -493,15 +493,19 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 io.Conditioning.Input("teeth_positive", optional=True,
                                       tooltip="A second conditioning with the teeth picture and the words for the teeth. It "
                                               "gets its own latent and can change only the area and frames set below, so it "
-                                              "can not move the lips anywhere else. Needs teeth_mask or teeth_on_frames. "
+                                              "can not move the lips anywhere else. This holds for the latent: when it is "
+                                              "decoded, pixels right next to that area can still change slightly. "
+                                              "Needs teeth_mask or teeth_on_frames; leave use_on_frames on its "
+                                              "own node empty. "
                                               "About twice the time per step; to save time, let it start later with "
                                               "ConditioningSetTimestepRange. Works with enabled off. Not connected = off. "
                                               "Experimental: not yet compared in a render.",
                                       extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
                 io.Mask.Input("teeth_mask", optional=True,
                               tooltip="Where teeth may appear, for example the inner mouth of the cropped picture: one frame, or "
-                                      "one per frame of the clip. On frames with an empty mask no teeth are allowed. Empty "
-                                      "input: the whole picture on the frames in teeth_on_frames.",
+                                      "one per frame of the clip. On frames with an empty mask no teeth are allowed. The area "
+                                      "is rounded out to blocks of 32 pixels, and frames in a row share one area, so the "
+                                      "teeth do not flicker. Not connected: the whole picture on the frames in teeth_on_frames.",
                               extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
                 io.String.Input("teeth_on_frames", default="", optional=True,
                                 tooltip="Frames that may show the teeth, for example 5-42, 52-85; start with 'not' for all "
@@ -561,7 +565,15 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
             report += ("\nTeeth: a second latent with its own conditioning, allowed only in "
                        + ("teeth_mask" if teeth_mask is not None else "the whole picture")
                        + (f" on frames {teeth_on_frames.strip()}" if (teeth_on_frames or "").strip() else "")
-                       + "; everywhere else the result is the normal render. One more model pass per step.")
+                       + "; everywhere else the latent is the normal render (the decode can change pixels right next to "
+                       "that area slightly). One more model pass per step.")
+            more, lips_refs = two_track.extra_reference_tokens(positive, teeth_positive)
+            if more > 0:
+                warning = (f"teeth_positive has {more:,} more reference tokens than positive ({lips_refs:,}), so the teeth "
+                           "pass needs more graphics memory than the lips pass, and ComfyUI does not plan for it. If memory "
+                           "is tight, use fewer or smaller pictures there.")
+                _LOG.warning("H3 Identity Fusion: %s", warning)
+                report += "\nWarning: " + warning
             if enabled or flow_sync_mode != "off":
                 report += (" The identity weights are made for the references of `positive`; with other references in "
                            "teeth_positive they may not act in the teeth pass.")

@@ -12,6 +12,10 @@ Multistep history: the SAME sampler function runs once on a batch of two rows (r
 sampler remembers (res_multistep: the last denoised) is a tensor of that batch, so each row keeps its own history. Row
 1's denoised is M's outside the cells too, so its history there is M's. That holds only for samplers that work on each
 value alone and draw no noise, hence SAMPLERS. The model is still called with batch 1 (H3 accepts nothing else).
+
+Limits. The guarantee is about the LATENT: the VAE decode looks at neighbouring cells, so pixels next to an allowed cell can
+change slightly. A model patch that remembers something from one call to the next sees both passes; the known ones are
+refused (step caches, APG with momentum), an unknown third-party one is not noticed.
 """
 from __future__ import annotations
 
@@ -36,9 +40,15 @@ def frame_total(latent_t: int) -> int:
     return sum(1 if i % 5 == 0 else 4 for i in range(latent_t))
 
 
-def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.Tensor, list[int]]:
-    """bool [T, H, W] of the latent cells teeth may use, and the allowed frames lost because their time slot also holds
-    a frame that is not allowed. A slot is one state for up to 4 frames, so it counts only when ALL its frames do."""
+def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.Tensor, list[int], list[str]]:
+    """bool [T, H, W] of the latent cells teeth may use; the allowed frames lost because their time slot also holds a frame
+    that is not allowed (a slot is one state for up to 4 frames, so it counts only when ALL its frames do); log lines.
+
+    Area: H3 reads the latent in 2x2 patches (32 px), so a patch is in or out as a whole. It is in when the mask touches
+    it at all, and every slot of an unbroken run of allowed slots gets the union of the run. A coverage limit would drop a
+    thin mouth or not, depending on where it lies on the grid, and without the union a mouth that drifts over a patch
+    border would switch that patch between the two pictures in the middle of a shot: both are visible as flicker. The price
+    is an area up to one patch larger than the mask, more when the mouth moves; that is logged."""
     t, h, w = (int(v) for v in video_shape[-3:])
     total = frame_total(t)
     spans = latent_rows(total)
@@ -47,6 +57,7 @@ def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.
         inverted, frames = parse_frames(frames_text, total, name="teeth_on_frames")
         allowed = allowed - frames if inverted else frames
     area = torch.ones(t, h, w, dtype=torch.bool)
+    notes: list[str] = []
     if mask is not None:
         m = mask.detach().float().cpu()
         m = m[None] if m.ndim == 2 else m.reshape(-1, *m.shape[-2:])
@@ -57,19 +68,38 @@ def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.
         if abs(mw / mh - w / h) > 0.03 * (w / h):
             raise ValueError(f"teeth_mask is {mw}x{mh}, the render is {w * 16}x{h * 16}: another shape. Use the mask of the "
                              "cropped picture, not of the full plate.")
+        faint = []
         for i, (a, b) in enumerate(spans):
-            if n == total and total != t:
-                allowed -= {f for f in range(a, b + 1) if not bool((m[f] > 0.5).any())}
-                part = m[a:b + 1].amax(0)
-            else:
-                part = m[0 if n == 1 else i]
-            cell = F.interpolate((part > 0.5).float()[None, None], size=(h, w), mode="area")
-            # H3 reads the latent in 2x2 patches: a patch is in or out as a whole, in when at least half of it is covered
-            patch = F.avg_pool2d(cell, 2, ceil_mode=True, count_include_pad=False) >= 0.5
+            part = m[a:b + 1] if n == total else m[0:1] if n == 1 else m[i:i + 1]
+            on = part > 0.5
+            frames_on = on.flatten(1).any(1).tolist()
+            empty = {a + k for k, v in enumerate(frames_on) if not v} if n == total else \
+                set() if frames_on[0] else set(range(a, b + 1))
+            if not any(frames_on) and bool((part > 0).any()) and allowed & set(range(a, b + 1)):
+                faint.append(f"{a}-{b}" if b > a else str(a))
+            allowed -= empty
+            cell = F.adaptive_max_pool2d(on.any(0).float()[None, None], (h, w))
+            patch = F.max_pool2d(cell, 2, ceil_mode=True) > 0
             area[i] = patch[0, 0].repeat_interleave(2, 0).repeat_interleave(2, 1)[:h, :w]
+        if faint:
+            notes.append(f"no teeth on frames {', '.join(faint)}: teeth_mask is not empty there, but nowhere above 0.5. Make "
+                         "the mask stronger, for example with H3 Mask Levels.")
     slots = [all(f in allowed for f in range(a, b + 1)) for a, b in spans]
     lost = sorted(f for (a, b), ok in zip(spans, slots) if not ok for f in range(a, b + 1) if f in allowed)
-    return area & torch.tensor(slots).view(t, 1, 1), lost
+    at = 0
+    while at < t:
+        end = at + 1
+        if slots[at]:
+            while end < t and slots[end]:
+                end += 1
+            whole, mean = area[at:end].any(0), float(area[at:end].float().sum()) / (end - at)
+            if int(whole.sum()) > 1.5 * mean:
+                notes.append(f"teeth_mask moves during frames {spans[at][0]}-{spans[end - 1][1]}, and the whole path is used so "
+                             f"that the teeth do not flicker: {int(whole.sum()) / max(mean, 1):.1f} times the area of one "
+                             "moment. For a tighter area follow the face with the crop.")
+            area[at:end] = whole
+        at = end
+    return area & torch.tensor(slots).view(t, 1, 1), lost, notes
 
 
 def pack_cells(cells: torch.Tensor, latent_shapes) -> torch.Tensor:
@@ -82,8 +112,9 @@ def pack_cells(cells: torch.Tensor, latent_shapes) -> torch.Tensor:
     return torch.cat(flat, dim=-1)
 
 
-def _active(conds, sigma: float) -> bool:
-    """Core's own test (get_area_and_mult): is any of these conditionings switched on at this noise level?"""
+def _active(conds, sigma: torch.Tensor) -> bool:
+    """Core's own test (get_area_and_mult): is any of these conditionings switched on at this noise level? sigma must stay
+    core's float32 tensor: a start such as .5 is exactly a step's sigma there, and just below it in float64."""
     return any(not ("timestep_start" in c and sigma > c["timestep_start"])
                and not ("timestep_end" in c and sigma < c["timestep_end"]) for c in conds)
 
@@ -106,7 +137,7 @@ class _Pair:
         den_m = self._model_k(motion, s, **kwargs)
         self.calls += 1
         conds = self._model_k.inner_model.conds
-        on = _active(conds[COND_KEY], float(s[0]))
+        on = _active(conds[COND_KEY], s[0])
         if not on and not self.apart:             # both rows are still the same latent: the same answer, no second call
             return torch.cat([den_m, den_m])
         throw_exception_if_processing_interrupted()
@@ -160,11 +191,40 @@ def _refuse_step_caches(options: dict) -> None:
                          "picture with the teeth picture. Bypass that node, or disconnect teeth_positive.")
 
 
+def _refuse_momentum(options: dict, conds: dict) -> None:
+    """Core's APG adds the guidance of earlier calls to this one. Without a negative it does nothing."""
+    if not conds.get("negative"):
+        return
+    for fn in options.get("sampler_pre_cfg_function") or []:
+        if not getattr(fn, "__qualname__", "").startswith("APG."):
+            continue
+        kept = dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__ or ())))
+        if kept.get("momentum", 0) != 0:
+            raise ValueError(f"{NODE}: Adaptive Projected Guidance with momentum carries guidance from one model pass to the "
+                             "next and would mix teeth into the lips. Set its momentum to 0.")
+
+
 def check_teeth_conditioning(teeth) -> None:
+    if any("mask" in c[1] for c in teeth):
+        raise ValueError(f"{NODE}: this conditioning is limited to some frames or to an area (use_on_frames, or a Conditioning "
+                         "Set Mask node). Where that is off there would be no picture at all. Leave use_on_frames empty and "
+                         "write the frames in teeth_on_frames, and the area in teeth_mask.")
     for name, where in (("hooks", "a LoRA or model hook"), ("area", "an area")):
         if any(name in c[1] for c in teeth):
             raise ValueError(f"{NODE}: this conditioning carries {where}, which can not be limited to the teeth cells. "
                              "Remove that node from the teeth conditioning.")
+
+
+def extra_reference_tokens(positive, teeth) -> tuple[int, int]:
+    """(reference tokens the teeth pass has more than the lips pass, reference tokens of the lips pass)."""
+    from .token_count import reference_tokens
+
+    def refs(conditioning):                       # entries of a Combine run one by one or together: the largest counts
+        each = [reference_tokens([c]) for c in conditioning or []]
+        return max((sum(v for k, v in r.items() if k != "text") for r in each), default=0)
+
+    lips = refs(positive)
+    return refs(teeth) - lips, lips
 
 
 def install(model, teeth, mask=None, frames_text: str = "") -> None:
@@ -186,7 +246,9 @@ def install(model, teeth, mask=None, frames_text: str = "") -> None:
         if len(shapes[0]) != 5:
             raise ValueError(f"{NODE} needs an H3 video latent, got one of shape {tuple(shapes[0])}. Wire the latent of "
                              "an H3 node to the sampler.")
-        cells, lost = allowed_cells(shapes[0], mask, frames_text)
+        cells, lost, notes = allowed_cells(shapes[0], mask, frames_text)
+        for line in notes:
+            _LOG.warning("%s: %s", NODE, line)
         if lost:
             _LOG.warning("%s: no teeth on frames %s: they share an H3 time slot (1 or 4 frames) with a frame that is not "
                          "allowed. Hold or repeat them so they fill their own slot.", NODE, lost)
@@ -204,6 +266,7 @@ def install(model, teeth, mask=None, frames_text: str = "") -> None:
         if not guider.conds.get("positive"):
             raise ValueError(f"{NODE} needs a guider with a positive conditioning. Use Basic Guider or CFG Guider.")
         _refuse_step_caches(guider.model_options)
+        _refuse_momentum(guider.model_options, guider.conds)
         packed = pack_cells(cells, shapes)
         if denoise_mask is not None and not bool((packed.to(denoise_mask.device) & (denoise_mask > 0)).any()):
             _LOG.warning("%s: every allowed cell lies where the latent keeps the plate, so no teeth can appear. The "
@@ -212,7 +275,8 @@ def install(model, teeth, mask=None, frames_text: str = "") -> None:
                   int(cells.flatten(1).any(1).sum()), cells.shape[0])
         paired = copy.copy(sampler)
         paired.sampler_function = _paired(sampler.sampler_function, packed)
-        # next to the others before the model loads, so core encodes it, loads what it needs and counts its memory
+        # next to the others before the model loads, so core encodes it and loads the models it needs. Core's memory count
+        # for H3 leaves all references out, so it does not reserve more when the teeth pass has more of them (see the report)
         guider.conds[COND_KEY] = [{"prompt_type": "positive", **c} for c in comfy.sampler_helpers.convert_cond(teeth)]
         try:
             return go(paired)
