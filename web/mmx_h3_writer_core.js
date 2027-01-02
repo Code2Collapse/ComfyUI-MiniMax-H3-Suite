@@ -116,7 +116,10 @@ export function providerControlVisibility(provider) {
 
 function isWritableStringWidget(w) {
     if (!w || !w.name) return false;
-    if (w.hidden || w.options?.hidden || w.disabled) return false;
+    if (w.options?.hidden || w.disabled) return false;
+    // Note: ComfyUI sets w.hidden = true on DOM-backed customtext widgets inside closed subgraphs;
+    // allow customtext / multiline / known prompt names even when w.hidden is true.
+    if (w.type === "converted-widget") return false;
     if (typeof w.value !== "string" && w.type !== "customtext") return false;
     if (w.type === "customtext" || w.options?.multiline) return true;
     return GENERIC_PROMPT_NAMES.has(String(w.name));
@@ -134,7 +137,7 @@ export function promptWidgetsOfNode(node) {
     const names = [];
     const preferred = KNOWN_PROMPT_WIDGETS.get(cls);
     if (preferred) {
-        const pw = widgets.find((w) => w && w.name === preferred && !w.hidden && !w.options?.hidden);
+        const pw = widgets.find((w) => w && w.name === preferred && !w.options?.hidden);
         if (pw) names.push(pw.name);
     }
     for (const w of widgets) {
@@ -412,7 +415,30 @@ export function applyPromptToTarget(rootGraph, targetInfo, result, { app: appObj
         return { ok: false, reason: "missing", message: `Target node ${targetInfo.id} no longer exists in the graph.` };
     }
     const widgetName = String(targetInfo.widgetName || "prompt");
-    const linked = targetInfo.prompt?.linked_from || null;
+    let linked = targetInfo.prompt?.linked_from || null;
+    if (!linked) {
+        const inp = targetHit.node.inputs?.find((i) => i && i.name === widgetName);
+        if (inp && inp.link != null) {
+            const links = targetHit.graph?.links;
+            const linkObj = links instanceof Map ? links.get(inp.link) : links?.[inp.link];
+            if (linkObj) {
+                const srcNode = targetHit.graph?.getNodeById?.(linkObj.origin_id)
+                    || (targetHit.graph?._nodes || targetHit.graph?.nodes || []).find((n) => String(n?.id) === String(linkObj.origin_id));
+                if (srcNode) {
+                    const srcClass = String(srcNode.type || srcNode.comfyClass || "");
+                    const isWriter = srcClass === "MiniMaxH3_H3PromptWriter" || srcClass === "MiniMaxH3_PromptWriter";
+                    const srcExecId = findExecIdForNode(rootGraph, srcNode) || String(srcNode.id);
+                    linked = {
+                        node_id: srcExecId,
+                        class: srcClass,
+                        title: String(srcNode.title || srcClass),
+                        is_writer: isWriter,
+                        input: isWriter ? null : (promptWidgetsOfNode(srcNode)[0] || null),
+                    };
+                }
+            }
+        }
+    }
     const isDynamicTarget = Boolean(targetInfo.prompt?.dynamic);
     const promptPlain = String(result?.prompt || "");
     const promptDyn = String(result?.prompt_for_dynamic_box || promptPlain);
@@ -502,6 +528,9 @@ export function resolveComboValue(widget, rawVal, wName, copyMap = null) {
  */
 export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null, copyMap = null } = {}) {
     if (!writerNode) return { ok: false, undo: [], skipped: [] };
+    const safeKeyEnv = (state?.api_key_env && !isLikelySecretKey(state.api_key_env))
+        ? state.api_key_env
+        : undefined;
     const map = {
         brief: state?.brief,
         video_role: state?.video_role,
@@ -510,6 +539,8 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
         provider: state?.provider,
         model_id: state?.model,
         base_url: state?.base_url,
+        api_key_env: safeKeyEnv,
+        media_to_model: state?.media,
         negative: state?.negative,
     };
     const undo = [];
@@ -628,4 +659,32 @@ export function loadWorkflowMeta(rootGraph) {
 export function extractKeyframeWarning(reply) {
     const msg = reply && typeof reply.keyframe_error === "string" ? reply.keyframe_error.trim() : "";
     return msg;
+}
+
+/**
+ * Convert GET /mmx/h3_writer/options response into a { [widgetName]: { [key]: node_value } }
+ * lookup table for resolveComboValue() when copying settings into MiniMaxH3_H3PromptWriter.
+ */
+export function buildCopyValueMap(optionsRes) {
+    if (!optionsRes || typeof optionsRes !== "object") return null;
+    const cm = optionsRes.copy_map && typeof optionsRes.copy_map === "object" ? optionsRes.copy_map : {};
+    const out = {};
+    const pairs = [
+        ["modes", cm.mode || "mode"],
+        ["providers", cm.provider || "provider"],
+        ["media", cm.media || "media_to_model"],
+        ["roles", cm.video_role || "video_role"],
+    ];
+    for (const [listKey, widgetName] of pairs) {
+        const arr = optionsRes[listKey];
+        if (!Array.isArray(arr)) continue;
+        const tbl = {};
+        for (const item of arr) {
+            if (item && item.key !== undefined && typeof item.node_value === "string") {
+                tbl[String(item.key)] = item.node_value;
+            }
+        }
+        if (Object.keys(tbl).length) out[widgetName] = tbl;
+    }
+    return Object.keys(out).length ? out : null;
 }
