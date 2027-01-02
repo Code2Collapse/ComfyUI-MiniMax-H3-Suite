@@ -168,10 +168,12 @@ export function collectPromptTargets(rootGraph) {
             }
             const cls = String(n.type || n.comfyClass || "");
             const wNames = promptWidgetsOfNode(n);
+            const uofVal = String(widgetByName(n, "use_on_frames")?.value || "").trim();
             for (const widgetName of wNames) {
                 const title = String(n.title || cls || `Node ${idStr}`);
                 const inSubgraph = titlePrefix.length > 0;
                 const prefixStr = inSubgraph ? `${titlePrefix.join(" › ")} › ` : "";
+                const uofSuffix = uofVal ? ` [${uofVal.length > 22 ? `${uofVal.slice(0, 21)}…` : uofVal}]` : "";
                 out.push({
                     id: execId,
                     nodeId: idStr,
@@ -181,7 +183,8 @@ export function collectPromptTargets(rootGraph) {
                     widgetName,
                     isRef2VA: REF2VA_CLASSES.has(cls),
                     inSubgraph,
-                    label: `${prefixStr}${title} [${execId}].${widgetName}`,
+                    useOnFrames: uofVal,
+                    label: `${prefixStr}${title} [${execId}].${widgetName}${uofSuffix}`,
                 });
             }
         }
@@ -687,4 +690,138 @@ export function buildCopyValueMap(optionsRes) {
         if (Object.keys(tbl).length) out[widgetName] = tbl;
     }
     return Object.keys(out).length ? out : null;
+}
+
+/**
+ * Single-pass tag renumbering for dropped/standalone media reorder (e.g. swap <Picture 1> <-> <Picture 2>
+ * without cascading collisions). `oldToNew` maps 1-based old index -> 1-based new index (or null if removed).
+ */
+export function rewriteReferenceTagsInText(text, kind, oldToNew) {
+    const src = String(text ?? "");
+    if (!src || !oldToNew) return src;
+    const tagWord = kind === "image" ? "Picture" : kind === "video" ? "Video" : kind === "audio" ? "Audio" : "";
+    if (!tagWord) return src;
+    const legacyWord = kind === "image" ? "Image" : tagWord;
+    const map = oldToNew instanceof Map ? oldToNew : new Map(Object.entries(oldToNew).map(([k, v]) => [Number(k), v]));
+    const re = new RegExp(`<${tagWord}\\s+(\\d+)>|@${legacyWord}(\\d+)\\b`, "gi");
+    return src.replace(re, (full, nOfficial, nLegacy) => {
+        const oldNum = Number(nOfficial || nLegacy);
+        if (!map.has(oldNum)) return full;
+        const nextNum = map.get(oldNum);
+        if (nextNum == null) return full;
+        return nOfficial ? `<${tagWord} ${nextNum}>` : `@${legacyWord}${nextNum}`;
+    });
+}
+
+/**
+ * Cloud providers and template can run on the backend's instant "now" lane even while
+ * a ComfyUI GPU render is active (`allow_now: true`). Local Ollama stays on the queue lane.
+ */
+export function canRunNowLane(provider) {
+    return String(provider || "ollama") !== "ollama";
+}
+
+/**
+ * Format a compact, human-readable dropdown label for a target prompt box
+ * (preserving subgraph path and use_on_frames when present).
+ */
+export function formatTargetOptionLabel(target) {
+    if (!target) return "";
+    const rawTitle = String(target.title || target.class || target.classType || "Node")
+        .replace(/\s*\(Prompt\)\s*$/i, "")
+        .trim();
+    const prefix = target.inSubgraph && target.label && target.label.includes("›")
+        ? `${target.label.split("›")[0].trim()} › `
+        : "";
+    const wName = target.widgetName || "prompt";
+    const base = `${prefix}${rawTitle} [${target.id}]${wName === "prompt" ? "" : ` · ${wName}`}`;
+    const uof = String(target.useOnFrames || "").trim();
+    return uof ? `${base} (${uof.length > 20 ? `${uof.slice(0, 19)}…` : uof})` : base;
+}
+
+/**
+ * Clean readable Apply button label without raw truncated widget suffixes.
+ */
+export function formatApplyButtonLabel(target) {
+    if (!target) return "Apply";
+    const rawTitle = String(target.title || target.class || target.classType || "").trim();
+    let shortName = rawTitle.replace(/\s*\(Prompt\)\s*$/i, "").trim();
+    if (/^MiniMaxH3_(?:ImageAnd)?ReferenceToVideo$/i.test(target.classType || target.class || "")
+        && /^H3 Image \+ Reference to Video$/i.test(shortName)) {
+        shortName = "H3 Ref2VA";
+    } else if (/^CLIPTextEncode/i.test(target.classType || target.class || "")
+        && /^CLIP Text Encode$/i.test(shortName)) {
+        shortName = "CLIP";
+    }
+    if (!shortName) shortName = "target";
+    if (shortName.length > 18) shortName = `${shortName.slice(0, 17)}…`;
+    return `Apply to ${shortName}`;
+}
+
+/**
+ * Clamp and optionally edge-snap the floating canvas launcher button within safe viewport bounds
+ * so it never covers ComfyUI's left sidebar, topbar, or bottom-right minimap/zoom controls.
+ */
+export function clampFabPosition({
+    side = "right",
+    yPct = 0.14,
+    x = null,
+    y = null,
+    viewportW = 1280,
+    viewportH = 800,
+    fabW = 92,
+    fabH = 38,
+    snap = true,
+} = {}) {
+    const vw = Math.max(320, Number(viewportW) || 1280);
+    const vh = Math.max(240, Number(viewportH) || 800);
+    const w = Math.max(32, Number(fabW) || 92);
+    const h = Math.max(28, Number(fabH) || 38);
+    const minLeft = vw >= 520 ? 86 : 10;
+    const minRight = 14;
+    const minTop = 72;
+    const minBottom = 96;
+    const maxLeft = Math.max(minLeft, vw - w - minRight);
+    const maxTop = Math.max(minTop, vh - h - minBottom);
+
+    let resolvedSide = side === "left" ? "left" : "right";
+    let left;
+    if (x != null && Number.isFinite(Number(x))) {
+        const nx = Number(x);
+        if (snap) {
+            resolvedSide = (nx + w / 2) < (vw / 2) ? "left" : "right";
+            left = resolvedSide === "left" ? minLeft : maxLeft;
+        } else {
+            left = Math.max(minLeft, Math.min(maxLeft, Math.round(nx)));
+            resolvedSide = (left + w / 2) < (vw / 2) ? "left" : "right";
+        }
+    } else {
+        left = resolvedSide === "left" ? minLeft : maxLeft;
+    }
+
+    let top;
+    if (y != null && Number.isFinite(Number(y))) {
+        top = Math.max(minTop, Math.min(maxTop, Math.round(Number(y))));
+    } else {
+        const p = Math.max(0, Math.min(1, Number.isFinite(Number(yPct)) ? Number(yPct) : 0.14));
+        top = Math.round(minTop + p * (maxTop - minTop));
+    }
+    const resolvedYPct = maxTop > minTop ? Number(((top - minTop) / (maxTop - minTop)).toFixed(4)) : 0;
+    return { side: resolvedSide, left, top, yPct: resolvedYPct };
+}
+
+/**
+ * Compare current editor prompt text against a target node's live widget value.
+ * Returns "synced", "dirty", or "none".
+ */
+export function targetSyncStatus(rootGraph, targetInfo, editorText) {
+    if (!rootGraph || !targetInfo?.id) return "none";
+    const hit = findNodeByExecId(rootGraph, targetInfo.id);
+    if (!hit) return "none";
+    const w = widgetByName(hit.node, targetInfo.widgetName || "prompt");
+    if (!w) return "none";
+    const cur = String(w.value ?? "").trim();
+    const ed = String(editorText ?? "").trim();
+    if (!ed && !cur) return "none";
+    return cur === ed ? "synced" : "dirty";
 }
