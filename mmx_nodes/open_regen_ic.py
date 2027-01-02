@@ -27,6 +27,7 @@ if str(_PKG) not in sys.path:
 
 from mmx_utils import open_regen_ic as R  # noqa: E402
 from mmx_utils.av_latent_ops import frame_count_from_video_t  # noqa: E402
+from mmx_utils.color_space import is_scene_linear  # noqa: E402
 
 LOG = logging.getLogger("MiniMaxSuite.open_regen_ic")
 CATEGORY = "MiniMax H3/DEPR/Regenerate IC"   # 2026-11-25: replaced by H3 Open Regen (open_regen_all.py)
@@ -165,6 +166,8 @@ class MiniMaxH3_OpenRegenICPrepareDraft(io.ComfyNode):
             "fit": fit,
             "audio_mode": audio_mode if audio is not None else "silent (no audio connected)",
         }
+        if is_scene_linear(picked):
+            report["warning"] = R.HDR_WARNING
         return io.NodeOutput(frames, out_audio, json.dumps(report, ensure_ascii=False), int(frames.shape[0]), real)
 
 

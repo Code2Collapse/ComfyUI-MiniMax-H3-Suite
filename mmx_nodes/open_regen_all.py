@@ -50,6 +50,7 @@ from mmx_nodes import latent_upscale_model as LU  # noqa: E402
 from mmx_nodes import open_regen as OR  # noqa: E402
 from mmx_utils import colour_lock as CL  # noqa: E402
 from mmx_utils import h3_aspect as A  # noqa: E402
+from mmx_utils import hdr_flow as HF  # noqa: E402
 from mmx_utils import hdr_pipe as HP  # noqa: E402
 from mmx_utils import open_regen_core as core  # noqa: E402
 from mmx_utils import open_regen_ic as R  # noqa: E402
@@ -70,7 +71,7 @@ def _out(node_output):
 
 
 def _resize_frames(frames, w, h, chunk=16, clamp_sdr=True):
-    """[N, H, W, C] -> [N, h, w, 3]: cover-scale (bilinear, antialiased when shrinking) + centre crop."""
+    """[N, H, W, C] -> [N, h, w, <= 3]: cover-scale (bilinear, antialiased when shrinking) + centre crop."""
     src_h, src_w = int(frames.shape[1]), int(frames.shape[2])
     if (src_w, src_h) == (w, h):
         return frames[..., :3].contiguous()
@@ -134,6 +135,17 @@ def _reference_for_lock(draft, plan, real, clamp_sdr=True):
     return ref
 
 
+def _share_above_white(images):
+    """Share of pixels above 1.0 (over 1.01, so rounding does not count)."""
+    over = total = 0
+    for frame in images:
+        _c2c_interrupt_check()  # L9.525 Stop button
+        total += int(frame.shape[0]) * int(frame.shape[1])
+        if float(frame[..., :3].max()) > 1.01:
+            over += int((frame[..., :3] > 1.01).any(-1).sum())
+    return over / max(1, total)
+
+
 def _is_dynamic(vae):
     patcher = getattr(vae, "patcher", None)
     return bool(patcher is not None and callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic())
@@ -163,29 +175,8 @@ def _is_dtype_mismatch(err):
 
 
 def _vae_decode_maybe_unclamped(vae, video, clamp_output=True):
-    """Decode video latent; when clamp_output=False, bypass [0,1] clamping on CrispVAE and stock MiniMaxH3VideoVAE."""
-    if clamp_output:
-        return vae.decode(video)
-    fsm = getattr(vae, "first_stage_model", None)
-    if fsm is not None and hasattr(fsm, "_finalize_pixels") and hasattr(fsm, "pixel_std") and hasattr(fsm, "pixel_mean"):
-        orig_fin = fsm._finalize_pixels
-        had_ovr = hasattr(fsm, "_clamp_output_override")
-        orig_ovr = getattr(fsm, "_clamp_output_override", None)
-        def _unclamped_fin(p):
-            return p.float() * fsm.pixel_std.to(p.device, dtype=torch.float32) + fsm.pixel_mean.to(p.device, dtype=torch.float32)
-        fsm._finalize_pixels = _unclamped_fin
-        if had_ovr:
-            fsm._clamp_output_override = False
-        try:
-            return vae.decode(video)
-        finally:
-            fsm._finalize_pixels = orig_fin
-            if had_ovr:
-                fsm._clamp_output_override = orig_ovr
-    try:
-        return vae.decode(video, vae_options={"clamp_output": False})
-    except TypeError:
-        return vae.decode(video)
+    """Decode a video latent; clamp_output=False keeps light above 1.0, or raises (hdr_flow.decode_unclamped)."""
+    return vae.decode(video) if clamp_output else HF.decode_unclamped(vae, video)
 
 
 def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
@@ -289,6 +280,16 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
     is_hdr_mode = hdr_state is not None
     if is_hdr_mode:
         lines.append(f"HDR bridge active ({input_space}): L_max={hdr_state['L_max']:.2f} (32-bit invertible shoulder + guided log2 gain-map)")
+        why = HF.can_decode_unclamped(vae)      # asked before sampling: a finished run is never lost to this
+        if why:
+            raise ValueError(f"H3 Open Regen: this picture is HDR, but the connected VAE cuts every pixel at white: {why}. "
+                             "Connect the MiniMax H3 video VAE (or CrispVAE) to 'vae', or set input_space to srgb_0_1 to "
+                             "work in SDR.")
+    else:
+        cut = _share_above_white(images_sel)
+        if cut:
+            lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
+                         "above 1.0 and are cut to white. If that is light, set input_space to linear_hdr")
 
     cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
     frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
@@ -372,33 +373,47 @@ def run(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, width, 
         lines.append("refined latent saved to output/open_h3_latents/ before decoding")
 
     # 5. decode, finish, HDR re-expansion, colour lock
-    decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision, clamp_output=not is_hdr_mode)
-    lines.append(drep)
-    kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
-    lines.append(frep)
-    if is_hdr_mode:
-        # Place HDR source into the exact output plan geometry before guided gain-map re-expansion
-        hdr_placed = torch.nan_to_num(
-            _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False),
-            nan=0.0, posinf=16384.0, neginf=-16384.0,
-        )
-        kept_hdr_state = dict(hdr_state)
-        kept_hdr_state["pos_src"] = hdr_placed[..., :3].float().clamp_min(0.0).detach().cpu()
-        kept_hdr_state["neg_src"] = hdr_placed[..., :3].float().clamp_max(0.0).detach().cpu()
-        kept = HP.reexpand_hdr_from_sdr(kept, kept_hdr_state, radius=8, guide_eps=1e-3)
-        lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
-    if float(colour_lock) > 0:
-        ref = _reference_for_lock(src_hdr_full if is_hdr_mode else draft, plan, real, clamp_sdr=not is_hdr_mode)
-        k_lo = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                             mode="area").movedim(1, -1)
-        before = CL.mean_colour_error(k_lo, ref[..., :3].float())
-        kept = CL.lock(kept, ref, float(colour_lock), method=colour_method)
-        k_lo_a = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
-                               mode="area").movedim(1, -1)
-        after = CL.mean_colour_error(k_lo_a, ref[..., :3].float())
-        lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
-                     f"{after:.4f} (low frequencies only; not clamped)")
-    lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
+    def finish():
+        decoded, drep = _decode(refined, decoder, fast_vae_name, vae, decode_precision, clamp_output=not is_hdr_mode)
+        lines.append(drep)
+        kept, sound, frep = OR.finish_frames(decoded, real, "none", audio)
+        lines.append(frep)
+        if is_hdr_mode:
+            # Place HDR source into the exact output plan geometry before guided gain-map re-expansion
+            hdr_placed = torch.nan_to_num(
+                _reference_for_lock(src_hdr_full, plan, real, clamp_sdr=False),
+                nan=0.0, posinf=16384.0, neginf=-16384.0,
+            )
+            kept_hdr_state = dict(hdr_state)
+            kept_hdr_state["pos_src"] = hdr_placed[..., :3].float().clamp_min(0.0).detach().cpu()
+            kept_hdr_state["neg_src"] = hdr_placed[..., :3].float().clamp_max(0.0).detach().cpu()
+            if hdr_state["alpha"] is not None:      # cropped / padded like the picture, not stretched over it
+                kept_hdr_state["alpha"] = _reference_for_lock(hdr_state["alpha"], plan, real, clamp_sdr=False)
+            kept = HP.reexpand_hdr_from_sdr(kept, kept_hdr_state, radius=8, guide_eps=1e-3)
+            lines.append(f"HDR re-expanded: range [{float(kept.min()):.4f}, {float(kept.max()):.4f}] (32-bit float, zero SDR clamp)")
+        if float(colour_lock) > 0:
+            ref = _reference_for_lock(src_hdr_full if is_hdr_mode else draft, plan, real, clamp_sdr=not is_hdr_mode)
+            k_lo = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
+                                 mode="area").movedim(1, -1)
+            before = CL.mean_colour_error(k_lo, ref[..., :3].float())
+            kept = CL.lock(kept, ref, float(colour_lock), method=colour_method)
+            k_lo_a = F.interpolate(kept[..., :3].movedim(-1, 1).float(), size=ref.shape[1:3],
+                                   mode="area").movedim(1, -1)
+            after = CL.mean_colour_error(k_lo_a, ref[..., :3].float())
+            lines.append(f"colour lock {float(colour_lock):g} ({colour_method}): mean colour difference to the draft {before:.4f} -> "
+                         f"{after:.4f} (low frequencies only; not clamped)")
+        lines.append(f"output: {kept.shape[0]} frames {kept.shape[2]}x{kept.shape[1]} px at 24 fps")
+        return kept, sound
+
+    try:
+        kept, sound = finish()
+    except Exception as exc:  # noqa: BLE001 - Stop is a BaseException and passes through
+        if save_latent or not is_hdr_mode:
+            raise
+        name = OR.save_refined(refined, real, "open_h3_regen", audio)
+        raise RuntimeError(f"H3 Open Regen: sampling finished, but the HDR decode after it failed: {exc}\nThe finished "
+                           f"latent is saved as output/{OR.LATENT_DIR}/{name}; load it with H3 Open Regen · Load Refined "
+                           "Latent, no new sampling needed.") from exc
     return kept, sound, refined, "\n".join(lines)
 
 

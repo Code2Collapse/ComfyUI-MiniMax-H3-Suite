@@ -62,6 +62,9 @@ if str(_PKG) not in sys.path:
 
 from mmx_nodes import latent_upscale_model as LU  # noqa: E402
 from mmx_utils import open_regen_core as core  # noqa: E402
+from mmx_utils.color_space import is_scene_linear  # noqa: E402
+from mmx_utils.hdr_flow import decode_unclamped  # noqa: E402
+from mmx_utils.open_regen_ic import HDR_WARNING  # noqa: E402
 
 LOG = logging.getLogger("MiniMaxSuite.open_regen")
 CATEGORY = "MiniMax H3/DEPR/Regenerate STD"   # 2026-11-25: replaced by H3 Open Regen (open_regen_all.py)
@@ -562,7 +565,7 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     src_h, src_w = int(images.shape[1]), int(images.shape[2])
     width, height = core.draft_size(str(size).split()[0], src_w, src_h)
     sw, sh, x0, y0 = core.cover_crop_box(src_w, src_h, width, height)
-    is_hdr = bool(images.numel() and (float(images.max()) > 1.01 or float(images.min()) < -1e-3))
+    is_hdr = is_scene_linear(images[:count])        # once per clip: one overshooting pixel used to switch the clamp off
     out = []
     for start in range(0, count, chunk):
         _c2c_interrupt_check()  # L9.525 Stop button
@@ -581,6 +584,8 @@ def prepare_draft(images, size, max_frames, source_fps=24.0, chunk=16, fps_map=F
     notes.append(f"{src_w}x{src_h} -> cover {sw}x{sh}, centre crop at (x {x0}, y {y0}) -> {width}x{height}")
     notes.append(f"N = {count} real frames, padded to P = {padded} (17k+5; the tail repeats the last frame)"
                  + (" - shorter than 5 frames, padded to the 5-frame minimum" if count < 5 else ""))
+    if is_hdr:
+        notes.append(HDR_WARNING)
     return frames.contiguous(), count, width, height, "\n".join(notes)
 
 
@@ -1016,10 +1021,13 @@ def load_fast_vae(path, builder=None):
 
 def _native_decode(vae, video, why, clamp_output=True):
     LOG.warning("H3 Open Regen fast VAE decode: %s - decoding with the connected H3 VAE instead", why)
-    try:
-        images = vae.decode(video, vae_options={"clamp_output": bool(clamp_output)})
-    except TypeError:
-        images = vae.decode(video)
+    if not clamp_output:
+        images = decode_unclamped(vae, video)       # core's decode has no clamp_output option: asking for it used to
+    else:                                           # end in a plain decode that cut all light above 1.0
+        try:
+            images = vae.decode(video, vae_options={"clamp_output": True})
+        except TypeError:
+            images = vae.decode(video)
     return images.reshape(-1, *images.shape[-3:]) if images.ndim == 5 else images
 
 
@@ -1035,6 +1043,8 @@ def fast_decode(samples, model, keep_loaded=False, vae=None, device=None, clamp_
     # x (fp32) + q / k / v / attention output (bf16) for the whole clip + one window's / chunk's temporaries
     need = weights + T * lat_h * lat_w * 26 * 1024 + 3 * 2 ** 30
     est = f"VRAM estimate ~{need / 2 ** 30:.1f} GB ({T} x {lat_h} x {lat_w} latent, {weights / 2 ** 30:.1f} GB weights)"
+    if not clamp_output:
+        est += "; not clamped: values above 1.0 are kept"
     if device.type == "cuda":
         mm.free_memory(need, device)
         free = mm.get_free_memory(device)

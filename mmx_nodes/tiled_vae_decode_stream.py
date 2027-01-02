@@ -439,9 +439,15 @@ class MiniMaxH3_TiledVAEDecodeStream(io.ComfyNode):
         if getattr(latent, "is_nested", False):
             latent = latent.unbind()[0]
         decode_fn = vae.decode
+        note = ""
         if file_format in ("exr_half", "exr_fp32"):
-            from mmx_nodes.open_regen_all import _vae_decode_maybe_unclamped
-            decode_fn = lambda z: _vae_decode_maybe_unclamped(vae, z, clamp_output=False)
+            from mmx_utils import hdr_flow as HF
+            why = HF.can_decode_unclamped(vae)
+            if why is None:
+                decode_fn = lambda z: HF.decode_unclamped(vae, z)
+            note = ("\nEXR content: NOT HDR as it stands. The files hold the decoder's code values (a display or log picture), "
+                    "not scene-linear light, and carry no colour tag. "
+                    + ("Values outside 0..1 are kept" if why is None else f"This VAE cuts at white ({why})"))
         image, paths, report = run(decode_fn, latent, tile_size, overlap, ram_budget_gb, file_format, out_dir,
                                    filename_prefix)
-        return io.NodeOutput(image[..., :3].contiguous() if image.shape[-1] > 3 else image, paths, report)
+        return io.NodeOutput(image[..., :3].contiguous() if image.shape[-1] > 3 else image, paths, report + note)
