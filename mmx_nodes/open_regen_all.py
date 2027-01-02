@@ -16,6 +16,7 @@ mmx_utils/open_regen_ic.py); this file only orders them. Distributed as part of 
 from __future__ import annotations
 
 import functools
+import gc
 import logging
 import math
 import re
@@ -144,8 +145,7 @@ def _share_above_white(images):
     for frame in images:
         _c2c_interrupt_check()  # L9.525 Stop button
         total += int(frame.shape[0]) * int(frame.shape[1])
-        if float(frame[..., :3].max()) > 1.01:
-            over += int((frame[..., :3] > 1.01).any(-1).sum())
+        over += int((frame[..., :3] > 1.01).any(-1).sum())
     return over / max(1, total)
 
 
@@ -159,7 +159,10 @@ def _fp32_blocker(vae):
     model = getattr(vae, "first_stage_model", None)
     if model is None or not hasattr(vae, "vae_dtype"):
         return "the VAE object has no first_stage_model / vae_dtype"
-    dynamic = _is_dynamic(vae)
+    return _quantized(model, _is_dynamic(vae))
+
+
+def _quantized(model, dynamic):
     for p in model.parameters():
         quant = type(p).__name__ == "QuantizedTensor" or type(getattr(p, "data", p)).__name__ == "QuantizedTensor"
         if not p.dtype.is_floating_point or quant or (not dynamic and type(p.data) is not torch.Tensor):
@@ -196,24 +199,46 @@ def _core_decode(vae, video, precision=DECODE_PRECISIONS[0], clamp_output=True):
 
 
 def _worker(vae, op):
-    """The VAE object that really does this step: CrispVAE holds one for encode and one for decode."""
+    """(VAE object that really does this step, its model). CrispVAE holds one VAE for encode and one for decode; without the
+    second it decodes with its own model (object None)."""
     parts = vars(vae) if hasattr(vae, "__dict__") else {}
     if "_enc_vae" in parts and "_dec_vae" in parts:
-        return parts["_enc_vae" if op == "encode" else "_dec_vae"]
-    return vae
+        real = parts["_enc_vae" if op == "encode" else "_dec_vae"]
+        if real is None:
+            return None, parts.get("model") if op == "decode" else None
+        vae = real
+    return vae, getattr(vae, "first_stage_model", None)
+
+
+def _is_oom(err):
+    return isinstance(err, torch.OutOfMemoryError) or (isinstance(err, RuntimeError) and "not enough memory" in str(err).lower())
+
+
+def _float_tensors(model):
+    """[(module, its table, name, dtype)] of every float weight and buffer, to put each one back to exactly its own dtype."""
+    return [(table, name, t.dtype) for m in model.modules() for table in (m._parameters, m._buffers)
+            for name, t in table.items() if t is not None and t.is_floating_point()]
+
+
+def _put_back(stored):
+    for table, name, dtype in stored:
+        t = table[name]
+        if t.dtype != dtype:
+            t.data = t.data.to(dtype)
 
 
 def _in_fp32(vae, op, call):
     """Run call() (a decode or encode of this VAE) in float32 -> (result, note, done). Everything is put back afterwards."""
-    real = _worker(vae, op)
-    why = _fp32_blocker(real)
-    old = getattr(real, "vae_dtype", None)
+    real, model = _worker(vae, op)
+    own = real is None and isinstance(model, torch.nn.Module)       # CrispVAE's own decoder: no VAE object around it
+    why = _quantized(model, False) if own else _fp32_blocker(real)
     if why is not None:
         return call(), f"; fp32 {op} NOT applied ({why}), {op}d at the VAE dtype", False
+    old = next((p.dtype for p in model.parameters()), torch.float32) if own else real.vae_dtype
     if old == torch.float32:
         return call(), f"; fp32 {op} (the VAE is already float32)", True
     name = str(old).replace("torch.", "")
-    if _is_dynamic(real):
+    if not own and _is_dynamic(real):
         real.vae_dtype = torch.float32
         try:
             return call(), f"; fp32 {op} (dynamic VRAM: weights cast to float32 per layer, VAE dtype {name} kept)", True
@@ -224,14 +249,22 @@ def _in_fp32(vae, op, call):
         finally:
             real.vae_dtype = old
         return call(), f"; fp32 {op} NOT applied (dynamic VRAM: {err}), {op}d at the VAE dtype", False
-    model = real.first_stage_model
-    model.to(torch.float32)
-    real.vae_dtype = torch.float32
+    stored, ready = _float_tensors(model), False
     try:
+        model.to(torch.float32)                                 # may run out of memory half way: the finally repairs that
+        ready = True
+        if not own:
+            real.vae_dtype = torch.float32
         return call(), f"; fp32 {op} (weights restored to {name})", True
+    except Exception as e:
+        if not _is_oom(e) or (ready and not own):               # a VAE object has its own way out of a full VRAM (tiles)
+            raise
     finally:
-        real.vae_dtype = old
-        model.to(old)
+        if not own:
+            real.vae_dtype = old
+        _put_back(stored)
+    gc.collect()
+    return call(), f"; fp32 {op} NOT applied (out of memory in float32), {op}d at the VAE dtype", False
 
 
 class Fp32VAE:
@@ -338,11 +371,12 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
 
     bad_px = 0
     if OH.wanted(hdr):
-        images_sel, bad_px = OH.clean(images_sel)
+        bad_px = OH.count_bad(images_sel)       # cleaned frame by frame where they are read
     src_hdr_full = images_sel
-    work_images, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
-    is_hdr_mode = hdr_state is not None
+    is_hdr_mode = HP.uses_bridge(images_sel, input_space)
+    hdr_state, cut, doubt = None, 0.0, ""
     if is_hdr_mode:
+        hdr_state = HP.fit_clip(images_sel, input_space)
         lines.append(f"HDR bridge active ({input_space}): L_max={hdr_state['L_max']:.2f} (32-bit invertible shoulder + guided log2 gain-map)")
         why = HF.can_decode_unclamped(vae)      # asked before sampling: a finished run is never lost to this
         if why:
@@ -351,19 +385,45 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
                              "work in SDR.")
     else:
         cut = _share_above_white(images_sel)
-        if cut:
-            lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
-                         "above 1.0 and are cut to white. If that is light, set input_space to linear_hdr")
+        if OH.wanted(hdr) and str(input_space or "auto") == "auto":
+            doubt = OH.linear_doubt(images_sel, cut)
     job = OH.Job(hdr, model, hdr_model, ic, is_hdr_mode, OR._files("loras"), bad_px)
     vae_log = []
     if job.on:                                  # the owner's rule: with HDR every VAE step is fp32, whatever decode_precision says
         vae, audio_vae = Fp32VAE(vae, "video", vae_log), audio_vae and Fp32VAE(audio_vae, "audio", vae_log)
 
-    cw, chh = draft_canvas(int(work_images.shape[2]), int(work_images.shape[1]))
-    frames = _resize_frames(work_images, cw, chh, clamp_sdr=not is_hdr_mode)
-    if is_hdr_mode:                             # these are whole clips at the source's size; the source itself is kept
+    if aspect == "source":   # plan from the draft's TRUE ratio, not the 32 px canvas's rounded one
+        aspect, custom_ratio = "custom", f"{int(images.shape[2])}:{int(images.shape[1])}"
+    eff_scale = max(1.0, min(4.0, float(scale if scale is not None else 2.0)))
+
+    def plan_for(cells):
+        try:
+            return A.plan(cells, size_by, int(width), int(height), eff_scale, float(megapixels), aspect, custom_ratio, fit, anchor)
+        except A.SizingError as exc:
+            raise ValueError(f"H3 Open Regen: {exc}") from None
+
+    cw, chh = draft_canvas(int(images.shape[2]), int(images.shape[1]))
+    checked = None
+    if job.on:                                  # RAM and disk, before the first large copy is made
+        kept_w, kept_h = core.draft_size("keep", cw, chh)
+        checked = plan_for((kept_h // 16, kept_w // 16)).out_px
+        job.check_size(int(images_sel.shape[0]), *checked, draft_px=kept_w * kept_h)
+    if is_hdr_mode and not job.on:              # as before, to the last bit: frame by frame the vectorised log rounds differently
+        coded, hdr_state = HP.compress_hdr_for_sdr(images_sel, input_space=input_space)
         hdr_state["pos_src"] = hdr_state["neg_src"] = None
-        del work_images
+        frames = _resize_frames(coded, cw, chh, clamp_sdr=False)
+        del coded
+    elif is_hdr_mode or bad_px:                 # one frame at a time: a coded copy of a 4K clip would not fit beside it
+        frames = None
+        for i in range(int(images_sel.shape[0])):
+            _c2c_interrupt_check()  # L9.525 Stop button
+            part = OH.clean_frame(images_sel[i:i + 1]) if bad_px else images_sel[i:i + 1]
+            part = _resize_frames(HP.code_frame(part, hdr_state) if is_hdr_mode else part, cw, chh, clamp_sdr=not is_hdr_mode)
+            if frames is None:
+                frames = torch.empty((int(images_sel.shape[0]),) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
+            frames[i:i + 1] = part
+    else:
+        frames = _resize_frames(images_sel, cw, chh)
     min_real = R.MIN_REAL_FRAMES if ic else 0
     draft, real, dw, dh, rep = OR.prepare_draft(frames, "keep (snap to 32)", int(max_frames), core.FPS,
                                                 fps_map=OR.FPS_MAPS[1] if ic else OR.FPS_MAPS[0],
@@ -372,19 +432,17 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
     if not job.on:          # the older nodes' warning does not fit here: this node codes HDR before the VAE
         rep = "\n".join(x for x in rep.split("\n") if x != R.HDR_WARNING)
     padded = int(draft.shape[0])
+    if cut:
+        now = "are cut to white" if float(draft.max()) <= 1.01 else \
+            "stay as they are (the source already has the size of the draft canvas)"
+        lines.append(f"input read as an SDR picture (input_space {input_space}): {100 * cut:.4f} % of its pixels are "
+                     f"above 1.0 and {now}. If that is light, set input_space to linear_hdr")
     lines += [f"draft canvas {dw}x{dh} px (source {images.shape[2]}x{images.shape[1]})", rep]
 
     # 2. encode + plan + upscale
     latent = {"samples": vae.encode(draft[:, :, :, :3])}
     src_cells = tuple(int(v) for v in OR._h3_video(latent, "H3 Open Regen")[0].shape[-2:])
-    if aspect == "source":   # plan from the draft's TRUE ratio, not the 32 px canvas's rounded one
-        aspect, custom_ratio = "custom", f"{int(images.shape[2])}:{int(images.shape[1])}"
-    eff_scale = max(1.0, min(4.0, float(scale if scale is not None else 2.0)))
-    try:
-        plan = A.plan(src_cells, size_by, int(width), int(height), eff_scale, float(megapixels), aspect, custom_ratio,
-                      fit, anchor)
-    except A.SizingError as exc:
-        raise ValueError(f"H3 Open Regen: {exc}") from None
+    plan = plan_for(src_cells)
     lines.append(plan.report())
     mid = _intermediate_cells(plan.content_cells, src_cells)
     if mid is not None:
@@ -402,10 +460,12 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
         """Source frame i cropped / padded like the output, float32 on the CPU (made when it is needed, never the whole clip)."""
         clip_frames = src_hdr_full if clip_frames is None else clip_frames
         i = min(i, int(clip_frames.shape[0]) - 1)
-        return _reference_for_lock(clip_frames[i:i + 1], plan, 1, clamp_sdr=clamp_sdr)[0]
+        frame = OH.clean_frame(clip_frames[i:i + 1]) if bad_px else clip_frames[i:i + 1]
+        return _reference_for_lock(frame, plan, 1, clamp_sdr=clamp_sdr)[0]
 
     if job.on:
-        job.check_size(real, out_w, out_h)
+        if (out_w, out_h) != checked:
+            job.check_size(real, out_w, out_h)
         if job.lora is not None:
             if OH.any_clipped(src_hdr_full, job.aces):
                 job.sample_draft(clip, vae, audio_vae, place, real, out_w, out_h, hdr_sampler_fn)
@@ -491,7 +551,7 @@ def run_hdr(model, clip, vae, audio_vae, images, fps, prompt, mode, size_by, wid
         frames_hdr, text, info, notes = job.finish(kept, place, inside)
         lines.extend(notes)
         lines.append(fp32_line(vae_log, decode_precision))
-        lines[:0] = [f"hdr_images: {HF.describe(info)}", OH.slot0_line(kept, is_hdr_mode)]
+        lines[:0] = [doubt] * bool(doubt) + [f"hdr_images: {HF.describe(info)}", OH.slot0_line(kept, is_hdr_mode)]
         return kept, sound, frames_hdr, text
 
     def keep_latent():

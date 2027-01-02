@@ -25,6 +25,60 @@ def is_hdr_tensor(x: torch.Tensor) -> bool:
     return is_scene_linear(x)
 
 
+def uses_bridge(images: torch.Tensor, input_space: str = "auto") -> bool:
+    """Will these frames be coded as scene-linear HDR? (auto: measured.)"""
+    mode = str(input_space or "auto")
+    return mode != "srgb_0_1" and (mode != "auto" or is_hdr_tensor(images))
+
+
+def _fit(anchor: float):
+    """(knee, L_max, u_max, log_den) of the shoulder for a clip whose brightest light is `anchor`."""
+    knee = 0.35
+    m_cap = min(16384.0, max(2.0, anchor * 1.05))
+    u_max = max(4.0, (m_cap - knee) / (1.0 - knee))
+    return knee, m_cap, u_max, math.log1p(u_max)
+
+
+def _shoulder(pos, m, knee, log_den):
+    """Piecewise linear [0, knee] + log2/log1p shoulder (preserves diffuse 0.18 midtones 1:1!), as sRGB code."""
+    h = 1.0 - knee
+    m_c = torch.where(
+        m <= knee,
+        m,
+        knee + h * (torch.log1p(((m - knee) / h).clamp_min(0.0)) / log_den),
+    ).clamp(0.0, 1.0)
+    scale = m_c / m.clamp_min(1e-7)
+    rgb_lin_c = (pos * scale[..., None]).clamp(0.0, 1.0)
+    return HM.linear_to_srgb(rgb_lin_c).clamp(0.0, 1.0)
+
+
+def _positive(frame):
+    return torch.nan_to_num(frame[..., :3].float(), nan=0.0, posinf=16384.0, neginf=-16384.0).clamp_min(0.0)
+
+
+def fit_clip(images: torch.Tensor, input_space: str = "auto") -> dict:
+    """The state of compress_hdr_for_sdr for a whole clip, read one frame at a time and without the source copies
+    (pos_src and neg_src are None: the caller gives them per frame). Code the frames with `code_frame`."""
+    total = int(images.shape[0]) * int(images.shape[1]) * int(images.shape[2])
+    keep = max(1, min(64, int(total * 0.0001))) + 1 if total >= 64 else 1       # the same outlier rule as for a whole clip
+    top = None
+    for frame in images:
+        _c2c_interrupt_check()  # L9.525 Stop button
+        m = _positive(frame).amax(dim=-1).reshape(-1)
+        m = torch.topk(m, min(keep, m.numel())).values
+        top = m if top is None else torch.topk(torch.cat([top, m]), min(keep, top.numel() + m.numel())).values
+    knee, m_cap, u_max, log_den = _fit(float(top[-1]))
+    return {"pos_src": None, "neg_src": None, "L_max": float(m_cap), "knee": float(knee), "u_max": float(u_max),
+            "log_den": float(log_den), "alpha": images[..., 3:] if images.shape[-1] > 3 else None,
+            "input_space": str(input_space or "auto")}
+
+
+def code_frame(frames: torch.Tensor, state: dict) -> torch.Tensor:
+    """Frames [n, H, W, C] of the clip of `fit_clip` -> their SDR working code."""
+    pos = _positive(frames)
+    return _shoulder(pos, pos.amax(dim=-1), state["knee"], state["log_den"])
+
+
 def compress_hdr_for_sdr(
     src_hdr: torch.Tensor,
     input_space: str = "auto",
@@ -37,9 +91,7 @@ def compress_hdr_for_sdr(
     returns ``(src_hdr, None)`` with zero memory overhead.
     """
     mode = str(input_space or "auto")
-    if mode == "srgb_0_1":
-        return src_hdr, None
-    if ref_state is None and mode == "auto" and not is_hdr_tensor(src_hdr):
+    if mode == "srgb_0_1" or (ref_state is None and not uses_bridge(src_hdr, mode)):
         return src_hdr, None
 
     rgb = torch.nan_to_num(src_hdr[..., :3].float(), nan=0.0, posinf=16384.0, neginf=-16384.0)
@@ -64,21 +116,9 @@ def compress_hdr_for_sdr(
             m_anchor = float(torch.topk(m_flat, k_out + 1).values[-1].item())
         else:
             m_anchor = float(m.max().item()) if m.numel() > 0 else 1.0
-        knee = 0.35
-        h = 1.0 - knee
-        m_cap = min(16384.0, max(2.0, m_anchor * 1.05))
-        u_max = max(4.0, (m_cap - knee) / h)
-        log_den = math.log1p(u_max)
+        knee, m_cap, u_max, log_den = _fit(m_anchor)
 
-    # Piecewise linear [0, knee] + log2/log1p shoulder (preserves diffuse 0.18 midtones 1:1!)
-    m_c = torch.where(
-        m <= knee,
-        m,
-        knee + h * (torch.log1p(((m - knee) / h).clamp_min(0.0)) / log_den),
-    ).clamp(0.0, 1.0)
-    scale = m_c / m.clamp_min(1e-7)
-    rgb_lin_c = (pos * scale[..., None]).clamp(0.0, 1.0)
-    sdr_work = HM.linear_to_srgb(rgb_lin_c).clamp(0.0, 1.0)
+    sdr_work = _shoulder(pos, m, knee, log_den)
 
     state = {
         "pos_src": pos.detach().cpu(),

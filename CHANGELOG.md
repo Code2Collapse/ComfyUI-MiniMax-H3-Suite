@@ -14,7 +14,8 @@ source, `images` is bit-identical to before (tested, also with single values out
 Results change in saved graphs:
 - **H3 Open Regen, HDR source with alpha and `fit` pad or crop:** the alpha is now placed like the picture. It was stretched.
 - **H3 Open Regen, fast decoder:** when it runs out of VRAM with an HDR source, the fallback decode keeps light above white.
-  A VAE that can only give 0..1 is refused before sampling.
+  A VAE that can only give 0..1 is refused before sampling. CrispVAE without its ComfyUI decoder now works with HDR sources.
+- **Colour lock on HDR (Open Regen, RefVSR Pro):** the hidden limit at about 29,000x white is gone. Below it nothing changes.
 
 NOT VERIFIED: real weights, GPU, image quality, flicker on footage.
 

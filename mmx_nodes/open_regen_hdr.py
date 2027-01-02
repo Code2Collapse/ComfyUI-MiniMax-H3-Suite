@@ -67,14 +67,37 @@ def check_raw(hidden):
         raise ValueError(f"H3 Open Regen: hdr {raw!r} is not known; choose one of: {', '.join(CHOICES)}")
 
 
-def clean(images):
-    """(images, number of pixels with NaN or inf). Those become 0 / +-16384; clean clips are returned as they are."""
+def count_bad(images):
+    """Number of pixels with NaN or inf."""
     bad = 0
     for frame in images:
         _c2c_check_interrupt()
         if not bool(torch.isfinite(frame).all()):
             bad += int((~torch.isfinite(frame)).any(-1).sum())
-    return (torch.nan_to_num(images, nan=0.0, posinf=16384.0, neginf=-16384.0), bad) if bad else (images, 0)
+    return bad
+
+
+def clean_frame(frame):
+    return torch.nan_to_num(frame, nan=0.0, posinf=16384.0, neginf=-16384.0)
+
+
+def linear_doubt(images, cut):
+    """A warning when a source that was read as an SDR picture may be scene-linear light, else "". Never a decision.
+    Two measurable signs: pixels above 1.0, and values that are all exact 16-bit floats (an EXR file; 8- and 10-bit video
+    gives k/255 and k/1023, which 16-bit float can not hold)."""
+    wrong = "a linear picture read as sRGB comes out wrong by up to 3 stops in the midtones. If it is linear, set input_space to linear_hdr"
+    if cut:
+        return (f"WARNING: {100 * cut:.4f} % of the source's pixels are above 1.0, but too few to be sure it is HDR, so it was read as "
+                f"an SDR picture: {wrong}")
+    n = int(images.shape[0])
+    for i in sorted({0, n // 2, n - 1}):
+        v = images[i][..., :3].float().reshape(-1)
+        v = v[:: max(1, v.numel() // 200_000)]
+        v = v[(v > 1e-3) & (v < 1.0)]
+        if v.numel() < 256 or torch.unique(v).numel() < 64 or not torch.equal(v.half().float(), v):
+            return ""
+    return (f"WARNING: the source's values look like those of a 16-bit float file (EXR), and those are usually linear. Nothing is "
+            f"above 1.0, so it was read as an SDR picture: {wrong}")
 
 
 def slot0_line(images, source_hdr):
@@ -263,15 +286,16 @@ class Job:
         """Sentence about an EXR folder that was not finished."""
         return f"\nAn incomplete EXR folder stays on disk: {HN._rel(self.folder)}/" if self.folder else ""
 
-    def check_size(self, frames, w, h):
-        """RAM, disk and time for this size. Called before sampling."""
-        clip = frames * w * h * 12 / GIB
+    def check_size(self, frames, w, h, draft_px=0):
+        """RAM, disk and time for this size. Called before any large copy is made. draft_px: pixels of the draft canvas."""
+        clip, canvas = frames * w * h * 12 / GIB, frames * draft_px * 12 / GIB
         full, small = RAM_FULL, RAM_EXR_HDR if self.source_hdr else RAM_EXR_SDR
         if self.lora is not None:                                 # the HDR LoRA's render is kept at draft size
             from mmx_nodes import open_regen_all as ALL
             dw, dh = ALL.draft_canvas(w, h)
             full, small = (x + dw * dh / (w * h) for x in (full, small))
-        need = clip * (full if self.ret == FULL else small)
+        kept = 0.0 if self.source_hdr else canvas                 # an SDR source keeps its draft for the colour lock
+        need = max(clip * (full if self.ret == FULL else small) + kept, 3.0 * canvas)
         try:
             import psutil
             free = psutil.virtual_memory().available / GIB
@@ -282,7 +306,7 @@ class Job:
         if need > free:
             if self.ret == FULL:
                 raise ValueError(f"H3 Open Regen: {frames} frames at {w}x{h} with full HDR frames need about {need:.1f} GiB RAM, "
-                                 f"{free:.1f} GiB are free. Set hdr 'return' to {EXR_ONLY!r} (needs {clip * small:.1f} GiB), lower "
+                                 f"{free:.1f} GiB are free. Set hdr 'return' to {EXR_ONLY!r} (needs {max(clip * small + kept, 3.0 * canvas):.1f} GiB), lower "
                                  "max_frames or the size.")
             self.notes.append(f"WARNING: only {free:.1f} GiB RAM are free; the decode may fail")
         if self.prefix:
@@ -342,7 +366,7 @@ class Job:
     def _sink(self, n, h, w):
         self.meter = HF.Meter()
         self.full = torch.empty((n, h, w, 3), dtype=torch.float32) if self.ret == FULL else None
-        self.small, self.bad = [], 0
+        self.small, self.bad, self.measured = [], 0, []
         self.folder, self.name = HN._new_target(self.prefix) if self.prefix else ("", "")
         try:
             from comfy.utils import ProgressBar
@@ -375,9 +399,24 @@ class Job:
                 px = px.clip(-HIO.HALF_MAX, HIO.HALF_MAX)            # the format's own limit, not a cut at white
         self.backend = HIO.write_exr(
             os.path.join(self.folder, f"{self.name}.{1001 + i:04d}.exr"), px, self.precision, chroma=HA.CHROMA[HA.SAVE_SPACES[self.space]],
-            attributes={"c2c:light": self.light if share > 0 else "none_above_white", "c2c:peak": peak,
-                        "c2c:share_above_white": share, "c2c:view": self.view if not self.source_hdr else "",
-                        "c2c:weights": os.path.basename(self.lora or "") if self.light == "generated_model" else ""})
+            attributes=self._tags(self.label, peak, share))
+        self.measured.append((peak, share))
+
+    def _tags(self, label, peak, share):
+        return {"c2c:light": label, "c2c:peak": peak, "c2c:share_above_white": share,
+                "c2c:view": "" if self.source_hdr else self.view,
+                "c2c:weights": os.path.basename(self.lora or "") if label == "generated_model" else ""}
+
+    def _relabel(self, label):
+        """The clip's label is only certain after the last frame. When it is another one than expected, the headers are written
+        again; the pixels are the same numbers."""
+        for i, (peak, share) in enumerate(self.measured):
+            _c2c_check_interrupt()
+            path = os.path.join(self.folder, f"{self.name}.{1001 + i:04d}.exr")
+            part = path[:-4] + ".part.exr"
+            HIO.write_exr(part, HIO.read_exr(path, "oiio"), self.precision, chroma=HA.CHROMA[HA.SAVE_SPACES[self.space]],
+                          attributes=self._tags(label, peak, share))
+            os.replace(part, path)
 
     def finish(self, images, place, inside=None):
         """images: slot 0, never changed. place(i): the source frame in the output's framing. -> (hdr_images, hdr_info, lines)"""
@@ -399,6 +438,9 @@ class Job:
             self.light = "generated_no_model" if HF.extra_stops(self.view, self.max_stops) > 0 else "from_sdr_view"
         store_frame = self._sink(n, h, w)
         strength = None if self.source_hdr else HF.ClipStrength(images, source, self.view)
+        self.label = self.light                                       # expected; _relabel corrects it
+        if strength is not None and strength.level <= 0:
+            self.label = "from_sdr_view" if self.aces else "none_above_white"
         if self.source_hdr:
             for i in range(n):
                 _c2c_check_interrupt()
@@ -430,6 +472,8 @@ class Job:
             lines.append(f"WARNING: {self.clipped} pixels beyond +-65504 were cut to that in the EXR files: the limit of half "
                          "float. Set precision to float32 to keep them")
         if self.folder:
+            if info["light"] != self.label and self.backend == "oiio":
+                self._relabel(info["light"])
             with open(os.path.join(self.folder, "hdr_info.json"), "w", encoding="utf-8") as f:
                 json.dump(info, f, indent=1)
             lines.append(f"saved {n} EXR frames ({self.precision}, {self.space}) to {HN._rel(self.folder)}/; label in "

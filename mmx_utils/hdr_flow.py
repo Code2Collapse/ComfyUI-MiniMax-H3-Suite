@@ -37,11 +37,17 @@ def _has_pixel_step(fsm) -> bool:
     return fsm is not None and all(hasattr(fsm, n) for n in ("_finalize_pixels", "pixel_std", "pixel_mean"))
 
 
+def _decoding_model(vae):
+    """The module that does vae.decode, or None when decode is the object's own. CrispVAE without its ComfyUI decoder shows the
+    stock H3 model it ENCODES with as first_stage_model, but decodes with its own one."""
+    return None if getattr(vae, "_dec_vae", vae) is None else getattr(vae, "first_stage_model", None)
+
+
 def can_decode_unclamped(vae) -> str | None:
     """Why this VAE cannot decode without cutting light above 1.0; None = it can."""
     if vae is None:
         return "no video VAE is connected"
-    fsm = getattr(vae, "first_stage_model", None)
+    fsm = _decoding_model(vae)
     if _has_pixel_step(fsm):
         return None
     if _takes(getattr(vae, "decode", None), "vae_options") and (fsm is None or _takes(getattr(fsm, "decode", None), "clamp_output")):
@@ -56,7 +62,7 @@ def decode_unclamped(vae, video: torch.Tensor) -> torch.Tensor:
     if why:
         raise RuntimeError(f"this VAE cuts every pixel at white, so HDR would be lost: {why}. Connect the MiniMax H3 video "
                            "VAE (or CrispVAE).")
-    fsm = getattr(vae, "first_stage_model", None)
+    fsm = _decoding_model(vae)
     if not _has_pixel_step(fsm):
         return vae.decode(video, vae_options={"clamp_output": False})
     used, live = [], [True]
@@ -90,8 +96,10 @@ def decode_unclamped(vae, video: torch.Tensor) -> torch.Tensor:
     if not used and not (switch or _takes(getattr(fsm, "decode", None), "clamp_output")):
         lo, hi = float(images.min()), float(images.max())
         if lo >= 0.0 and hi <= 1.0:                             # outside 0..1 = another pack's own unclamped step ran
-            raise RuntimeError("the VAE decoded without its _finalize_pixels step, so light above white may be cut: another "
-                               "node pack or a new ComfyUI version changed the MiniMax H3 VAE. Update the MiniMax H3 Suite.")
+            raise RuntimeError(f"{type(vae).__name__} did not use the _finalize_pixels step of its {type(fsm).__name__}, and every "
+                               "pixel came out between 0 and 1, so light above white may be cut. Something changed the MiniMax H3 "
+                               "VAE (another node pack, or a ComfyUI version this pack does not know). Connect the plain MiniMax "
+                               "H3 video VAE, or update the MiniMax H3 Suite.")
     return images
 
 

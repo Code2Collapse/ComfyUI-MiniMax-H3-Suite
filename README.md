@@ -1408,12 +1408,20 @@ What you set:
   - ACES view: its exact way back is steep near white. Codes 250 and 252 alone lie .4 stops apart, so 8-bit noise in a
     nearly white sky stays visible there.
   - `hdr_info` and the report say which of these it is. If nothing is above white they say NOT HDR.
+  - Linear (EXR) source: set `input_space` to `linear_hdr` if little or nothing in it is above 1.0. `auto` then reads it as an
+    SDR picture and the midtones come out wrong by up to 3 stops. With `hdr` on, the report starts with a warning when a few
+    pixels are above 1.0, or when all values are exact 16-bit floats. A dark linear clip that was resized or graded in
+    between can not be recognised.
+  - Single pixels above 1.0 in a source read as SDR are cut to white when the clip is resized to the draft canvas. A source
+    that already has that size keeps them. The report says which happened.
   - RAM from the decode on, beside the source, measured in output-size float32 clips (124 frames, CPU stand-in VAE, without
     the VAE's own work memory; the same for stretch, pad and crop): `full frames` 2.1; `EXR only` 1.3 for an SDR source, 1.6
     for an HDR source. One clip is 5.1 GiB at 2K and 11.6 GiB at 4K. An SDR source also keeps one copy at draft size.
+    RAM and disk are checked before the first large copy. With `hdr` on, an HDR source is coded frame by frame (.2 source
+    clips extra before the encode, instead of 5.8); with `hdr` off it works as before.
   - `save_prefix` and the EXR writer are checked before sampling. Stop or an error after sampling keeps the finished latent.
   - While `hdr` is on, every VAE encode and decode runs in fp32, whatever `decode_precision` says; the report confirms it, or
-    warns when a VAE (quantized weights) can not. So `images` can differ by rounding from a run with `hdr` off.
+    warns when a VAE can not (quantized weights, or out of memory in fp32: then it decodes at the VAE's own precision). So `images` can differ by rounding from a run with `hdr` off.
   - API: `"hdr": "auto"` is enough, its settings are optional. An unknown word is an error.
 
 The older 14 Regenerate STD / IC nodes are under **MiniMax H3 / DEPR** and still load saved workflows.
