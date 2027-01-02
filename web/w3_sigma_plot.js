@@ -182,8 +182,13 @@ function pushSteps(st) {
   for (const b of st.exportBtns || []) b.disabled = false;
 }
 
-function buildDom(node) {
-  if (node[ST_KEY]) return node[ST_KEY];
+/**
+ * Reusable Sigma Inspector plot view (no DOM widget attached).
+ * Used by `MiniMaxH3_SigmaInspector` and `MiniMaxH3_QC` (`before: sigmas`).
+ */
+export function createSigmaPlotView(node, opts = {}) {
+  const widgetPrefix = opts.widgetPrefix || "";
+  const findWidget = (name) => widgetByName(node, widgetPrefix + name) || (widgetPrefix ? widgetByName(node, name) : null);
 
   const root = document.createElement("div");
   root.style.display = "flex";
@@ -225,7 +230,9 @@ function buildDom(node) {
   const legend = chart.el.querySelector(".c2c-ui-chart__legend");
   (legend || root).append(pngBtn, jsonBtn);
 
+  const unhooks = [];
   const st = {
+    el: root,
     root,
     chart,
     status,
@@ -241,8 +248,41 @@ function buildDom(node) {
     zoomOff: null,
     panelWidget: null,
     exportBtns: [pngBtn, jsonBtn],
+    update(output) {
+      const raw = firstUiString(output, "mmx_sigma");
+      const data = parseJsonSafe(raw);
+      if (!data || !Array.isArray(data.sigmas_v)) {
+        if (opts.strictKey) return false;
+        st.state = "error";
+        st.message = raw ? "Malformed mmx_sigma UI payload." : "No mmx_sigma in UI output.";
+        chart.setState("error", st.message);
+        return false;
+      }
+      st.sigmasV = data.sigmas_v;
+      st.trainedVideo = Number(data.trained_shift_video ?? 12);
+      st.trainedAudio = Number(data.trained_shift_audio ?? 3);
+      st.shiftVideo = Number(findWidget("shift_video")?.value ?? data.shift_video ?? 12);
+      st.shiftAudio = Number(findWidget("shift_audio")?.value ?? data.shift_audio ?? 3);
+      st.steps = recomputeSteps(st.sigmasV, st.shiftVideo, st.shiftAudio);
+      st.state = "ready";
+      chart.setState("ready");
+      pushSteps(st);
+      return true;
+    },
+    redraw() {
+      chart.redraw();
+    },
+    destroy() {
+      for (const off of unhooks) {
+        try { off(); } catch (_e) { /* ignore */ }
+      }
+      unhooks.length = 0;
+      try { st.zoomOff?.(); } catch (_e) { /* ignore */ }
+      try { chart.destroy(); } catch (_e) { /* ignore */ }
+      root.remove();
+    },
   };
-  node[ST_KEY] = st;
+
   pngBtn.addEventListener("click", () => {
     const c = chartPng(st);
     if (!c) return;
@@ -254,30 +294,14 @@ function buildDom(node) {
              exportName(node, st, "json"));
   });
 
-  st.panelWidget = mountPanel(node, "mmx_sigma_plot", root, { minHeight: PANEL_MIN });
-  st.panelWidget.onPanelResize = () => chart.redraw();
-  st.zoomOff = installZoomRepaint(node, () => chart.redraw(), "_c2cW3Zoom");
-
-  st.apiOff.push(bindExecutionLifecycle(node, st, {
-    onStart: () => {
-      st.state = "loading";
-      chart.setState("loading");
-    },
-    onAbort: (msg) => {
-      if (st.state === "loading") {
-        st.state = "error";
-        st.message = msg || "Execution failed.";
-        chart.setState("error", st.message);
-      }
-    },
-  }));
-
   const hookWidget = (name) => {
-    const w = widgetByName(node, name);
+    const w = findWidget(name);
     if (!w) return;
     const orig = w.callback;
-    w.callback = function (v) {
+    let active = true;
+    const wrapped = function (v) {
       const r = orig?.apply(this, arguments);
+      if (!active) return r;
       if (name === "shift_video") st.shiftVideo = Number(v);
       if (name === "shift_audio") st.shiftAudio = Number(v);
       if (st.sigmasV) {
@@ -290,13 +314,43 @@ function buildDom(node) {
       }
       return r;
     };
+    w.callback = wrapped;
+    unhooks.push(() => {
+      active = false;
+      if (w.callback === wrapped) w.callback = orig;
+    });
   };
   hookWidget("shift_video");
   hookWidget("shift_audio");
 
+  return st;
+}
+
+function buildDom(node) {
+  if (node[ST_KEY]) return node[ST_KEY];
+  const st = createSigmaPlotView(node);
+  node[ST_KEY] = st;
+
+  st.panelWidget = mountPanel(node, "mmx_sigma_plot", st.root, { minHeight: PANEL_MIN });
+  st.panelWidget.onPanelResize = () => st.chart.redraw();
+  st.zoomOff = installZoomRepaint(node, () => st.chart.redraw(), "_c2cW3Zoom");
+
+  st.apiOff.push(bindExecutionLifecycle(node, st, {
+    onStart: () => {
+      st.state = "loading";
+      st.chart.setState("loading");
+    },
+    onAbort: (msg) => {
+      if (st.state === "loading") {
+        st.state = "error";
+        st.message = msg || "Execution failed.";
+        st.chart.setState("error", st.message);
+      }
+    },
+  }));
+
   chainOnRemoved(node, () => {
-    try { st.zoomOff?.(); } catch (_e) { /* ignore */ }
-    try { chart.destroy(); } catch (_e) { /* ignore */ }
+    st.destroy();
     disposeState(node, ST_KEY);
   });
 
@@ -305,23 +359,7 @@ function buildDom(node) {
 
 function handleExecuted(node, output) {
   const st = buildDom(node);
-  const raw = firstUiString(output, "mmx_sigma");
-  const data = parseJsonSafe(raw);
-  if (!data || !Array.isArray(data.sigmas_v)) {
-    st.state = "error";
-    st.message = raw ? "Malformed mmx_sigma UI payload." : "No mmx_sigma in UI output.";
-    st.chart.setState("error", st.message);
-    return;
-  }
-  st.sigmasV = data.sigmas_v;
-  st.trainedVideo = Number(data.trained_shift_video ?? 12);
-  st.trainedAudio = Number(data.trained_shift_audio ?? 3);
-  st.shiftVideo = Number(widgetByName(node, "shift_video")?.value ?? data.shift_video ?? 12);
-  st.shiftAudio = Number(widgetByName(node, "shift_audio")?.value ?? data.shift_audio ?? 3);
-  st.steps = recomputeSteps(st.sigmasV, st.shiftVideo, st.shiftAudio);
-  st.state = "ready";
-  st.chart.setState("ready");
-  pushSteps(st);
+  st.update(output);
 }
 
 app.registerExtension({

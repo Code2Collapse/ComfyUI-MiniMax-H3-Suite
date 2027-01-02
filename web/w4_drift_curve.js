@@ -8,6 +8,7 @@ import {
   chainOnRemoved,
   disposeState,
   firstUiString,
+  imageUrlFromUi,
   parseJsonSafe,
   widgetByName,
 } from "./shared.js";
@@ -16,22 +17,26 @@ import {
   mountPanel,
   installZoomRepaint,
 } from "./c2c_ui/index.js";
+import { computeDriftStats, normalizeDriftSeries } from "./mmx_h3_qc_core.js";
+
+export { computeDriftStats, normalizeDriftSeries };
 
 const NODE = "MiniMaxH3_DriftQC";
 const ST_KEY = "_mmxW4";
 const PANEL_MIN = 230;
 const NODE_MIN_W = 380;
 
-function buildHeaderText(series, threshold, peakPx, peakFrame, passed) {
-  const over = series.filter((v) => v > threshold).length;
+function buildHeaderText(stats) {
+  const { threshold, peakPx, peakFrame, over, missing, passed } = stats;
   const peakStr = Number(peakPx).toFixed(1);
   const thrStr = Number(threshold).toFixed(1);
   const frameStr = peakFrame >= 0 ? peakFrame : 0;
+  const missNote = missing > 0 ? `, ${missing} frame${missing === 1 ? "" : "s"} unmeasured` : "";
   if (!passed) {
     const overNote = over > 0 ? ` (${over} frame${over === 1 ? "" : "s"} over)` : "";
-    return `Peak ${peakStr} px at frame ${frameStr} is above ${thrStr} px${overNote}`;
+    return `Peak ${peakStr} px at frame ${frameStr} is above ${thrStr} px${overNote}${missNote}`;
   }
-  return `Peak ${peakStr} px at frame ${frameStr} stays under ${thrStr} px`;
+  return `Peak ${peakStr} px at frame ${frameStr} stays under ${thrStr} px${missNote}`;
 }
 
 function setHeader(st, passed, text) {
@@ -43,18 +48,11 @@ function setHeader(st, passed, text) {
   st.summary.textContent = text || "";
 }
 
-function applyPayload(st, data, node) {
-  const series = (data.drift_px || []).map(Number);
-  const threshold = Number(
-    data.threshold_px ?? widgetByName(node, "threshold_px")?.value ?? 2.0,
-  );
-  const peakPx = data.peak_px != null
-    ? Number(data.peak_px)
-    : (series.length ? Math.max(...series) : 0);
-  const peakFrame = data.peak_frame != null
-    ? Number(data.peak_frame)
-    : (series.length ? series.indexOf(Math.max(...series)) : -1);
-  const passed = Boolean(data.passed);
+function applyPayload(st, data, node, widgetPrefix = "") {
+  const series = normalizeDriftSeries(data.drift_px);
+  const thrWidget = widgetByName(node, widgetPrefix + "threshold_px") || (widgetPrefix ? widgetByName(node, "threshold_px") : null);
+  const stats = computeDriftStats(series, data, thrWidget?.value ?? 2.0);
+  const { threshold, peakPx, peakFrame, passed } = stats;
 
   st.series = series;
   st.threshold = threshold;
@@ -68,7 +66,7 @@ function applyPayload(st, data, node) {
     kind: "danger",
   }]);
   st.chart.setData(xs, { drift: series });
-  if (peakFrame >= 0 && series.length) {
+  if (peakFrame >= 0 && series[peakFrame] != null) {
     st.chart.setMarkers([{
       x: peakFrame,
       seriesId: "drift",
@@ -78,12 +76,15 @@ function applyPayload(st, data, node) {
     st.chart.setMarkers([]);
   }
   st.chart.setState("ready");
-  setHeader(st, passed, buildHeaderText(series, threshold, peakPx, peakFrame, passed));
+  setHeader(st, passed, buildHeaderText(stats));
 }
 
-function buildDom(node) {
-  if (node[ST_KEY]) return node[ST_KEY];
-
+/**
+ * Reusable Drift QC chart view (no DOM widget attached). Used by `MiniMaxH3_DriftQC`
+ * and `MiniMaxH3_QC` (`picture: background drift`).
+ */
+export function createDriftCurveView(node, opts = {}) {
+  const widgetPrefix = opts.widgetPrefix || "";
   const root = document.createElement("div");
   root.style.display = "flex";
   root.style.flexDirection = "column";
@@ -121,12 +122,20 @@ function buildDom(node) {
   chart.setState("empty");
   root.appendChild(chart.el);
 
+  const previewImg = document.createElement("img");
+  previewImg.alt = "Drift heatmap preview";
+  previewImg.hidden = true;
+  previewImg.style.cssText = "width:100%;max-height:140px;object-fit:contain;border-radius:4px;background:var(--cu-ground);border:1px solid var(--cu-edge)";
+  if (opts.showPreviewImage) root.appendChild(previewImg);
+
   const st = {
+    el: root,
     root,
     chart,
     header,
     pill,
     summary,
+    previewImg,
     state: "empty",
     message: "Run the node to see exterior drift.",
     series: null,
@@ -135,31 +144,70 @@ function buildDom(node) {
     apiOff: [],
     zoomOff: null,
     panelWidget: null,
+    update(output) {
+      const raw = firstUiString(output, "mmx_drift");
+      const data = parseJsonSafe(raw);
+      if (!data || !Array.isArray(data.drift_px)) {
+        if (opts.strictKey) return false;
+        st.state = "error";
+        st.message = raw ? "Malformed mmx_drift UI payload." : "No mmx_drift in UI output.";
+        st.passed = null;
+        chart.setState("error", st.message);
+        setHeader(st, null, st.message);
+        return false;
+      }
+      st.state = "ready";
+      applyPayload(st, data, node, widgetPrefix);
+      if (opts.showPreviewImage) {
+        const url = imageUrlFromUi(output, "images");
+        if (url) {
+          previewImg.src = url;
+          previewImg.hidden = false;
+        } else {
+          previewImg.hidden = true;
+        }
+      }
+      return true;
+    },
+    redraw() {
+      chart.redraw();
+    },
+    destroy() {
+      try { st.zoomOff?.(); } catch (_e) { /* ignore */ }
+      try { chart.destroy(); } catch (_e) { /* ignore */ }
+      root.remove();
+    },
   };
+
+  return st;
+}
+
+function buildDom(node) {
+  if (node[ST_KEY]) return node[ST_KEY];
+  const st = createDriftCurveView(node);
   node[ST_KEY] = st;
 
-  st.panelWidget = mountPanel(node, "mmx_drift_curve", root, { minHeight: PANEL_MIN });
-  st.panelWidget.onPanelResize = () => chart.redraw();
-  st.zoomOff = installZoomRepaint(node, () => chart.redraw(), "_c2cW4Zoom");
+  st.panelWidget = mountPanel(node, "mmx_drift_curve", st.root, { minHeight: PANEL_MIN });
+  st.panelWidget.onPanelResize = () => st.chart.redraw();
+  st.zoomOff = installZoomRepaint(node, () => st.chart.redraw(), "_c2cW4Zoom");
 
   st.apiOff.push(bindExecutionLifecycle(node, st, {
     onStart: () => {
       st.state = "loading";
-      chart.setState("loading");
+      st.chart.setState("loading");
     },
     onAbort: (msg) => {
       if (st.state === "loading") {
         st.state = "error";
         st.message = msg || "Execution failed.";
-        chart.setState("error", st.message);
+        st.chart.setState("error", st.message);
         setHeader(st, null, st.message);
       }
     },
   }));
 
   chainOnRemoved(node, () => {
-    try { st.zoomOff?.(); } catch (_e) { /* ignore */ }
-    try { chart.destroy(); } catch (_e) { /* ignore */ }
+    st.destroy();
     disposeState(node, ST_KEY);
   });
 
@@ -168,18 +216,7 @@ function buildDom(node) {
 
 function handleExecuted(node, output) {
   const st = buildDom(node);
-  const raw = firstUiString(output, "mmx_drift");
-  const data = parseJsonSafe(raw);
-  if (!data || !Array.isArray(data.drift_px)) {
-    st.state = "error";
-    st.message = raw ? "Malformed mmx_drift UI payload." : "No mmx_drift in UI output.";
-    st.passed = null;
-    st.chart.setState("error", st.message);
-    setHeader(st, null, st.message);
-    return;
-  }
-  st.state = "ready";
-  applyPayload(st, data, node);
+  st.update(output);
 }
 
 app.registerExtension({

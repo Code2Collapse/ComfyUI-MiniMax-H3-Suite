@@ -23,6 +23,9 @@ import {
 } from "./shared.js";
 import { ensureStyles as ensureCuStyles } from "./c2c_ui/theme.js";
 import { fillVueRow } from "./c2c_ui/node_panel.js";
+import { extractQcGatePayload } from "./mmx_h3_qc_core.js";
+
+export { extractQcGatePayload };
 
 const NODE = "MiniMaxH3_QCGate";
 const ST_KEY = "_mmxQcGateUI";
@@ -286,6 +289,78 @@ function refitNode(node) {
   node.setDirtyCanvas?.(true, true);
 }
 
+/**
+ * Reusable QC Gate chips + notes view (no DOM widget attached).
+ * Used by `MiniMaxH3_QC` (`job: finished segment`).
+ */
+export function createQcGateView(_node, opts = {}) {
+  ensureLocalStyles();
+  const allowTextFallback = Boolean(opts.allowTextFallback);
+
+  const root = document.createElement("div");
+  root.className = "c2c-ui mmx-qc";
+  root.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  const chipsWrap = document.createElement("div");
+  chipsWrap.className = "mmx-qc__chips";
+
+  const notesWrap = document.createElement("div");
+  notesWrap.className = "mmx-qc__notes";
+  notesWrap.style.display = "none";
+
+  root.append(chipsWrap, notesWrap);
+
+  const renderReport = (reportText) => {
+    const parsed = parseQcGateReport(reportText);
+    chipsWrap.replaceChildren();
+    notesWrap.replaceChildren();
+    if (!parsed) {
+      notesWrap.style.display = "none";
+      return false;
+    }
+    for (const c of parsed.chips) {
+      const chip = document.createElement("span");
+      const toneCls = c.tone && c.tone !== "neutral" ? ` mmx-qc__chip--${c.tone}` : "";
+      chip.className = `mmx-qc__chip${toneCls}`;
+      if (c.title) chip.title = c.title;
+      const kEl = document.createElement("span");
+      kEl.className = "mmx-qc__k";
+      kEl.textContent = c.k;
+      const vEl = document.createElement("span");
+      vEl.className = "mmx-qc__v";
+      vEl.textContent = c.v;
+      chip.append(kEl, vEl);
+      chipsWrap.appendChild(chip);
+    }
+    if (parsed.notes.length) {
+      for (const n of parsed.notes) {
+        const note = document.createElement("div");
+        note.className = `mmx-qc__note mmx-qc__note--${n.tone}`;
+        note.textContent = n.text;
+        note.title = n.text;
+        notesWrap.appendChild(note);
+      }
+      notesWrap.style.display = "flex";
+    } else {
+      notesWrap.style.display = "none";
+    }
+    return true;
+  };
+
+  return {
+    el: root,
+    renderReport,
+    update(output) {
+      const raw = extractQcGatePayload(output, allowTextFallback);
+      if (raw == null) return false;
+      return renderReport(raw);
+    },
+    destroy() {
+      root.remove();
+    },
+  };
+}
+
 function buildDom(node) {
   if (node[ST_KEY]) return node[ST_KEY];
   ensureLocalStyles();
@@ -479,7 +554,7 @@ app.registerExtension({
     nodeType.prototype.onExecuted = function (output) {
       const r = origExec?.apply(this, arguments);
       const st = buildDom(this);
-      const rep = firstUiString(output, "text");
+      const rep = extractQcGatePayload(output, true);
       if (rep != null) st.renderReport(rep);
       return r;
     };

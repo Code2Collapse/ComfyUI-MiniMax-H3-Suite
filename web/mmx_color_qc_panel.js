@@ -22,6 +22,9 @@ import {
   widgetByName,
 } from "./shared.js";
 import { mountPanel } from "./c2c_ui/index.js";
+import { parseRoundtripReport } from "./mmx_h3_qc_core.js";
+
+export { parseRoundtripReport };
 
 const TARGET_NODES = new Set([
   "MiniMaxH3_ColorQC",
@@ -124,21 +127,6 @@ function buildSparklineSvg(values, stroke = "rgb(155, 92, 255)") {
   </svg>`;
 }
 
-function parseRoundtripReport(text) {
-  if (!text) return null;
-  const s = String(text);
-  const failed = /^FAILED\b/i.test(s.trim());
-  const errMatch = s.match(/max[_ ]?error\s*[=:]\s*([0-9.eE+-]+)/i) || s.match(/max\s+abs\s+err[^0-9]*([0-9.eE+-]+)/i);
-  const tolMatch = s.match(/tol(?:erance)?\s*[=:]\s*([0-9.eE+-]+)/i);
-  return {
-    kind: "roundtrip",
-    passed: !failed,
-    max_error: errMatch ? Number(errMatch[1]) : null,
-    tolerance: tolMatch ? Number(tolMatch[1]) : null,
-    summary: s.slice(0, 260),
-  };
-}
-
 function parseColorReportText(text) {
   if (!text) return null;
   const s = String(text);
@@ -173,11 +161,42 @@ function toMarkdown(pinA, curB) {
   return rows.join("\n");
 }
 
-function buildDom(node) {
-  if (node[ST_KEY]) return node[ST_KEY];
+function makeCard(lblText, valText, deltaText = "", deltaCls = "") {
+  const card = document.createElement("div");
+  card.className = "mmx-qc__card";
+  const lbl = document.createElement("span");
+  lbl.className = "mmx-qc__lbl";
+  lbl.textContent = lblText;
+  const val = document.createElement("span");
+  val.className = "mmx-qc__val";
+  val.textContent = valText;
+  card.append(lbl, val);
+  if (deltaText) {
+    const delta = document.createElement("span");
+    delta.className = "mmx-qc__delta" + (deltaCls ? ` mmx-qc__delta--${deltaCls}` : "");
+    delta.textContent = deltaText;
+    card.appendChild(delta);
+  }
+  return card;
+}
+
+/**
+ * Create a reusable Color QC / Quality A/B / Round-Trip view without attaching a DOM widget.
+ * Used both by the legacy standalone nodes and by `MiniMaxH3_QC` (`web/mmx_h3_qc_panel.js`).
+ */
+export function createColorQcView(node, opts = {}) {
   ensureStyles();
 
-  const nodeType = node.comfyClass || node.type || "";
+  const nodeType = opts.nodeType || node.comfyClass || node.type || "";
+  const kind = opts.kind || (
+    nodeType === "MiniMaxH3_ColorRoundTripQC" ? "roundtrip"
+      : nodeType === "MiniMaxH3_QualityAB" ? "quality_ab"
+        : "color_qc"
+  );
+  const widgetPrefix = opts.widgetPrefix || "";
+  const pinProp = opts.pinProp || PIN_PROP;
+  const findWidget = (name) => widgetByName(node, widgetPrefix + name) || (widgetPrefix ? widgetByName(node, name) : null);
+
   const root = document.createElement("div");
   root.className = "mmx-qc";
 
@@ -246,10 +265,10 @@ function buildDom(node) {
 
   const sparkWrap = document.createElement("div");
 
-  // L9.450 #17: Golden-frame regression section on MiniMaxH3_QualityAB
+  // L9.450 #17: Golden-frame regression section on Quality A/B
   const goldenBox = document.createElement("div");
   goldenBox.className = "mmx-qc__golden";
-  goldenBox.hidden = nodeType !== "MiniMaxH3_QualityAB";
+  goldenBox.hidden = kind !== "quality_ab";
   const gBar = document.createElement("div");
   gBar.className = "mmx-qc__bar";
   const gPill = document.createElement("span");
@@ -272,11 +291,11 @@ function buildDom(node) {
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
     b.addEventListener("click", (e) => {
       e.stopPropagation();
-      const gm = widgetByName(node, "golden_mode");
+      const gm = findWidget("golden_mode");
       if (gm) {
         gm.value = val;
         gm.callback?.(val);
-        const gp = widgetByName(node, "golden_path");
+        const gp = findWidget("golden_path");
         if (val !== "off" && gp && !String(gp.value || "").trim()) {
           gp.value = "golden_qc.json";
           gp.callback?.(gp.value);
@@ -304,9 +323,12 @@ function buildDom(node) {
     el.addEventListener("pointerdown", (e) => e.stopPropagation());
   }
 
+  let copyTimer = 0;
   const st = {
+    el: root,
     root,
     nodeType,
+    kind,
     statusPill,
     pinPill,
     btnPin,
@@ -319,16 +341,15 @@ function buildDom(node) {
     apiOff: [],
     panelWidget: null,
   };
-  node[ST_KEY] = st;
 
   const getPinA = () => {
-    const raw = node.properties?.[PIN_PROP];
+    const raw = node.properties?.[pinProp];
     return raw && typeof raw === "object" ? raw : null;
   };
   const setPinA = (val) => {
     node.properties = node.properties || {};
-    if (val) node.properties[PIN_PROP] = JSON.parse(JSON.stringify(val));
-    else delete node.properties[PIN_PROP];
+    if (val) node.properties[pinProp] = JSON.parse(JSON.stringify(val));
+    else delete node.properties[pinProp];
     node.setDirtyCanvas?.(true, true);
   };
 
@@ -338,41 +359,46 @@ function buildDom(node) {
     pinPill.hidden = !pinA;
     btnClearPin.hidden = !pinA;
     btnPin.classList.toggle("mmx-qc__btn--active", Boolean(pinA && !cur));
-    grid.innerHTML = "";
+    grid.replaceChildren();
     sparkWrap.innerHTML = "";
 
     // Round-trip QC view
-    if (cur?.kind === "roundtrip" || (!cur && pinA?.kind === "roundtrip")) {
+    if (kind === "roundtrip" || cur?.kind === "roundtrip" || (!cur && pinA?.kind === "roundtrip")) {
       const active = cur || pinA;
+      if (!active) {
+        statusPill.textContent = "AWAITING RUN";
+        statusPill.className = "mmx-qc__pill";
+        note.textContent = "Run node to inspect colour round-trip error.";
+        return;
+      }
       statusPill.textContent = active.passed ? "PASS" : "FAILED";
       statusPill.className = "mmx-qc__pill " + (active.passed ? "mmx-qc__pill--ok" : "mmx-qc__pill--fail");
-      const tol = active.tolerance ?? Number(widgetByName(node, "tolerance")?.value ?? 1e-4);
-      const cards = [
-        { lbl: "Max Error", val: active.max_error != null ? active.max_error.toExponential(2) : "—",
-          delta: (cur && pinA && cur.max_error != null && pinA.max_error != null)
-            ? { txt: `${(cur.max_error - pinA.max_error) >= 0 ? "+" : ""}${(cur.max_error - pinA.max_error).toExponential(2)}`,
-                cls: cur.max_error <= pinA.max_error ? "good" : "bad" } : null },
-        { lbl: "Tolerance", val: Number.isFinite(tol) ? tol.toExponential(1) : "—", delta: null },
-      ];
-      for (const c of cards) {
-        const card = document.createElement("div");
-        card.className = "mmx-qc__card";
-        card.innerHTML = `<span class="mmx-qc__lbl">${c.lbl}</span><span class="mmx-qc__val">${c.val}</span>`
-          + (c.delta ? `<span class="mmx-qc__delta mmx-qc__delta--${c.delta.cls}">Δ ${c.delta.txt}</span>` : "");
-        grid.appendChild(card);
-      }
+      const tol = active.tolerance ?? Number(findWidget("tolerance")?.value ?? 1e-4);
+      const maxDelta = (cur && pinA && cur.max_error != null && pinA.max_error != null)
+        ? {
+            txt: `Δ ${(cur.max_error - pinA.max_error) >= 0 ? "+" : ""}${(cur.max_error - pinA.max_error).toExponential(2)}`,
+            cls: cur.max_error <= pinA.max_error ? "good" : "bad",
+          }
+        : null;
+      grid.appendChild(makeCard(
+        "Max Error",
+        active.max_error != null ? active.max_error.toExponential(2) : "—",
+        maxDelta?.txt || "",
+        maxDelta?.cls || "",
+      ));
+      grid.appendChild(makeCard("Tolerance", Number.isFinite(tol) ? tol.toExponential(1) : "—"));
       note.textContent = active.summary || "";
       return;
     }
 
-    // Render Golden regression panel on MiniMaxH3_QualityAB (L9.450 #17)
-    if (nodeType === "MiniMaxH3_QualityAB") {
+    // Render Golden regression panel on Quality A/B (L9.450 #17)
+    if (kind === "quality_ab") {
       goldenBox.hidden = false;
-      const gMode = String(widgetByName(node, "golden_mode")?.value || "off");
-      const gPath = String(widgetByName(node, "golden_path")?.value || "").trim();
-      const gTol = Number(widgetByName(node, "golden_tolerance_pct")?.value ?? 5);
+      const gMode = String(findWidget("golden_mode")?.value || "off");
+      const gPath = String(findWidget("golden_path")?.value || "").trim();
+      const gTol = Number(findWidget("golden_tolerance_pct")?.value ?? 5);
       for (const b of gBtns) b.classList.toggle("mmx-qc__btn--active", b.dataset.val === gMode);
-      gRegs.innerHTML = "";
+      gRegs.replaceChildren();
       if (gMode === "off") {
         gPill.textContent = "GOLDEN OFF";
         gPill.className = "mmx-qc__pill";
@@ -389,7 +415,11 @@ function buildDom(node) {
           const metric = r.metric || "metric";
           const gVal = Number.isFinite(Number(r.golden)) ? Number(r.golden).toFixed(3) : String(r.golden ?? "—");
           const bVal = Number.isFinite(Number(r.b)) ? Number(r.b).toFixed(3) : String(r.b ?? "—");
-          row.innerHTML = `<span>${metric}: ${gVal} → ${bVal}</span><span>${r.reason || `+${Number(r.worsening || 0).toFixed(2)} > ${r.limit}`}</span>`;
+          const leftSpan = document.createElement("span");
+          leftSpan.textContent = `${metric}: ${gVal} → ${bVal}`;
+          const rightSpan = document.createElement("span");
+          rightSpan.textContent = r.reason || `+${Number(r.worsening || 0).toFixed(2)} > ${r.limit}`;
+          row.append(leftSpan, rightSpan);
           gRegs.appendChild(row);
         }
       } else {
@@ -406,14 +436,11 @@ function buildDom(node) {
       statusPill.textContent = cur.richer ? "RICHER + PASS" : (ok ? "PASS" : "GATE FAIL");
       statusPill.className = "mmx-qc__pill " + (ok ? "mmx-qc__pill--ok" : "mmx-qc__pill--fail");
       for (const r of cur.rows.slice(0, 8)) {
-        const card = document.createElement("div");
-        card.className = "mmx-qc__card";
         const call = String(r.call || "neutral");
         const dCls = call === "better" ? "good" : call === "worse" ? "bad" : "";
-        card.innerHTML = `<span class="mmx-qc__lbl">${r.metric || r.name || "metric"}</span>`
-          + `<span class="mmx-qc__val">${Number.isFinite(Number(r.b)) ? Number(r.b).toFixed(3) : String(r.b ?? "—")}</span>`
-          + `<span class="mmx-qc__delta ${dCls ? "mmx-qc__delta--" + dCls : ""}">A:${Number.isFinite(Number(r.a)) ? Number(r.a).toFixed(2) : "—"} (${call})</span>`;
-        grid.appendChild(card);
+        const valText = Number.isFinite(Number(r.b)) ? Number(r.b).toFixed(3) : String(r.b ?? "—");
+        const aText = Number.isFinite(Number(r.a)) ? Number(r.a).toFixed(2) : "—";
+        grid.appendChild(makeCard(String(r.metric || r.name || "metric"), valText, `A:${aText} (${call})`, dCls));
       }
       note.textContent = cur.summary || "";
       return;
@@ -440,26 +467,26 @@ function buildDom(node) {
       const valRaw = cur ? bRaw : aRaw;
       if (valRaw == null || !Number.isFinite(Number(valRaw))) continue;
       const valNum = Number(valRaw);
-      let deltaHtml = "";
+      let deltaTxt = "";
+      let deltaCls = "";
       if (cur && pinA && aRaw != null && Number.isFinite(Number(aRaw))) {
         const aNum = Number(aRaw);
         const call = deltaCall(spec.dir, valNum - aNum);
-        const cls = call === "good" ? "mmx-qc__delta--good" : call === "bad" ? "mmx-qc__delta--bad" : "";
-        deltaHtml = `<span class="mmx-qc__delta ${cls}">Δ ${formatDelta(spec, aNum, valNum)} (A ${spec.fmt(aNum)})</span>`;
+        deltaCls = call === "good" ? "good" : call === "bad" ? "bad" : "";
+        deltaTxt = `Δ ${formatDelta(spec, aNum, valNum)} (A ${spec.fmt(aNum)})`;
       }
-      const card = document.createElement("div");
-      card.className = "mmx-qc__card";
-      card.innerHTML = `<span class="mmx-qc__lbl">${spec.label}</span><span class="mmx-qc__val">${spec.fmt(valNum)}</span>${deltaHtml}`;
-      grid.appendChild(card);
+      grid.appendChild(makeCard(spec.label, spec.fmt(valNum), deltaTxt, deltaCls));
     }
 
     const trend = active?.extra?.colourfulness_per_frame || active?.extra?.oklab_drift_per_frame;
     if (Array.isArray(trend) && trend.length >= 2) {
       sparkWrap.innerHTML = buildSparklineSvg(trend, cur && pinA ? "rgb(255, 42, 85)" : "rgb(155, 92, 255)");
     }
-    note.textContent = active.colourfulness_band
-      ? `Band: ${active.colourfulness_band}${cur && pinA ? " · Showing B − A deltas vs Pin A" : ""}`
-      : (cur && pinA ? "Showing B − A deltas vs Pin A" : "");
+    const noteParts = [];
+    if (active.measured_on) noteParts.push(`Measured on: ${active.measured_on}`);
+    if (active.colourfulness_band) noteParts.push(`Band: ${active.colourfulness_band}`);
+    if (cur && pinA) noteParts.push("Showing B − A deltas vs Pin A");
+    note.textContent = noteParts.join(" · ");
   };
 
   btnPin.addEventListener("click", (e) => {
@@ -505,61 +532,100 @@ function buildDom(node) {
     try {
       await navigator.clipboard?.writeText(md);
       btnCopy.textContent = "Copied";
-      setTimeout(() => { btnCopy.textContent = "Copy MD"; }, 1200);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { btnCopy.textContent = "Copy MD"; }, 1200);
     } catch (_) {
       note.textContent = md;
     }
   });
 
   st.render = render;
-  st.panelWidget = mountPanel(node, "mmx_color_qc_panel", root, { minHeight: 200, fill: true });
+  st.update = (output) => {
+    const rawGolden = firstUiString(output, "mmx_quality_ab_golden");
+    if (rawGolden) {
+      const gParsed = parseJsonSafe(rawGolden);
+      if (gParsed) st.golden = gParsed;
+    } else if (kind === "quality_ab") {
+      st.golden = null;
+    }
+
+    if (kind === "roundtrip") {
+      const txt = firstUiString(output, "text") || firstUiString(output, "report");
+      const parsed = txt ? parseRoundtripReport(txt) : null;
+      if (!parsed) return false;
+      st.current = parsed;
+      render();
+      return true;
+    }
+
+    if (kind === "quality_ab") {
+      const rawAb = firstUiString(output, "mmx_quality_ab") || firstUiString(output, "verdict_json");
+      const parsed = rawAb ? parseJsonSafe(rawAb) : null;
+      if (!parsed) return false;
+      st.current = parsed;
+      render();
+      return true;
+    }
+
+    const rawJson = firstUiString(output, "mmx_color_qc")
+      || firstUiString(output, "metrics_json")
+      || firstUiString(output, "mmx_quality_ab")
+      || firstUiString(output, "verdict_json");
+    if (rawJson) {
+      const parsed = parseJsonSafe(rawJson);
+      if (parsed) {
+        st.current = parsed;
+        render();
+        return true;
+      }
+    }
+    if (opts.strictKey) return false;
+    const txt = firstUiString(output, "text") || firstUiString(output, "report");
+    if (txt) {
+      const parsed = parseJsonSafe(txt) || parseColorReportText(txt);
+      if (parsed) {
+        st.current = parsed;
+        render();
+        return true;
+      }
+    }
+    return false;
+  };
+  st.destroy = () => {
+    clearTimeout(copyTimer);
+    root.remove();
+  };
+
+  render();
+  return st;
+}
+
+function buildDom(node) {
+  if (node[ST_KEY]) return node[ST_KEY];
+  const st = createColorQcView(node);
+  node[ST_KEY] = st;
+
+  st.panelWidget = mountPanel(node, "mmx_color_qc_panel", st.root, { minHeight: 200, fill: true });
 
   st.apiOff.push(bindExecutionLifecycle(node, st, {
     onStart: () => {
-      statusPill.textContent = "MEASURING...";
-      statusPill.className = "mmx-qc__pill";
+      st.statusPill.textContent = "MEASURING...";
+      st.statusPill.className = "mmx-qc__pill";
     },
     onAbort: (msg) => {
-      statusPill.textContent = "ERROR";
-      statusPill.className = "mmx-qc__pill mmx-qc__pill--fail";
-      note.textContent = msg || "Execution aborted.";
+      st.statusPill.textContent = "ERROR";
+      st.statusPill.className = "mmx-qc__pill mmx-qc__pill--fail";
+      st.note.textContent = msg || "Execution aborted.";
     },
   }));
 
   chainOnRemoved(node, () => disposeState(node, ST_KEY));
-  render();
   return st;
 }
 
 function handleExecuted(node, output) {
   const st = buildDom(node);
-  const rawGolden = firstUiString(output, "mmx_quality_ab_golden");
-  if (rawGolden) {
-    const gParsed = parseJsonSafe(rawGolden);
-    if (gParsed) st.golden = gParsed;
-  }
-  const rawJson = firstUiString(output, "mmx_color_qc")
-    || firstUiString(output, "metrics_json")
-    || firstUiString(output, "mmx_quality_ab")
-    || firstUiString(output, "verdict_json");
-  if (rawJson) {
-    const parsed = parseJsonSafe(rawJson);
-    if (parsed) {
-      st.current = parsed;
-      st.render();
-      return;
-    }
-  }
-  const txt = firstUiString(output, "text") || firstUiString(output, "report");
-  if (txt) {
-    const parsed = st.nodeType === "MiniMaxH3_ColorRoundTripQC"
-      ? parseRoundtripReport(txt)
-      : (parseJsonSafe(txt) || parseColorReportText(txt));
-    if (parsed) {
-      st.current = parsed;
-      st.render();
-    }
-  }
+  st.update(output);
 }
 
 app.registerExtension({

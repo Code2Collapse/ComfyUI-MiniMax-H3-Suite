@@ -406,15 +406,19 @@ function _draw(ctx, root, layout, state) {
         ctx.setLineDash(s.dashed ? [4, 3] : []);
         ctx.beginPath();
         let started = false;
+        let anyDrawn = false;
         for (let i = 0; i < xs.length; i++) {
             const v = vals[i];
-            if (v == null || !Number.isFinite(v)) continue;
+            if (v == null || !Number.isFinite(v)) {
+                started = false;
+                continue;
+            }
             const px = _mapX(xs[i], xDom.min, xDom.max, plotLeft, plotW);
             const py = _mapY(v, dom.min, dom.max, plotTop, plotH);
-            if (!started) { ctx.moveTo(px, py); started = true; }
+            if (!started) { ctx.moveTo(px, py); started = true; anyDrawn = true; }
             else ctx.lineTo(px, py);
         }
-        if (started) ctx.stroke();
+        if (anyDrawn) ctx.stroke();
         ctx.setLineDash([]);
 
         if (s.points) {
