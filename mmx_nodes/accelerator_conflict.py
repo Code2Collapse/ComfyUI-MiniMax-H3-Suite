@@ -25,9 +25,11 @@ class MiniMaxH3_AcceleratorConflict(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_AcceleratorConflict",
-            display_name="H3 Accelerator Conflict Guard",
-            category="MiniMax H3/Sampling",
+            display_name="DEPR · H3 Accelerator Conflict Guard",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'before: model patches'. "
                 "Fail loud before sampling if incompatible H3 accelerators are stacked "
                 "(EasyCache + Block Cache, Spectrum + Block Cache, another node on a cached block). "
                 "Passes MODEL through on success so it can sit inline: "

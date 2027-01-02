@@ -426,9 +426,11 @@ class MiniMaxH3_MotionContextSeamProbe(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_MotionContextSeamProbe",
-            display_name="H3 Motion Context Seam Probe",
-            category=_CATEGORY,
+            display_name="DEPR · H3 Motion Context Seam Probe",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'sound: join of two clips'. "
                 "Measure a chain join in the graph: does clip B continue clip A's "
                 "audio, and does the level step at the cut. " + _ATTRIBUTION
             ),

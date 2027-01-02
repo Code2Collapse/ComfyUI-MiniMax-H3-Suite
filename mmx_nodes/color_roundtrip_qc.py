@@ -39,9 +39,11 @@ class MiniMaxH3_ColorRoundTripQC(io.ComfyNode):
         default_view = views[0] if views else "ACES 2.0 - SDR 100 nits (Rec.709)"
         return io.Schema(
             node_id="MiniMaxH3_ColorRoundTripQC",
-            display_name="H3 Color Round-Trip QC",
-            category="MiniMax H3/Color",
+            display_name="DEPR · H3 Color Round-Trip QC",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'hdr: colour round trip'. "
                 "Encode a probe through scene-linear → display → scene-linear and report error. "
                 "Fails loudly in report when tolerance is exceeded or HDR highlights are lost. "
                 "Use the HDR probe [0, 0.5, 1, 4, 16] in tests — values above 1.0 must survive."

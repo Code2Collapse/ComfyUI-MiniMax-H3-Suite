@@ -33,9 +33,11 @@ class MiniMaxH3_AudioQualityGate(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_AudioQualityGate",
-            display_name="H3 Audio Quality Gate",
-            category="MiniMax H3/Sampling",
+            display_name="DEPR · H3 Audio Quality Gate",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'sound: quality'. "
                 "Post-sampling QC on the decoded audio stream: mel L1 vs reference, "
                 "spectral-centroid drift (EasyCache muffled-bass signature), and RMS. "
                 "Fails the shot when bass collapses or the centroid drifts. "

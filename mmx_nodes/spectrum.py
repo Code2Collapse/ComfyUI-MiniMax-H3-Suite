@@ -368,9 +368,10 @@ class MiniMaxH3_ObjectiveMediaStage(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ObjectiveMediaStage",
-            display_name="Spectrum H3 Objective Media Stage (One-Shot / Full Media)",
-            category=_CATEGORY,
-            description=SpectrumH3ObjectiveMediaStage.DESCRIPTION,
+            display_name="DEPR · Spectrum H3 Objective Media Stage (One-Shot / Full Media)",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'benchmark: three clips'. " + SpectrumH3ObjectiveMediaStage.DESCRIPTION,
             inputs=[
                 io.Image.Input(
                     "video",
@@ -409,9 +410,10 @@ class MiniMaxH3_ObjectiveQualityCompare(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ObjectiveQualityCompare",
-            display_name="Spectrum H3 Objective Quality Compare (One-Shot / Full Media)",
-            category=_CATEGORY,
-            description=SpectrumH3ObjectiveQualityCompare.DESCRIPTION,
+            display_name="DEPR · Spectrum H3 Objective Quality Compare (One-Shot / Full Media)",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'benchmark: three clips'. " + SpectrumH3ObjectiveQualityCompare.DESCRIPTION,
             is_output_node=True,
             inputs=[
                 io.Image.Input(
@@ -567,9 +569,10 @@ class MiniMaxH3_ObjectiveStagedQualityCompare(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ObjectiveStagedQualityCompare",
-            display_name="Spectrum H3 Objective Quality Compare (Staged One-Shot / Full Media)",
-            category=_CATEGORY,
-            description=SpectrumH3ObjectiveStagedQualityCompare.DESCRIPTION,
+            display_name="DEPR · Spectrum H3 Objective Quality Compare (Staged One-Shot / Full Media)",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'benchmark: three clips'. " + SpectrumH3ObjectiveStagedQualityCompare.DESCRIPTION,
             is_output_node=True,
             inputs=[
                 _OBJECTIVE_MEDIA.Input(
@@ -661,9 +664,10 @@ class MiniMaxH3_ObjectiveSequentialCapture(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ObjectiveSequentialCapture",
-            display_name="Spectrum H3 Objective Media Capture (Sequential - Bounded)",
-            category=_CATEGORY,
-            description=SpectrumH3ObjectiveSequentialCapture.DESCRIPTION,
+            display_name="DEPR · Spectrum H3 Objective Media Capture (Sequential - Bounded)",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'benchmark: one run at a time'. " + SpectrumH3ObjectiveSequentialCapture.DESCRIPTION,
             is_output_node=True,
             not_idempotent=True,
             inputs=[
@@ -784,9 +788,10 @@ class MiniMaxH3_ObjectiveCaptureReset(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ObjectiveCaptureReset",
-            display_name="Spectrum H3 Objective Media Capture Reset",
-            category=_CATEGORY,
-            description=SpectrumH3ObjectiveCaptureReset.DESCRIPTION,
+            display_name="DEPR · Spectrum H3 Objective Media Capture Reset",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'benchmark: clear stored runs'. " + SpectrumH3ObjectiveCaptureReset.DESCRIPTION,
             is_output_node=True,
             not_idempotent=True,
             inputs=[
