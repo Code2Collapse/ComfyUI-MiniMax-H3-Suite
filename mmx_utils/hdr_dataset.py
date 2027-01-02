@@ -71,6 +71,7 @@ def orbit_frames(equirect: np.ndarray, *, frames: int, width: int, height: int, 
     d /= np.linalg.norm(d, axis=-1, keepdims=True)
     out = np.empty((frames, height, width, 3), np.float32)
     for i in range(frames):
+        _c2c_interrupt_check()  # L9.525 Stop button
         t = i / max(1, frames - 1)
         yaw = math.radians(yaw0_deg + yaw_span_deg * t)
         pitch = math.radians(pitch_deg + pitch_wobble_deg * math.sin(2 * math.pi * t))
