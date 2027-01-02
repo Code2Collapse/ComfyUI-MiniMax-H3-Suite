@@ -35,6 +35,163 @@ export const WRITER_MEDIA_OPTIONS = [
 
 export const WRITER_RATIOS = ["", "16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"];
 
+export const REF2VA_CLASSES = new Set([
+    "MiniMaxH3ReferenceToVideo",
+    "MiniMaxH3_ImageAndReferenceToVideo",
+]);
+
+const KNOWN_PROMPT_WIDGETS = new Map([
+    ["MiniMaxH3ReferenceToVideo", "prompt"],
+    ["MiniMaxH3_ImageAndReferenceToVideo", "prompt"],
+    ["MiniMaxH3_TaggedReferenceToVideo", "prompt"],
+    ["CLIPTextEncode", "text"],
+    ["CLIPTextEncodeSDXL", "text_g"],
+    ["CLIPTextEncodeFlux", "clip_l"],
+    ["PrimitiveStringMultiline", "value"],
+    ["StringMultiline", "string"],
+]);
+
+const GENERIC_PROMPT_NAMES = new Set(["prompt", "text", "positive", "negative"]);
+const ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SECRET_PREFIX_RE = /^(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|Bearer\s+)/i;
+
+/**
+ * Detect whether a user accidentally pasted a raw API key instead of an env var name.
+ * Empty string is allowed (uses server/provider default env var).
+ */
+export function isLikelySecretKey(value) {
+    const s = String(value ?? "").trim();
+    if (!s) return false;
+    if (SECRET_PREFIX_RE.test(s)) return true;
+    if (/\s/.test(s)) return true;
+    if (!ENV_VAR_RE.test(s)) return true;
+    return false;
+}
+
+/**
+ * Return which right-pane controls are relevant for the selected provider.
+ */
+export function providerControlVisibility(provider) {
+    const p = String(provider || "ollama");
+    if (p === "template") {
+        return {
+            showModel: false,
+            showBaseUrl: false,
+            showApiKeyEnv: false,
+            showMedia: false,
+            showLocalGpu: false,
+            showSamplingOpts: false,
+        };
+    }
+    if (p === "ollama") {
+        return {
+            showModel: true,
+            showBaseUrl: true,
+            showApiKeyEnv: false,
+            showMedia: true,
+            showLocalGpu: true,
+            showSamplingOpts: true,
+        };
+    }
+    if (p === "openai_compatible") {
+        return {
+            showModel: true,
+            showBaseUrl: true,
+            showApiKeyEnv: true,
+            showMedia: true,
+            showLocalGpu: false,
+            showSamplingOpts: true,
+        };
+    }
+    // openai, anthropic, gemini
+    return {
+        showModel: true,
+        showBaseUrl: false,
+        showApiKeyEnv: true,
+        showMedia: true,
+        showLocalGpu: false,
+        showSamplingOpts: true,
+    };
+}
+
+function isWritableStringWidget(w) {
+    if (!w || !w.name) return false;
+    if (w.hidden || w.options?.hidden || w.disabled) return false;
+    if (typeof w.value !== "string" && w.type !== "customtext") return false;
+    if (w.type === "customtext" || w.options?.multiline) return true;
+    return GENERIC_PROMPT_NAMES.has(String(w.name));
+}
+
+/**
+ * Return writable prompt widget names on a single node (empty array if none).
+ * Skips MiniMaxH3_H3PromptWriter internal widgets so it isn't mistaken for a target box.
+ */
+export function promptWidgetsOfNode(node) {
+    if (!node) return [];
+    const cls = String(node.type || node.comfyClass || "");
+    if (cls === "MiniMaxH3_H3PromptWriter" || cls === "MiniMaxH3_PromptWriter") return [];
+    const widgets = Array.isArray(node.widgets) ? node.widgets : [];
+    const names = [];
+    const preferred = KNOWN_PROMPT_WIDGETS.get(cls);
+    if (preferred) {
+        const pw = widgets.find((w) => w && w.name === preferred && !w.hidden && !w.options?.hidden);
+        if (pw) names.push(pw.name);
+    }
+    for (const w of widgets) {
+        if (!isWritableStringWidget(w)) continue;
+        if (!names.includes(w.name)) names.push(w.name);
+    }
+    return names;
+}
+
+/**
+ * Walk rootGraph and nested subgraphs recursively to collect EVERY writable prompt box
+ * (H3 Ref2VA .prompt, CLIPTextEncode .text, and other multiline prompt widgets).
+ */
+export function collectPromptTargets(rootGraph) {
+    if (!rootGraph) return [];
+    const out = [];
+    const walk = (g, idPrefix, titlePrefix) => {
+        const nodes = g?._nodes || g?.nodes || [];
+        for (const n of nodes) {
+            if (!n) continue;
+            const idStr = String(n.id);
+            const execId = idPrefix.length ? `${idPrefix.join(":")}:${idStr}` : idStr;
+            const sub = n.subgraph || (typeof n.isSubgraphNode === "function" && n.isSubgraphNode() ? n.subgraph : null);
+            if (sub) {
+                const subName = String(n.title || n.type || `Subgraph ${idStr}`);
+                walk(sub, [...idPrefix, idStr], [...titlePrefix, subName]);
+                continue;
+            }
+            const cls = String(n.type || n.comfyClass || "");
+            const wNames = promptWidgetsOfNode(n);
+            for (const widgetName of wNames) {
+                const title = String(n.title || cls || `Node ${idStr}`);
+                const inSubgraph = titlePrefix.length > 0;
+                const prefixStr = inSubgraph ? `${titlePrefix.join(" › ")} › ` : "";
+                out.push({
+                    id: execId,
+                    nodeId: idStr,
+                    title,
+                    class: cls,
+                    classType: cls,
+                    widgetName,
+                    isRef2VA: REF2VA_CLASSES.has(cls),
+                    inSubgraph,
+                    label: `${prefixStr}${title} [${execId}].${widgetName}`,
+                });
+            }
+        }
+    };
+    walk(rootGraph, [], []);
+    // Put H3 Ref2VA nodes first, then CLIPTextEncode, then other prompt boxes
+    out.sort((a, b) => {
+        const rank = (t) => (t.isRef2VA ? 0 : t.classType.startsWith("CLIPTextEncode") ? 1 : 2);
+        return rank(a) - rank(b);
+    });
+    return out;
+}
+
 /**
  * Walk rootGraph and nested subgraphs to compute the ComfyUI execution ID
  * (e.g. "18" at root, or "3:7:18" inside nested subgraphs) matching
@@ -222,11 +379,31 @@ function widgetByName(node, name) {
     return (node?.widgets || []).find((w) => w && w.name === name) || null;
 }
 
+function writeWidgetValue(node, graph, widget, value, appObj) {
+    const canvas = appObj?.canvas;
+    try { canvas?.emitBeforeChange?.(); } catch (_e) { /* ignore */ }
+    try { graph?.beforeChange?.(); } catch (_e) { /* ignore */ }
+    try {
+        widget.value = value;
+        if (widget.inputEl && "value" in widget.inputEl) {
+            widget.inputEl.value = value;
+        }
+        try { widget.callback?.(value, canvas, node, [0, 0], null); } catch (_e) { /* ignore */ }
+        node?.setDirtyCanvas?.(true, true);
+        graph?.setDirtyCanvas?.(true, true);
+    } finally {
+        try { graph?.afterChange?.(); } catch (_e) { /* ignore */ }
+        try { canvas?.emitAfterChange?.(); } catch (_e) { /* ignore */ }
+        try { appObj?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
+    }
+}
+
 /**
- * Apply generated prompt to the target node (or its upstream editable text node).
- * Never cuts a link silently. Returns an undo snapshot on success.
+ * Apply generated prompt to the target node (any prompt widget, including inside subgraphs,
+ * or its upstream editable text node). Never cuts a link silently.
+ * Wraps the write in ComfyUI's native undo transaction when `app` is provided so Ctrl+Z works.
  */
-export function applyPromptToTarget(rootGraph, targetInfo, result) {
+export function applyPromptToTarget(rootGraph, targetInfo, result, { app: appObj = null } = {}) {
     if (!targetInfo?.id) {
         return { ok: false, reason: "missing", message: "No target node selected." };
     }
@@ -234,6 +411,7 @@ export function applyPromptToTarget(rootGraph, targetInfo, result) {
     if (!targetHit) {
         return { ok: false, reason: "missing", message: `Target node ${targetInfo.id} no longer exists in the graph.` };
     }
+    const widgetName = String(targetInfo.widgetName || "prompt");
     const linked = targetInfo.prompt?.linked_from || null;
     const isDynamicTarget = Boolean(targetInfo.prompt?.dynamic);
     const promptPlain = String(result?.prompt || "");
@@ -243,16 +421,14 @@ export function applyPromptToTarget(rootGraph, targetInfo, result) {
     }
 
     if (!linked) {
-        const w = widgetByName(targetHit.node, "prompt");
+        const w = widgetByName(targetHit.node, widgetName);
         if (!w) {
-            return { ok: false, reason: "no_widget", message: `Target node ${targetInfo.id} has no 'prompt' widget.` };
+            return { ok: false, reason: "no_widget", message: `Target node ${targetInfo.id} has no '${widgetName}' widget.` };
         }
         const textToWrite = (isDynamicTarget || w.dynamicPrompts) ? promptDyn : promptPlain;
-        const undo = [{ node: targetHit.node, widgetName: "prompt", prevValue: w.value }];
-        w.value = textToWrite;
-        try { w.callback?.(textToWrite); } catch (_e) { /* ignore */ }
-        targetHit.node.setDirtyCanvas?.(true, true);
-        return { ok: true, undo, writtenTo: targetInfo.id };
+        const undo = [{ node: targetHit.node, graph: targetHit.graph, widgetName, prevValue: w.value }];
+        writeWidgetValue(targetHit.node, targetHit.graph, w, textToWrite, appObj);
+        return { ok: true, undo, writtenTo: `${targetInfo.id}.${widgetName}` };
     }
 
     if (linked.is_writer) {
@@ -278,10 +454,8 @@ export function applyPromptToTarget(rootGraph, targetInfo, result) {
             };
         }
         const textToWrite = (isDynamicTarget || w.dynamicPrompts) ? promptDyn : promptPlain;
-        const undo = [{ node: srcHit.node, widgetName: linked.input, prevValue: w.value }];
-        w.value = textToWrite;
-        try { w.callback?.(textToWrite); } catch (_e) { /* ignore */ }
-        srcHit.node.setDirtyCanvas?.(true, true);
+        const undo = [{ node: srcHit.node, graph: srcHit.graph, widgetName: linked.input, prevValue: w.value }];
+        writeWidgetValue(srcHit.node, srcHit.graph, w, textToWrite, appObj);
         return { ok: true, undo, writtenTo: `${linked.node_id}.${linked.input}` };
     }
 
@@ -296,7 +470,7 @@ export function applyPromptToTarget(rootGraph, targetInfo, result) {
 /**
  * Copy window settings into a linked MiniMaxH3_H3PromptWriter node with undo snapshot.
  */
-export function copySettingsToWriterNode(writerNode, state) {
+export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null } = {}) {
     if (!writerNode) return { ok: false, undo: [] };
     const map = {
         brief: state?.brief,
@@ -309,29 +483,51 @@ export function copySettingsToWriterNode(writerNode, state) {
         negative_prompt: state?.negative,
     };
     const undo = [];
-    for (const [wName, val] of Object.entries(map)) {
-        if (val === undefined || val === null) continue;
-        const w = widgetByName(writerNode, wName);
-        if (!w) continue;
-        undo.push({ node: writerNode, widgetName: wName, prevValue: w.value });
-        w.value = val;
-        try { w.callback?.(val); } catch (_e) { /* ignore */ }
+    const canvas = appObj?.canvas;
+    const g = graph || writerNode.graph || appObj?.rootGraph || appObj?.graph;
+    try { canvas?.emitBeforeChange?.(); } catch (_e) { /* ignore */ }
+    try { g?.beforeChange?.(); } catch (_e) { /* ignore */ }
+    try {
+        for (const [wName, val] of Object.entries(map)) {
+            if (val === undefined || val === null) continue;
+            const w = widgetByName(writerNode, wName);
+            if (!w) continue;
+            undo.push({ node: writerNode, graph: g, widgetName: wName, prevValue: w.value });
+            w.value = val;
+            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = val;
+            try { w.callback?.(val, canvas, writerNode, [0, 0], null); } catch (_e) { /* ignore */ }
+        }
+        writerNode.setDirtyCanvas?.(true, true);
+    } finally {
+        try { g?.afterChange?.(); } catch (_e) { /* ignore */ }
+        try { canvas?.emitAfterChange?.(); } catch (_e) { /* ignore */ }
+        try { appObj?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
     }
-    writerNode.setDirtyCanvas?.(true, true);
     return { ok: true, undo };
 }
 
 /**
  * Restore an undo snapshot produced by applyPromptToTarget or copySettingsToWriterNode.
  */
-export function restoreUndoSnapshot(undoList) {
+export function restoreUndoSnapshot(undoList, { app: appObj = null } = {}) {
     if (!Array.isArray(undoList) || !undoList.length) return false;
-    for (const item of undoList) {
-        const w = widgetByName(item?.node, item?.widgetName);
-        if (!w) continue;
-        w.value = item.prevValue;
-        try { w.callback?.(item.prevValue); } catch (_e) { /* ignore */ }
-        item.node.setDirtyCanvas?.(true, true);
+    const canvas = appObj?.canvas;
+    const firstGraph = undoList[0]?.graph || undoList[0]?.node?.graph || appObj?.rootGraph || appObj?.graph;
+    try { canvas?.emitBeforeChange?.(); } catch (_e) { /* ignore */ }
+    try { firstGraph?.beforeChange?.(); } catch (_e) { /* ignore */ }
+    try {
+        for (const item of undoList) {
+            const w = widgetByName(item?.node, item?.widgetName);
+            if (!w) continue;
+            w.value = item.prevValue;
+            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = item.prevValue;
+            try { w.callback?.(item.prevValue, canvas, item.node, [0, 0], null); } catch (_e) { /* ignore */ }
+            item.node.setDirtyCanvas?.(true, true);
+        }
+    } finally {
+        try { firstGraph?.afterChange?.(); } catch (_e) { /* ignore */ }
+        try { canvas?.emitAfterChange?.(); } catch (_e) { /* ignore */ }
+        try { appObj?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
     }
     return true;
 }
@@ -370,6 +566,7 @@ export function saveWorkflowMeta(rootGraph, state) {
         last_prompt: String(state?.last_prompt || ""),
         last_negative: String(state?.last_negative || ""),
         target_id: String(state?.target_id || ""),
+        target_widget: String(state?.target_widget || ""),
     };
 }
 
@@ -384,5 +581,6 @@ export function loadWorkflowMeta(rootGraph) {
         last_prompt: String(m.last_prompt || ""),
         last_negative: String(m.last_negative || ""),
         target_id: String(m.target_id || ""),
+        target_widget: String(m.target_widget || ""),
     };
 }

@@ -13,6 +13,11 @@ import {
     WRITER_PROVIDERS,
     WRITER_MEDIA_OPTIONS,
     WRITER_RATIOS,
+    REF2VA_CLASSES,
+    isLikelySecretKey,
+    providerControlVisibility,
+    promptWidgetsOfNode,
+    collectPromptTargets,
     findExecIdForNode,
     findNodeByExecId,
     centerOnExecId,
@@ -28,6 +33,7 @@ import {
 } from "./mmx_h3_writer_core.js";
 
 const STYLE_ID = "mmx-h3-writer-win-css";
+const TOPBAR_BTN_ID = "mmx-h3-writer-topbar-btn";
 const WIN_PREF_KEY = "mmx.h3_writer.window.v1";
 const MODEL_PREF_KEY = "mmx.h3_writer.modelPrefs.v1";
 const TARGET_CLASSES = new Set([
@@ -35,6 +41,9 @@ const TARGET_CLASSES = new Set([
     "MiniMaxH3_ImageAndReferenceToVideo",
     "MiniMaxH3_TaggedReferenceToVideo",
     "MiniMaxH3_H3PromptWriter",
+    "CLIPTextEncode",
+    "CLIPTextEncodeSDXL",
+    "CLIPTextEncodeFlux",
 ]);
 
 const CSS = `
@@ -294,6 +303,29 @@ const CSS = `
   border-right: 2px solid var(--cu-edge-strong);
   border-bottom: 2px solid var(--cu-edge-strong);
 }
+.mmx-hw-topbar-btn {
+  box-sizing: border-box;
+  cursor: pointer;
+  padding: 4px 9px;
+  margin: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--cu-edge-strong);
+  background: var(--cu-panel);
+  color: var(--cu-ink);
+  font-family: var(--cu-font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.mmx-hw-topbar-btn:hover {
+  border-color: var(--cu-accent);
+  background: color-mix(in srgb, var(--cu-accent) 18%, var(--cu-panel));
+}
+.mmx-hw-topbar-btn[data-open="true"] {
+  border-color: var(--cu-accent);
+  background: color-mix(in srgb, var(--cu-accent) 26%, var(--cu-panel));
+}
 `;
 
 function ensureWinStyles() {
@@ -360,15 +392,29 @@ async function apiCall(path, { method = "GET", body = null } = {}) {
 
 let activeWindow = null;
 
-export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}) {
+function setTopbarOpenState(isOpen) {
+    const btn = typeof document !== "undefined" ? document.getElementById(TOPBAR_BTN_ID) : null;
+    if (btn) btn.dataset.open = isOpen ? "true" : "false";
+}
+
+export function toggleH3WriterWindow(opts = {}) {
+    if (activeWindow && !opts.targetNode && !opts.writerNode) {
+        activeWindow.close();
+        return null;
+    }
+    return openH3WriterWindow(opts);
+}
+
+export function openH3WriterWindow({ targetNode = null, targetWidget = "", writerNode = null } = {}) {
     ensureWinStyles();
     if (activeWindow) {
-        activeWindow.focusWith({ targetNode, writerNode });
+        activeWindow.focusWith({ targetNode, targetWidget, writerNode });
         return activeWindow;
     }
 
     const win = document.createElement("div");
     win.className = "mmx-hw";
+    win.tabIndex = -1;
     let rect = clampRect(loadWinPrefs());
     let shaded = false;
     let maximized = false;
@@ -394,7 +440,10 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         epoch: "",
         supports_partial_execution: false,
         targets: [],
+        serverTargets: [],
         target_id: "",
+        target_widget: "",
+        ref_source_id: "",
         target: null,
         capture_id: "",
         refs: [],
@@ -456,6 +505,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         if (meta.last_prompt) state.last_prompt = meta.last_prompt;
         if (meta.last_negative) state.last_negative = meta.last_negative;
         if (meta.target_id) state.target_id = meta.target_id;
+        if (meta.target_widget) state.target_widget = meta.target_widget;
     }
 
     let pollTimer = null;
@@ -537,6 +587,17 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     resizeHandle.className = "mmx-hw__resize";
 
     win.append(hdr, errBar, body, resizeHandle);
+    win.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+    win.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+            return;
+        }
+        // Prevent graph shortcuts (e.g. Delete/Backspace) while typing inside the window
+        e.stopPropagation();
+    });
 
     // Dragging & resizing
     hdr.addEventListener("pointerdown", (e) => {
@@ -742,7 +803,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     const btnApply = document.createElement("button");
     btnApply.type = "button";
     btnApply.className = "mmx-hw__btn mmx-hw__btn--primary";
-    btnApply.textContent = "Put into Ref2VA";
+    btnApply.textContent = "Apply";
     const btnUndo = document.createElement("button");
     btnUndo.type = "button";
     btnUndo.className = "mmx-hw__btn";
@@ -806,7 +867,11 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         provSel.appendChild(opt);
     }
     provSel.value = state.provider;
-    provSel.onchange = () => { state.provider = provSel.value; saveModelPrefs(state); };
+    provSel.onchange = () => {
+        state.provider = provSel.value;
+        saveModelPrefs(state);
+        syncRelevantControls();
+    };
 
     const modelInp = document.createElement("input");
     modelInp.type = "text";
@@ -825,9 +890,21 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     const keyEnvInp = document.createElement("input");
     keyEnvInp.type = "text";
     keyEnvInp.className = "mmx-hw__input";
-    keyEnvInp.placeholder = "api_key_env (env var NAME only)";
+    keyEnvInp.placeholder = "api_key_env (env var NAME only, e.g. OPENAI_API_KEY)";
     keyEnvInp.value = state.api_key_env;
-    keyEnvInp.oninput = () => { state.api_key_env = keyEnvInp.value.trim(); };
+    keyEnvInp.oninput = () => {
+        const val = keyEnvInp.value.trim();
+        if (val && isLikelySecretKey(val)) {
+            keyEnvInp.value = "";
+            state.api_key_env = "";
+            setError({
+                message: "Enter only the environment variable NAME (e.g. OPENAI_API_KEY), never paste the secret API key.",
+                fix: { action: "none", label: "" },
+            });
+            return;
+        }
+        state.api_key_env = val;
+    };
 
     const mediaSel = document.createElement("select");
     mediaSel.className = "mmx-hw__select";
@@ -912,6 +989,19 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     optsDetails.append(optsSum, optsBox);
 
     modelsPane.append(provSel, modelInp, baseInp, keyEnvInp, mediaSel, vramRow, gpuSummary, modelsList, optsDetails);
+
+    function syncRelevantControls() {
+        const vis = providerControlVisibility(state.provider);
+        modelInp.style.display = vis.showModel ? "" : "none";
+        baseInp.style.display = vis.showBaseUrl ? "" : "none";
+        keyEnvInp.style.display = vis.showApiKeyEnv ? "" : "none";
+        mediaSel.style.display = vis.showMedia ? "" : "none";
+        vramRow.style.display = vis.showLocalGpu ? "flex" : "none";
+        gpuSummary.style.display = vis.showLocalGpu ? "" : "none";
+        modelsList.style.display = vis.showLocalGpu ? "flex" : "none";
+        optsDetails.style.display = vis.showSamplingOpts ? "" : "none";
+    }
+    syncRelevantControls();
 
     function persistMeta() {
         saveWorkflowMeta(app.rootGraph || app.graph, state);
@@ -1009,26 +1099,86 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     tabSees.onclick = () => { state.rightTab = "sees"; renderTabs(); };
     renderTabs();
 
+    function targetKey(t) {
+        return `${t.id}::${t.widgetName || "prompt"}`;
+    }
+
+    function refreshGraphTargets() {
+        const root = app.rootGraph || app.graph;
+        const local = collectPromptTargets(root);
+        const byId = new Map((state.serverTargets || []).map((st) => [String(st.id), st]));
+        const merged = local.map((t) => {
+            const st = byId.get(String(t.id));
+            return st ? { ...st, ...t, prompt: st.prompt ?? t.prompt, supported: st.supported } : t;
+        });
+        for (const st of (state.serverTargets || [])) {
+            if (!merged.some((t) => String(t.id) === String(st.id))) {
+                merged.push({
+                    ...st,
+                    widgetName: "prompt",
+                    isRef2VA: REF2VA_CLASSES.has(st.class),
+                    label: `${st.title || st.class} [${st.id}].prompt`,
+                });
+            }
+        }
+        state.targets = merged;
+        let active = merged.find(
+            (t) => String(t.id) === String(state.target_id)
+                && (!state.target_widget || t.widgetName === state.target_widget),
+        );
+        if (!active && state.target_id) {
+            active = merged.find((t) => String(t.id) === String(state.target_id)) || null;
+        }
+        if (!active && merged.length) {
+            active = merged[0];
+        }
+        if (active) {
+            state.target_id = active.id;
+            state.target_widget = active.widgetName || "prompt";
+            state.target = active;
+        } else {
+            state.target = null;
+        }
+        const firstRef = merged.find((t) => t.isRef2VA) || null;
+        state.ref_source_id = active?.isRef2VA ? active.id : (firstRef ? firstRef.id : "");
+    }
+
+    function updateApplyLabel() {
+        const t = state.target;
+        if (!t) {
+            btnApply.textContent = "Apply";
+            return;
+        }
+        const shortTitle = String(t.title || t.class || t.id).slice(0, 22);
+        btnApply.textContent = `Apply to ${shortTitle}.${t.widgetName || "prompt"}`;
+    }
+
     function renderTargets() {
         targetSel.textContent = "";
         if (!state.targets.length) {
             const o = document.createElement("option");
             o.value = "";
-            o.textContent = "No Ref2VA target";
+            o.textContent = "No prompt box in graph";
             targetSel.appendChild(o);
             targetSel.value = "";
+            updateApplyLabel();
             return;
         }
         for (const t of state.targets) {
             const o = document.createElement("option");
-            o.value = t.id;
-            o.textContent = `${t.title || t.class} [${t.id}]${t.supported === false ? " (unsupported)" : ""}`;
+            o.value = targetKey(t);
+            o.textContent = t.label || `${t.title || t.class} [${t.id}].${t.widgetName || "prompt"}`;
             targetSel.appendChild(o);
         }
-        if (state.target_id) targetSel.value = state.target_id;
+        if (state.target) targetSel.value = targetKey(state.target);
+        updateApplyLabel();
     }
     targetSel.onchange = () => {
-        state.target_id = targetSel.value;
+        const [tid, tw] = String(targetSel.value || "").split("::");
+        state.target_id = tid || "";
+        state.target_widget = tw || "";
+        refreshGraphTargets();
+        updateApplyLabel();
         persistMeta();
         pullFromWorkflow();
     };
@@ -1331,26 +1481,43 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
 
     async function pullFromWorkflow(force = false, retriedMissing = false) {
         setError(null);
+        refreshGraphTargets();
+        renderTargets();
         const p = await app.graphToPrompt();
-        let targetId = state.target_id || "";
-        const targetHit = targetId ? findNodeByExecId(app.rootGraph || app.graph, targetId)?.node : null;
-        const body = { graph: p.output, target_id: targetId, video_samples: state.video_samples, force };
+        const refTargetId = state.ref_source_id || "";
+        const targetHit = refTargetId ? findNodeByExecId(app.rootGraph || app.graph, refTargetId)?.node : null;
+        const body = {
+            graph: p.output,
+            target_id: refTargetId,
+            video_samples: state.video_samples,
+            force,
+            allow_no_target: true,
+        };
         if (targetHit && targetHit.mode !== undefined) body.target_mode = targetHit.mode;
         const plan = await apiCall("/capture/plan", { method: "POST", body });
         if (!plan.ok) {
-            if (plan.error?.code === "target_missing" && targetId && !retriedMissing) {
-                state.target_id = "";
-                persistMeta();
+            if (plan.error?.code === "target_missing" && refTargetId && !retriedMissing) {
+                state.ref_source_id = "";
                 return pullFromWorkflow(force, true);
+            }
+            if (plan.error?.code === "no_target" || plan.error?.code === "unsupported_target") {
+                state.serverTargets = [];
+                state.refs = [];
+                state.capture_id = "";
+                refreshGraphTargets();
+                renderTargets();
+                renderRefs();
+                shotInfo.textContent = state.target
+                    ? `Target: ${state.target.label} (no H3 Ref2VA node for reference media).`
+                    : "No prompt box or Ref2VA node found in graph.";
+                return;
             }
             setError(plan.error, () => pullFromWorkflow(force));
             return;
         }
 
-        state.targets = Array.isArray(plan.targets) ? plan.targets : [];
+        state.serverTargets = Array.isArray(plan.targets) ? plan.targets : [];
         if (plan.target) {
-            state.target = plan.target;
-            state.target_id = plan.target.id;
             state.capture_id = plan.capture_id || "";
             state.refs = Array.isArray(plan.refs) ? plan.refs : [];
             if (!state.trigger_line && plan.target.trigger_guess) {
@@ -1359,8 +1526,16 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
             }
             if (plan.target.seconds) state.seconds = plan.target.seconds;
             if (plan.target.ratio) state.ratio = plan.target.ratio;
-            persistMeta();
+            if (!state.target_id) {
+                state.target_id = plan.target.id;
+                state.target_widget = "prompt";
+            }
         }
+        refreshGraphTargets();
+        if (plan.target && state.target && String(state.target.id) === String(plan.target.id)) {
+            state.target = { ...plan.target, ...state.target, prompt: plan.target.prompt };
+        }
+        persistMeta();
         renderTargets();
         renderRefs();
 
@@ -1534,19 +1709,20 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
     };
 
     btnApply.onclick = () => {
+        refreshGraphTargets();
         const res = applyPromptToTarget(app.rootGraph || app.graph, state.target, {
             prompt: promptTa.value,
             prompt_for_dynamic_box: state.prompt_for_dynamic_box,
             dynamic_box_note: state.dynamic_box_note,
-        });
+        }, { app });
         applyStatus.style.display = "";
         if (res.ok) {
             state.undo = res.undo;
             btnUndo.disabled = false;
             applyStatus.dataset.tone = "ok";
-            applyStatus.textContent = `Applied to ${res.writtenTo}`;
+            applyStatus.textContent = `Applied to ${res.writtenTo} (Ctrl+Z to undo)`;
         } else if (res.reason === "wired_writer" && res.writerNode) {
-            const cRes = copySettingsToWriterNode(res.writerNode, state);
+            const cRes = copySettingsToWriterNode(res.writerNode, state, { app });
             state.undo = cRes.undo;
             btnUndo.disabled = !cRes.undo.length;
             applyStatus.dataset.tone = "ok";
@@ -1557,7 +1733,7 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         }
     };
     btnUndo.onclick = () => {
-        if (restoreUndoSnapshot(state.undo)) {
+        if (restoreUndoSnapshot(state.undo, { app })) {
             state.undo = null;
             btnUndo.disabled = true;
             applyStatus.style.display = "";
@@ -1579,28 +1755,55 @@ export function openH3WriterWindow({ targetNode = null, writerNode = null } = {}
         api.removeEventListener("mmx.h3_writer.job", onWsJob);
         win.remove();
         activeWindow = null;
+        setTopbarOpenState(false);
     };
     btnClose.onclick = close;
 
     document.body.appendChild(win);
+    setTopbarOpenState(true);
 
-    const focusWith = ({ targetNode: tNode, writerNode: wNode } = {}) => {
+    const focusWith = ({ targetNode: tNode, targetWidget: tWidget, writerNode: wNode } = {}) => {
         if (tNode) {
             const eid = findExecIdForNode(app.rootGraph || app.graph, tNode);
-            if (eid) state.target_id = eid;
+            if (eid) {
+                state.target_id = eid;
+                const wList = promptWidgetsOfNode(tNode);
+                state.target_widget = tWidget || wList[0] || "prompt";
+            }
         }
         if (wNode) {
             const b = wNode.widgets?.find((w) => w?.name === "brief")?.value;
             if (b && !state.brief) { state.brief = String(b); briefTa.value = state.brief; }
         }
+        refreshGraphTargets();
+        renderTargets();
+        syncRelevantControls();
         refreshStatus();
         fetchModels();
         pullFromWorkflow(false);
     };
 
     activeWindow = { win, close, focusWith };
-    focusWith({ targetNode, writerNode });
+    focusWith({ targetNode, targetWidget, writerNode });
     return activeWindow;
+}
+
+function mountTopbarButton() {
+    if (typeof document === "undefined" || document.getElementById(TOPBAR_BTN_ID)) return true;
+    ensureWinStyles();
+    const host = app.menu?.settingsGroup?.element
+        || document.querySelector(".comfyui-menu-right, .actionbar-container, .comfyui-menu, .top-menu-container");
+    if (!host) return false;
+    const btn = document.createElement("button");
+    btn.id = TOPBAR_BTN_ID;
+    btn.type = "button";
+    btn.className = "mmx-hw-topbar-btn";
+    btn.textContent = "H3 Prompt";
+    btn.title = "Open H3 Prompt Writer floating window (Alt+Shift+P)";
+    btn.dataset.open = activeWindow ? "true" : "false";
+    btn.addEventListener("click", () => toggleH3WriterWindow());
+    host.appendChild(btn);
+    return true;
 }
 
 app.registerExtension({
@@ -1609,7 +1812,13 @@ app.registerExtension({
         {
             id: "MMX.OpenH3PromptWriter",
             label: "Open H3 Prompt Writer Window",
-            function: () => openH3WriterWindow(),
+            function: () => toggleH3WriterWindow(),
+        },
+    ],
+    keybindings: [
+        {
+            combo: { key: "p", alt: true, shift: true },
+            commandId: "MMX.OpenH3PromptWriter",
         },
     ],
     menuCommands: [
@@ -1618,19 +1827,27 @@ app.registerExtension({
             commands: ["MMX.OpenH3PromptWriter"],
         },
     ],
+    setup() {
+        if (!mountTopbarButton() && typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => mountTopbarButton());
+        }
+    },
     beforeRegisterNodeDef(nodeType, nodeData) {
         const name = nodeData?.name;
-        if (!TARGET_CLASSES.has(name)) return;
         const origMenu = nodeType.prototype.getExtraMenuOptions;
         nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
             const r = origMenu?.apply(this, arguments);
             const node = this;
-            options?.push?.({
-                content: "Write H3 Prompt…",
-                callback: () => openH3WriterWindow(
-                    name === "MiniMaxH3_H3PromptWriter" ? { writerNode: node } : { targetNode: node },
-                ),
-            });
+            const isWriter = name === "MiniMaxH3_H3PromptWriter" || name === "MiniMaxH3_PromptWriter";
+            const canTarget = isWriter || TARGET_CLASSES.has(name) || promptWidgetsOfNode(node).length > 0;
+            if (canTarget) {
+                options?.push?.({
+                    content: "Write H3 Prompt…",
+                    callback: () => openH3WriterWindow(
+                        isWriter ? { writerNode: node } : { targetNode: node },
+                    ),
+                });
+            }
             return r;
         };
     },
