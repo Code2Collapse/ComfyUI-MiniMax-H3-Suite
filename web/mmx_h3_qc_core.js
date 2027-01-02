@@ -51,6 +51,8 @@ export const SHARED_CARRY_INPUTS = new Set([
 ]);
 
 const ALWAYS_FILLED = ["report", "report_json"];
+export const SIGNAL_CHOICES_PICTURE = Object.freeze(["auto", "display 0-1", "scene-linear"]);
+export const SIGNAL_CHOICES_HDR = Object.freeze(["scene-linear", "log code"]);
 
 function defMode(key, panel, panelKey, gives = [], extra = {}) {
   const idx = key.indexOf(":");
@@ -64,6 +66,7 @@ function defMode(key, panel, panelKey, gives = [], extra = {}) {
     panelKey,
     mono: Boolean(extra.mono),
     defaultSignal: extra.defaultSignal || null,
+    signalChoices: extra.signalChoices || null,
     fills: Object.freeze([...ALWAYS_FILLED, ...gives]),
   });
 }
@@ -73,12 +76,12 @@ function defMode(key, panel, panelKey, gives = [], extra = {}) {
  * Mode keys are saved in workflows and must never be renamed or translated.
  */
 export const QC_MODES = Object.freeze([
-  defMode("picture: look", "color_qc", "mmx_color_qc", ["chart", "images"], { defaultSignal: "auto" }),
-  defMode("picture: A against B", "quality_ab", "mmx_quality_ab", ["passed", "images"], { defaultSignal: "auto" }),
-  defMode("picture: frame difference", "plain", null, ["passed", "picture", "chart", "images"], { defaultSignal: "auto" }),
-  defMode("picture: background drift", "drift", "mmx_drift", ["passed", "picture", "images"], { defaultSignal: "auto" }),
-  defMode("picture: lip sync", "plain", null, ["picture", "images"], { defaultSignal: "auto" }),
-  defMode("hdr: range and detail", "plain", null, ["passed", "images"], { defaultSignal: "scene-linear" }),
+  defMode("picture: look", "color_qc", "mmx_color_qc", ["chart", "images"], { defaultSignal: "auto", signalChoices: SIGNAL_CHOICES_PICTURE }),
+  defMode("picture: A against B", "quality_ab", "mmx_quality_ab", ["passed", "images"], { defaultSignal: "auto", signalChoices: SIGNAL_CHOICES_PICTURE }),
+  defMode("picture: frame difference", "plain", null, ["passed", "picture", "chart", "images"], { defaultSignal: "auto", signalChoices: SIGNAL_CHOICES_PICTURE }),
+  defMode("picture: background drift", "drift", "mmx_drift", ["passed", "picture", "images"], { defaultSignal: "auto", signalChoices: SIGNAL_CHOICES_PICTURE }),
+  defMode("picture: lip sync", "plain", null, ["picture", "images"], { defaultSignal: "auto", signalChoices: SIGNAL_CHOICES_PICTURE }),
+  defMode("hdr: range and detail", "plain", null, ["passed", "images"], { defaultSignal: "scene-linear", signalChoices: SIGNAL_CHOICES_HDR }),
   defMode("hdr: against the true HDR", "plain", null, ["images"], { mono: true }),
   defMode("hdr: colour round trip", "roundtrip", "text", ["passed", "picture", "images"]),
   defMode("sound: quality", "plain", null, ["passed", "audio"]),
@@ -91,7 +94,7 @@ export const QC_MODES = Object.freeze([
   defMode("before: audio mask", "plain", null, []),
   defMode("files: image sequence", "plain", null, ["passed", "chart"]),
   defMode("job: task spec", "plain", null, ["passed", "text"]),
-  defMode("job: finished segment", "qc_gate", "mmx_qc_gate", ["passed", "images"], { defaultSignal: "display 0-1" }),
+  defMode("job: finished segment", "qc_gate", "mmx_qc_gate", ["passed", "images"], { defaultSignal: "display 0-1", signalChoices: SIGNAL_CHOICES_PICTURE }),
   defMode("benchmark: three clips", "plain", null, []),
   defMode("benchmark: one run at a time", "plain", null, []),
   defMode("benchmark: clear stored runs", "plain", null, []),
@@ -384,12 +387,20 @@ export function shouldDimOutput(modeKey, outputName) {
  * - Only inputs in `SHARED_CARRY_INPUTS` (`images`, `original`, `edited`, `signal`, `primaries`)
  *   that exist in both old and new modes keep their wire and value.
  * - `on_fail` is NEVER carried because its safe default differs per mode.
+ * - Any choice/combo widget (`signal`, `primaries`, etc.) keeps its value ONLY when the new mode's
+ *   options list includes that value; otherwise the new mode's default stands (UI_qc-node.md §7).
  *
  * @param {Array<{ name: string, linkId?: any, originId?: any, originSlot?: any }>} oldWiredInputs
  * @param {Set<string> | string[]} newInputNames  Canonical or `mode.*` names present in the new mode
  * @param {Record<string, any>} oldValues         Widget values from the old mode
+ * @param {Record<string, readonly any[]>} newAllowedOptions  Allowed option lists for combo widgets in the new mode
  */
-export function planModeSwitchCleanup(oldWiredInputs = [], newInputNames = [], oldValues = {}) {
+export function planModeSwitchCleanup(
+  oldWiredInputs = [],
+  newInputNames = [],
+  oldValues = {},
+  newAllowedOptions = {},
+) {
   const nextSet = new Set([...(newInputNames || [])].map(stripModePrefix));
   const disconnect = [];
   const preserveWires = [];
@@ -408,9 +419,10 @@ export function planModeSwitchCleanup(oldWiredInputs = [], newInputNames = [], o
   for (const [rawKey, val] of Object.entries(oldValues || {})) {
     const base = stripModePrefix(rawKey);
     if (base === "on_fail") continue;
-    if (SHARED_CARRY_INPUTS.has(base) && nextSet.has(base) && val !== undefined) {
-      preserveValues[base] = val;
-    }
+    if (!SHARED_CARRY_INPUTS.has(base) || !nextSet.has(base) || val === undefined) continue;
+    const allowed = newAllowedOptions?.[base] ?? newAllowedOptions?.[`mode.${base}`];
+    if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(val)) continue;
+    preserveValues[base] = val;
   }
 
   return { disconnect, preserveWires, preserveValues };

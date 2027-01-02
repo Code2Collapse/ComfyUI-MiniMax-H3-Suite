@@ -44,6 +44,8 @@ const STYLE_ID = "mmx-h3qc-panel-v1";
 const PANEL_MIN_H = 220;
 const NODE_MIN_W = 400;
 
+let _graphLoading = false;
+
 globalThis.__c2cVisibilityOwners = globalThis.__c2cVisibilityOwners || new Set();
 globalThis.__c2cVisibilityOwners.add(NODE);
 
@@ -241,7 +243,22 @@ function reconcileAfterModeSwitch(node, snap) {
     ...(node.widgets || []).filter((w) => w?.name?.startsWith("mode.")).map((w) => w.name),
   ]);
 
-  const plan = planModeSwitchCleanup(snap.wired, newInputNames, snap.values);
+  const newAllowedOptions = {};
+  for (const w of node.widgets || []) {
+    if (!w?.name?.startsWith("mode.")) continue;
+    const opts = w.options?.values;
+    if (Array.isArray(opts) && opts.length > 0) {
+      newAllowedOptions[stripModePrefix(w.name)] = opts;
+    }
+  }
+  if (!newAllowedOptions.signal) {
+    const fallbackChoices = getModeSpec(getCurrentMode(node))?.signalChoices;
+    if (Array.isArray(fallbackChoices) && fallbackChoices.length > 0) {
+      newAllowedOptions.signal = fallbackChoices;
+    }
+  }
+
+  const plan = planModeSwitchCleanup(snap.wired, newInputNames, snap.values, newAllowedOptions);
 
   // Disconnect wires that should not survive the switch (or jumped to an unrelated slot)
   if (graph) {
@@ -275,12 +292,20 @@ function reconcileAfterModeSwitch(node, snap) {
     }
   }
 
-  // Restore shared non-on_fail widget values
+  // Restore shared non-on_fail widget values ONLY when valid in the new mode's options
+  let restoredAny = false;
   for (const [base, val] of Object.entries(plan.preserveValues)) {
     const w = widgetByName(node, `mode.${base}`);
-    if (w && w.value !== val) {
+    if (!w) continue;
+    const opts = w.options?.values;
+    if (Array.isArray(opts) && opts.length > 0 && !opts.includes(val)) continue;
+    if (w.value !== val) {
       w.value = val;
+      restoredAny = true;
     }
+  }
+  if (restoredAny && vueNodesActive()) {
+    try { vueSyncNodeWidgets(node); } catch (_e) { /* ignore */ }
   }
 }
 
@@ -597,11 +622,11 @@ function buildDom(node) {
     };
 
     const modeW = widgetByName(node, "mode");
-    if (modeW) {
-      const orig = modeW.callback;
-      const wrapped = function (...args) {
-        const snap = app?.configuringGraph ? null : snapshotModeInputs(node);
-        const r = orig?.apply(this, args);
+    if (modeW && !modeW.__mmxModeHooked) {
+      const desc = Object.getOwnPropertyDescriptor(modeW, "value")
+        || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(modeW), "value");
+      let handledInSetter = false;
+      const schedulePostSwitch = (snap) => {
         queueMicrotask(() => {
           if (!node[ST_KEY]) return;
           if (snap) reconcileAfterModeSwitch(node, snap);
@@ -610,12 +635,53 @@ function buildDom(node) {
           applyOutputDimming(node);
           renderForCurrentMode();
         });
+      };
+
+      if (desc && typeof desc.get === "function" && typeof desc.set === "function" && desc.configurable !== false) {
+        Object.defineProperty(modeW, "value", {
+          configurable: true,
+          enumerable: desc.enumerable ?? true,
+          get() {
+            return desc.get.call(this);
+          },
+          set(nextVal) {
+            const prevVal = desc.get.call(this);
+            const changed = prevVal !== nextVal;
+            const snap = (changed && !app?.configuringGraph && !_graphLoading)
+              ? snapshotModeInputs(node)
+              : null;
+            desc.set.call(this, nextVal);
+            if (changed) {
+              handledInSetter = true;
+              schedulePostSwitch(snap);
+            }
+          },
+        });
+        st.modeUnhook = () => {
+          try { Object.defineProperty(modeW, "value", desc); } catch (_e) { /* ignore */ }
+          delete modeW.__mmxModeHooked;
+        };
+      }
+
+      const origCb = modeW.callback;
+      const wrappedCb = function (...args) {
+        const wasHandled = handledInSetter;
+        handledInSetter = false;
+        const snap = (!wasHandled && !app?.configuringGraph && !_graphLoading)
+          ? snapshotModeInputs(node)
+          : null;
+        const r = origCb?.apply(this, args);
+        if (!wasHandled) schedulePostSwitch(snap);
         return r;
       };
-      modeW.callback = wrapped;
-      st.widgetUnhooks.push(() => {
-        if (modeW.callback === wrapped) modeW.callback = orig;
-      });
+      modeW.callback = wrappedCb;
+      const prevModeUnhook = st.modeUnhook;
+      st.modeUnhook = () => {
+        if (modeW.callback === wrappedCb) modeW.callback = origCb;
+        prevModeUnhook?.();
+        delete modeW.__mmxModeHooked;
+      };
+      modeW.__mmxModeHooked = true;
     }
 
     for (const watchName of ["mode.signal", "mode.timing", "mode.golden_mode"]) {
@@ -668,6 +734,8 @@ function buildDom(node) {
   chainOnRemoved(node, () => {
     clearTimeout(copyTimer);
     closeModeMenu();
+    try { st.modeUnhook?.(); } catch (_e) { /* ignore */ }
+    st.modeUnhook = null;
     for (const off of st.widgetUnhooks) {
       try { off(); } catch (_e) { /* ignore */ }
     }
@@ -704,6 +772,15 @@ function handleExecuted(node, output) {
 
 app.registerExtension({
   name: "MiniMaxH3.H3QCPanel",
+  beforeLoadGraph() {
+    _graphLoading = true;
+  },
+  afterLoadGraph() {
+    _graphLoading = false;
+  },
+  onGraphLoadError() {
+    _graphLoading = false;
+  },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE) return;
 
