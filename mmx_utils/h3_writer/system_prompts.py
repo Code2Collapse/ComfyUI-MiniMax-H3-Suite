@@ -1,5 +1,5 @@
 # PORTED FROM: third_party/ComfyUI-MiniMaxH3-Prompt-Writer/backend/system_prompts.py (MIT, H3 Prompt Writer contributors)
-"""The mode wrappers sent as the system prompt, verbatim from the Writer (Music 3 wrappers not ported)."""
+"""The mode wrappers sent as the system prompt, verbatim from the Writer (the Music 3 ones are in studio_texts.py)."""
 
 from __future__ import annotations
 

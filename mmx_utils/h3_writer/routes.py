@@ -569,6 +569,8 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
             ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),
             ("get", "/job/{id}", job_get), ("post", "/job/{id}/cancel", job_cancel), ("post", "/unload", unload)):
         route(method, path, call)
+    from . import studio_routes                         # media tools, Sequence, Music 3
+    studio_routes.add(route, off, _body, host)
 
 
 def register_routes() -> bool:

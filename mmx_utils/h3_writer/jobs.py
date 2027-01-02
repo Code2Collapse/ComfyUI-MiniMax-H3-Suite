@@ -41,7 +41,7 @@ OPEN = ("waiting", "running")
 @dataclass
 class Job:
     id: str
-    kind: str                       # write | refine | variants | judge
+    kind: str                       # write | refine | variants | judge | sequence | music
     request: service.Request
     refs: list[media.Reference]
     prompt: str = ""
@@ -59,9 +59,11 @@ class Job:
     created: float = field(default_factory=time.monotonic)
     started: float | None = None
     ended: float | None = None
+    extra: dict = field(default_factory=dict)       # more keys for view()
     stop: threading.Event = field(default_factory=threading.Event)
     lock: Any = field(default_factory=threading.RLock)
-    work: Any = None                # variants, judge: work(job, hooks, host) fills data instead of writing one prompt
+    work: Any = None                # work(job, hooks, host) instead of write / refine: fills data (variants, judge) and
+                                    # returns None, or returns a service.Result (sequence, music)
     data: dict = field(default_factory=dict)                    # more keys for the reply, changed only under the lock
     leaves: str = ""                # what goes to may_send_to, in words ('' = as write() sends it)
     origin: versions.Origin | None = None                       # where its version belongs
@@ -179,6 +181,8 @@ def view(job: Job, host: Host) -> dict[str, Any]:
         if job.result is not None:
             out.update(result_view(job.result))
         out.update(copy.deepcopy(job.data))
+        if job.extra:
+            out.update(copy.deepcopy(job.extra), audit=None)                    # sequence, music: checks of their own
     return out
 
 
@@ -324,8 +328,7 @@ def run(window_job: str, check_interrupt=None, node_id: str | None = None, open_
     try:
         look()
         if job.work is not None:
-            job.work(job, hooks, host)
-            result = None
+            result = job.work(job, hooks, host)
         elif job.kind == "refine":
             result = service.refine(job.request, job.refs, job.prompt, job.instruction, hooks)
         else:
