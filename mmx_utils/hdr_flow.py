@@ -20,7 +20,7 @@ from . import hdr_aces as HA
 from .color_space import holds_light
 from .hdr_match import VIEWS, display_light
 from .hdr_model_light import _blur, _smooth
-from .interrupt_check import check as _c2c_check_interrupt
+from mmx_utils.interrupt_check import check as _c2c_check_interrupt
 
 _DECODE_LOCK = threading.RLock()
 
@@ -188,7 +188,7 @@ SCALES = ((1 / 720, 0.25), (1 / 180, 0.35), (1 / 48, 0.40))     # blur as a shar
 TIME_RADIUS, TIME_SIGMA, TIME_ALIKE = 6, 3.0, 0.03
 
 
-def _shrink(x, short):
+def _area_to(x, short):
     k = min(1.0, short / min(x.shape[-2:]))
     return F.interpolate(x, size=(max(1, round(x.shape[-2] * k)), max(1, round(x.shape[-1] * k))), mode="area") if k < 1 else x
 
@@ -200,7 +200,7 @@ def clip_level(frames, view=VIEWS[0]) -> float:
     for frame in frames:
         _c2c_check_interrupt()  # L9.525 Stop button
         x = torch.nan_to_num(frame[..., :3].float().cpu(), nan=0.0, posinf=1.0, neginf=0.0)
-        x = _shrink((x.amin(-1) if view == VIEWS[2] else x.amax(-1))[None, None], WORK_SHORT)
+        x = _area_to((x.amin(-1) if view == VIEWS[2] else x.amax(-1))[None, None], WORK_SHORT)
         near = ((x - REAL_START) / (REAL_FULL - REAL_START)).clamp(0.0, 1.0)
         best = max(best, float(_blur(near, max(1.0, min(x.shape[-2:]) / 360.0)).max()))
         if best >= 0.75:
