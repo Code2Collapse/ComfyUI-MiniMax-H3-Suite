@@ -1,19 +1,29 @@
 /**
- * mmx_h3_writer_window.js — Floating H3 Prompt Writer studio window + openers (L9.693).
+ * mmx_h3_writer_window.js — Refined 2-pane Floating H3 Prompt Writer studio window (Phase 1 v2).
  *
- * Non-modal draggable/resizable floating window backed by /mmx/h3_writer/* routes.
- * Zero hex literals, zero px fonts < 11px, zero polling timers when closed, zero innerHTML for server data.
+ * Non-modal movable/resizable/shadable floating studio (with optional fullscreen) using our
+ * Cinema-UI (--cu-*) Obsidian Crimson palette, single-text-node CSS.highlights syntax colouring,
+ * visual media card grid (graph-pulled + drag/drop POST /capture/files + keyframes),
+ * collapsible 1-row model bar (with GET /keys status + quiet GPU advice), instant allow_now
+ * cloud/template lane during renders, hover-peek thumbnails, restore-before-Refine,
+ * and native Ctrl+Z undo across root + nested subgraphs.
+ *
+ * Zero hex literals, zero px fonts < 11px, zero polling timers when closed, zero innerHTML for untrusted data.
  * License: GPL-3.0 (ComfyUI-MiniMaxSuite)
  */
 import { app, api } from "./shared.js";
 import { ensureStyles } from "./c2c_ui/theme.js";
+import { WRITER_STYLE_ID, WRITER_STUDIO_CSS } from "./mmx_h3_writer_styles.js";
+import {
+    createPromptHighlighter,
+    findRefTagAtOffset,
+    insertReferenceAtCaret,
+} from "./mmx_h3_writer_highlights.js";
 import {
     WRITER_ROUTE_PREFIX,
     WRITER_MODES,
     WRITER_PROVIDERS,
     WRITER_MEDIA_OPTIONS,
-    WRITER_RATIOS,
-    REF2VA_CLASSES,
     isLikelySecretKey,
     providerControlVisibility,
     promptWidgetsOfNode,
@@ -30,10 +40,18 @@ import {
     applyWsEvent,
     saveWorkflowMeta,
     loadWorkflowMeta,
+    extractKeyframeWarning,
+    buildCopyValueMap,
+    rewriteReferenceTagsInText,
+    canRunNowLane,
+    formatTargetOptionLabel,
+    formatApplyButtonLabel,
+    clampFabPosition,
+    targetSyncStatus,
 } from "./mmx_h3_writer_core.js";
 
-const STYLE_ID = "mmx-h3-writer-win-css";
-const TOPBAR_BTN_ID = "mmx-h3-writer-topbar-btn";
+const FAB_BTN_ID = "mmx-h3-writer-fab";
+const FAB_PREF_KEY = "mmx.h3_writer.fab.v1";
 const WIN_PREF_KEY = "mmx.h3_writer.window.v1";
 const MODEL_PREF_KEY = "mmx.h3_writer.modelPrefs.v1";
 const TARGET_CLASSES = new Set([
@@ -46,294 +64,36 @@ const TARGET_CLASSES = new Set([
     "CLIPTextEncodeFlux",
 ]);
 
-const CSS = `
-.mmx-hw {
-  position: fixed;
-  z-index: 10020;
-  display: flex;
-  flex-direction: column;
-  min-width: 720px;
-  min-height: 460px;
-  border-radius: 9px;
-  background: var(--cu-ground);
-  border: 1px solid var(--cu-edge-strong);
-  color: var(--cu-ink);
-  font-family: var(--cu-font-ui);
-  font-size: 12px;
-  line-height: 1.35;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
-  box-sizing: border-box;
-}
-.mmx-hw--shaded {
-  min-height: 0 !important;
-  height: auto !important;
-}
-.mmx-hw__hdr {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  background: var(--cu-raised);
-  border-bottom: 1px solid var(--cu-edge);
-  cursor: move;
-  user-select: none;
-}
-.mmx-hw__hdr-left, .mmx-hw__hdr-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.mmx-hw__title {
-  font-weight: 700;
-  font-size: 12px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.mmx-hw__btn {
-  all: unset;
-  box-sizing: border-box;
-  cursor: pointer;
-  padding: 3px 8px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--cu-panel);
-  border: 1px solid var(--cu-edge-strong);
-  color: var(--cu-ink);
-  white-space: nowrap;
-}
-.mmx-hw__btn:hover:not(:disabled) {
-  border-color: var(--cu-accent);
-  background: color-mix(in srgb, var(--cu-accent) 18%, var(--cu-panel));
-}
-.mmx-hw__btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.mmx-hw__btn--primary {
-  border-color: var(--cu-accent);
-  background: color-mix(in srgb, var(--cu-accent) 26%, var(--cu-panel));
-}
-.mmx-hw__btn--danger {
-  border-color: var(--cu-danger);
-  background: color-mix(in srgb, var(--cu-danger) 20%, var(--cu-panel));
-  color: var(--cu-danger);
-}
-.mmx-hw__pill {
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-family: var(--cu-font-mono);
-  font-size: 11px;
-  background: var(--cu-sunken);
-  border: 1px solid var(--cu-edge);
-  color: var(--cu-ink-soft);
-  white-space: nowrap;
-}
-.mmx-hw__pill[data-tone="ok"] { border-color: var(--cu-ok); color: var(--cu-ok); }
-.mmx-hw__pill[data-tone="warn"] { border-color: var(--cu-warn); color: var(--cu-warn); }
-.mmx-hw__pill[data-tone="danger"] { border-color: var(--cu-danger); color: var(--cu-danger); }
-.mmx-hw__err {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  background: color-mix(in srgb, var(--cu-danger) 14%, var(--cu-ground));
-  border-bottom: 1px solid var(--cu-danger);
-  color: var(--cu-danger);
-  font-size: 11px;
-}
-.mmx-hw__err-msg {
-  flex: 1 1 auto;
-  min-width: 0;
-  word-break: break-word;
-}
-.mmx-hw__err-actions {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-.mmx-hw__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 270px minmax(0, 1.35fr) 310px;
-  gap: 8px;
-  padding: 8px;
-  overflow: hidden;
-}
-.mmx-hw__col {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 7px;
-  border-radius: 7px;
-  background: var(--cu-sunken);
-  border: 1px solid var(--cu-edge);
-}
-.mmx-hw__sec-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--cu-ink-soft);
-}
-.mmx-hw__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.mmx-hw__field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  color: var(--cu-ink-soft);
-}
-.mmx-hw__input, .mmx-hw__select, .mmx-hw__textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 4px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--cu-edge-strong);
-  background: var(--cu-panel);
-  color: var(--cu-ink);
-  font-family: var(--cu-font-ui);
-  font-size: 11px;
-}
-.mmx-hw__textarea {
-  resize: vertical;
-  min-height: 64px;
-  font-family: var(--cu-font-mono);
-  line-height: 1.35;
-}
-.mmx-hw__textarea--prompt {
-  flex: 1 1 auto;
-  min-height: 150px;
-}
-.mmx-hw__ref {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 6px;
-  background: var(--cu-ground);
-  border: 1px solid var(--cu-edge);
-}
-.mmx-hw__ref-img {
-  width: 100%;
-  max-height: 120px;
-  object-fit: contain;
-  border-radius: 4px;
-  background: var(--cu-panel);
-  cursor: pointer;
-}
-.mmx-hw__ref-img--zoom {
-  max-height: 360px;
-}
-.mmx-hw__note {
-  padding: 4px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--cu-warn) 12%, var(--cu-ground));
-  border-left: 2px solid var(--cu-warn);
-  color: var(--cu-warn);
-  font-size: 11px;
-}
-.mmx-hw__tabs {
-  display: flex;
-  gap: 4px;
-}
-.mmx-hw__tab {
-  all: unset;
-  cursor: pointer;
-  padding: 3px 8px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--cu-panel);
-  border: 1px solid var(--cu-edge);
-  color: var(--cu-ink-soft);
-}
-.mmx-hw__tab[aria-selected="true"] {
-  border-color: var(--cu-accent);
-  color: var(--cu-ink);
-  background: color-mix(in srgb, var(--cu-accent) 18%, var(--cu-panel));
-}
-.mmx-hw__mcard {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 5px 6px;
-  border-radius: 5px;
-  background: var(--cu-ground);
-  border: 1px solid var(--cu-edge);
-  font-size: 11px;
-}
-.mmx-hw__mcard--pick {
-  cursor: pointer;
-}
-.mmx-hw__mcard--pick:hover {
-  border-color: var(--cu-accent);
-}
-.mmx-hw__mcard[data-selected="true"] {
-  border-color: var(--cu-accent);
-  background: color-mix(in srgb, var(--cu-accent) 14%, var(--cu-ground));
-}
-.mmx-hw__resize {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-  border-right: 2px solid var(--cu-edge-strong);
-  border-bottom: 2px solid var(--cu-edge-strong);
-}
-.mmx-hw-topbar-btn {
-  box-sizing: border-box;
-  cursor: pointer;
-  padding: 4px 9px;
-  margin: 0 4px;
-  border-radius: 6px;
-  border: 1px solid var(--cu-edge-strong);
-  background: var(--cu-panel);
-  color: var(--cu-ink);
-  font-family: var(--cu-font-ui);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-.mmx-hw-topbar-btn:hover {
-  border-color: var(--cu-accent);
-  background: color-mix(in srgb, var(--cu-accent) 18%, var(--cu-panel));
-}
-.mmx-hw-topbar-btn[data-open="true"] {
-  border-color: var(--cu-accent);
-  background: color-mix(in srgb, var(--cu-accent) 26%, var(--cu-panel));
-}
-`;
+const ASPECT_OPTIONS = [
+    ["16:9", "Widescreen"],
+    ["9:16", "Vertical"],
+    ["1:1", "Square"],
+    ["4:3", "Classic"],
+    ["3:4", "Portrait"],
+    ["3:2", "Landscape"],
+    ["2:3", "Vertical 2:3"],
+    ["21:9", "CinemaScope"],
+];
+
+const MODE_LABELS = {
+    T2VA: "T2VA",
+    I2VA: "I2VA",
+    FL2VA: "FL2VA",
+    L2VA: "L2VA",
+    Reference: "Reference",
+    V2VEdit: "V2V Edit",
+    Replacement: "Replacement",
+    Continuation: "Continuation",
+};
+
+const REFERENCE_LIMITS = { image: 9, video: 3, audio: 3, total: 12 };
 
 function ensureWinStyles() {
     ensureStyles();
-    if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    if (typeof document === "undefined" || document.getElementById(WRITER_STYLE_ID)) return;
     const s = document.createElement("style");
-    s.id = STYLE_ID;
-    s.textContent = CSS;
+    s.id = WRITER_STYLE_ID;
+    s.textContent = WRITER_STUDIO_CSS;
     document.head.appendChild(s);
 }
 
@@ -372,11 +132,29 @@ function saveModelPrefs(state) {
 function clampRect(r) {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const w = Math.max(Math.min(720, vw - 16), Math.min(vw - 16, Math.round(r?.w || Math.min(1120, vw * 0.86))));
-    const h = Math.max(Math.min(460, vh - 16), Math.min(vh - 16, Math.round(r?.h || Math.min(720, vh * 0.82))));
+    const w = Math.max(Math.min(780, vw - 16), Math.min(vw - 16, Math.round(r?.w || Math.min(1260, vw * 0.88))));
+    const h = Math.max(Math.min(520, vh - 16), Math.min(vh - 16, Math.round(r?.h || Math.min(780, vh * 0.84))));
     const x = Math.max(8, Math.min(vw - w - 8, Math.round(r?.x ?? (vw - w) / 2)));
     const y = Math.max(8, Math.min(vh - Math.min(h, 48) - 8, Math.round(r?.y ?? (vh - h) / 2)));
     return { x, y, w, h };
+}
+
+function guessMediaKind(file) {
+    const mime = String(file?.type || "").toLowerCase();
+    const name = String(file?.name || "").toLowerCase();
+    if (mime.startsWith("video/") || /\.(mp4|mov|mkv|webm|avi|m4v)$/.test(name)) return "video";
+    if (mime.startsWith("audio/") || /\.(wav|mp3|flac|ogg|m4a|aac)$/.test(name)) return "audio";
+    return "image";
+}
+
+function formatCountMeta(text, usage) {
+    const s = String(text || "");
+    const chars = s.length;
+    const words = s.trim() ? s.trim().split(/\s+/).length : 0;
+    const bits = [`${chars.toLocaleString()} chars`, `${words.toLocaleString()} words`];
+    if (usage?.elapsed_s) bits.push(`${Number(usage.elapsed_s).toFixed(1)}s`);
+    if (usage?.tok_s) bits.push(`${Number(usage.tok_s).toFixed(1)} tok/s`);
+    return bits.join(" · ");
 }
 
 async function apiCall(path, { method = "GET", body = null } = {}) {
@@ -391,10 +169,36 @@ async function apiCall(path, { method = "GET", body = null } = {}) {
 }
 
 let activeWindow = null;
+let fabStatus = "idle";
 
-function setTopbarOpenState(isOpen) {
-    const btn = typeof document !== "undefined" ? document.getElementById(TOPBAR_BTN_ID) : null;
-    if (btn) btn.dataset.open = isOpen ? "true" : "false";
+function loadFabPrefs() {
+    try {
+        const raw = localStorage.getItem(FAB_PREF_KEY);
+        if (!raw) return null;
+        const d = JSON.parse(raw);
+        return d && typeof d === "object" ? d : null;
+    } catch (_e) { return null; }
+}
+
+function saveFabPrefs(pos) {
+    try {
+        localStorage.setItem(FAB_PREF_KEY, JSON.stringify({
+            side: pos.side === "left" ? "left" : "right",
+            yPct: Number(pos.yPct ?? 0.14),
+        }));
+    } catch (_e) { /* ignore */ }
+}
+
+function updateFabState({ open = null, status = null } = {}) {
+    if (status !== null) fabStatus = status;
+    const btn = typeof document !== "undefined" ? document.getElementById(FAB_BTN_ID) : null;
+    if (!btn) return;
+    if (open !== null) {
+        btn.dataset.open = open ? "true" : "false";
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    const dot = btn.querySelector(".mmx-hw-fab__dot");
+    if (dot) dot.dataset.status = fabStatus;
 }
 
 export function toggleH3WriterWindow(opts = {}) {
@@ -414,25 +218,23 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     const win = document.createElement("div");
     win.className = "mmx-hw";
-    win.tabIndex = -1;
+    win.setAttribute("role", "dialog");
+    win.setAttribute("aria-label", "H3 Prompt Writer");
+
     let rect = clampRect(loadWinPrefs());
     let shaded = false;
     let maximized = false;
     let preMaxRect = null;
 
     const applyRect = () => {
-        if (maximized) {
-            win.style.left = "8px";
-            win.style.top = "8px";
-            win.style.width = `${Math.max(720, (window.innerWidth || 1280) - 16)}px`;
-            win.style.height = shaded ? "auto" : `${Math.max(460, (window.innerHeight || 800) - 16)}px`;
-        } else {
-            rect = clampRect(rect);
-            win.style.left = `${rect.x}px`;
-            win.style.top = `${rect.y}px`;
-            win.style.width = `${rect.w}px`;
-            win.style.height = shaded ? "auto" : `${rect.h}px`;
-        }
+        win.classList.toggle("mmx-hw--full", maximized && !shaded);
+        win.classList.toggle("mmx-hw--shaded", shaded);
+        if (maximized && !shaded) return;
+        rect = clampRect(rect);
+        win.style.left = `${rect.x}px`;
+        win.style.top = `${rect.y}px`;
+        win.style.width = `${rect.w}px`;
+        win.style.height = shaded ? "auto" : `${rect.h}px`;
     };
     applyRect();
 
@@ -444,9 +246,18 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         target_id: "",
         target_widget: "",
         ref_source_id: "",
+        usingDefaultSize: false,
+        defaultSizeTarget: null,
+        copyMap: null,
         target: null,
         capture_id: "",
+        source: "graph",
         refs: [],
+        keyframes: [],
+        warnings: [],
+        pickedFiles: [],
+        mediaFilter: "all",
+        keyframe_error: "",
         video_samples: 12,
         brief: "",
         mode: "Replacement",
@@ -458,8 +269,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         base_url: "",
         api_key_env: "",
         media: "no_audio",
-        seconds: "",
-        ratio: "",
+        seconds: "6",
+        ratio: "16:9",
         vram_gb: "",
         options: {
             temperature: 0.7,
@@ -474,19 +285,26 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         job: null,
         last_prompt: "",
         last_negative: "",
+        prev_prompt_before_refine: "",
+        draftsByMode: {},
         audit: null,
         repaired: false,
         usage: null,
         dynamic_box_note: "",
         prompt_for_dynamic_box: "",
         modelsData: null,
+        keysStatus: {},
         assembleData: null,
         held: [],
+        queueRunning: 0,
         undo: null,
         error: null,
         lastAction: null,
         stopRequestedDuringQueue: false,
-        rightTab: "models",
+        rightView: "prompt",
+        modelDrawerOpen: false,
+        refineOpen: false,
+        dragPickedIdx: null,
     };
 
     const mPrefs = loadModelPrefs();
@@ -516,52 +334,104 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
     };
 
-    // Header
+    const highlighter = createPromptHighlighter(document, "mmx-hw-hl");
+
+    // ── Header ───────────────────────────────────────────────────────────────────────────
     const hdr = document.createElement("div");
     hdr.className = "mmx-hw__hdr";
+
     const hdrLeft = document.createElement("div");
     hdrLeft.className = "mmx-hw__hdr-left";
+    const brand = document.createElement("div");
+    brand.className = "mmx-hw__brand";
+    const brandMark = document.createElement("span");
+    brandMark.className = "mmx-hw__brand-mark";
+    brandMark.textContent = "H3";
     const titleEl = document.createElement("span");
     titleEl.className = "mmx-hw__title";
     titleEl.textContent = "H3 Prompt Writer";
+    brand.append(brandMark, titleEl);
+
+    const targetWrap = document.createElement("div");
+    targetWrap.className = "mmx-hw__target-wrap";
+    const syncDot = document.createElement("span");
+    syncDot.className = "mmx-hw__sync-dot";
+    syncDot.title = "Target widget sync status";
     const targetSel = document.createElement("select");
     targetSel.className = "mmx-hw__select";
-    targetSel.style.width = "190px";
+    targetSel.setAttribute("aria-label", "Target prompt box");
+    targetWrap.append(syncDot, targetSel);
+
     const btnPull = document.createElement("button");
     btnPull.type = "button";
-    btnPull.className = "mmx-hw__btn";
-    btnPull.textContent = "Pull from workflow";
-    const queuePill = document.createElement("span");
-    queuePill.className = "mmx-hw__pill";
-    queuePill.textContent = "idle";
-    hdrLeft.append(titleEl, targetSel, btnPull, queuePill);
+    btnPull.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnPull.textContent = "Pull workflow";
+    btnPull.title = "Read connected references and shot settings from the active workflow";
+    hdrLeft.append(brand, targetWrap, btnPull);
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "mmx-hw__hdr-right";
-    const heldPill = document.createElement("span");
-    heldPill.className = "mmx-hw__pill";
-    heldPill.style.display = "none";
-    const btnUnload = document.createElement("button");
-    btnUnload.type = "button";
-    btnUnload.className = "mmx-hw__btn";
-    btnUnload.textContent = "Unload";
-    btnUnload.style.display = "none";
     const btnShade = document.createElement("button");
     btnShade.type = "button";
-    btnShade.className = "mmx-hw__btn";
+    btnShade.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
     btnShade.textContent = "Shade";
     const btnMax = document.createElement("button");
     btnMax.type = "button";
-    btnMax.className = "mmx-hw__btn";
+    btnMax.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
     btnMax.textContent = "Max";
     const btnClose = document.createElement("button");
     btnClose.type = "button";
-    btnClose.className = "mmx-hw__btn";
-    btnClose.textContent = "Close";
-    hdrRight.append(heldPill, btnUnload, btnShade, btnMax, btnClose);
+    btnClose.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnClose.textContent = "×";
+    btnClose.setAttribute("aria-label", "Close");
+    btnClose.title = "Close (Esc)";
+    hdrRight.append(btnShade, btnMax, btnClose);
     hdr.append(hdrLeft, hdrRight);
 
-    // Error / fix banner
+    // ── Unified Sub-Toolbar: Mode Tabs (left) + Output Header (right) ────────────────────
+    const subBar = document.createElement("div");
+    subBar.className = "mmx-hw__subbar";
+    const modeBar = document.createElement("div");
+    modeBar.className = "mmx-hw__modes";
+    modeBar.setAttribute("role", "tablist");
+    const modeButtons = new Map();
+    for (const m of WRITER_MODES) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "mmx-hw__mode-tab";
+        b.setAttribute("role", "tab");
+        b.dataset.mode = m;
+        b.textContent = MODE_LABELS[m] || m;
+        b.setAttribute("aria-selected", String(m === state.mode));
+        b.onclick = () => switchMode(m);
+        modeButtons.set(m, b);
+        modeBar.appendChild(b);
+    }
+
+    const outBar = document.createElement("div");
+    outBar.className = "mmx-hw__out-bar";
+    const rightTitle = document.createElement("span");
+    rightTitle.className = "mmx-hw__kicker";
+    rightTitle.textContent = "Generated prompt";
+    const rightTabs = document.createElement("div");
+    rightTabs.className = "mmx-hw__seg";
+    const tabPromptBtn = document.createElement("button");
+    tabPromptBtn.type = "button";
+    tabPromptBtn.className = "mmx-hw__seg-btn";
+    tabPromptBtn.setAttribute("aria-pressed", "true");
+    tabPromptBtn.textContent = "Prompt";
+    const tabSeesBtn = document.createElement("button");
+    tabSeesBtn.type = "button";
+    tabSeesBtn.className = "mmx-hw__seg-btn";
+    tabSeesBtn.setAttribute("aria-pressed", "false");
+    tabSeesBtn.textContent = "What model sees";
+    rightTabs.append(tabPromptBtn, tabSeesBtn);
+    outBar.append(rightTitle, rightTabs);
+    subBar.append(modeBar, outBar);
+
+    // ── Error / Warning Stack ────────────────────────────────────────────────────────────
+    const bannerStack = document.createElement("div");
+    bannerStack.className = "mmx-hw__banner-stack";
     const errBar = document.createElement("div");
     errBar.className = "mmx-hw__err";
     errBar.style.display = "none";
@@ -570,36 +440,597 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     const errActions = document.createElement("div");
     errActions.className = "mmx-hw__err-actions";
     errBar.append(errMsg, errActions);
+    bannerStack.appendChild(errBar);
 
-    // 3-column body
+    // ── 2-Pane Workbench ─────────────────────────────────────────────────────────────────
     const body = document.createElement("div");
     body.className = "mmx-hw__body";
 
-    const colLeft = document.createElement("div");
-    colLeft.className = "mmx-hw__col";
-    const colMid = document.createElement("div");
-    colMid.className = "mmx-hw__col";
-    const colRight = document.createElement("div");
-    colRight.className = "mmx-hw__col";
-    body.append(colLeft, colMid, colRight);
+    const paneLeft = document.createElement("div");
+    paneLeft.className = "mmx-hw__pane mmx-hw__pane--left";
+    const paneRight = document.createElement("div");
+    paneRight.className = "mmx-hw__pane mmx-hw__pane--right";
+    body.append(paneLeft, paneRight);
+
+    // ── Left Pane: Media Cards + Controls + Brief + Collapsible Model Row ────────────────
+    const mediaSecHdr = document.createElement("div");
+    mediaSecHdr.className = "mmx-hw__sec-hdr";
+    const mediaTitles = document.createElement("div");
+    const mediaKicker = document.createElement("div");
+    mediaKicker.className = "mmx-hw__kicker";
+    mediaKicker.textContent = "Media";
+    const mediaHeading = document.createElement("div");
+    mediaHeading.className = "mmx-hw__heading";
+    mediaHeading.textContent = "Images, video & audio";
+    mediaTitles.append(mediaKicker, mediaHeading);
+
+    const mediaRightTools = document.createElement("div");
+    mediaRightTools.className = "mmx-hw__row";
+    const btnPrep = document.createElement("button");
+    btnPrep.type = "button";
+    btnPrep.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--accent-soft";
+    btnPrep.textContent = "Prepare";
+    const btnPrepCancel = document.createElement("button");
+    btnPrepCancel.type = "button";
+    btnPrepCancel.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--danger";
+    btnPrepCancel.textContent = "Cancel";
+    btnPrepCancel.style.display = "none";
+    const btnClearMedia = document.createElement("button");
+    btnClearMedia.type = "button";
+    btnClearMedia.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnClearMedia.textContent = "Clear";
+    mediaRightTools.append(btnPrep, btnPrepCancel, btnClearMedia);
+    mediaSecHdr.append(mediaTitles, mediaRightTools);
+
+    const shotInfo = document.createElement("div");
+    shotInfo.className = "mmx-hw__subcopy";
+    shotInfo.textContent = "Pull from workflow or drop files below.";
+
+    const mediaFilters = document.createElement("div");
+    mediaFilters.className = "mmx-hw__media-filters";
+
+    const kfWarn = document.createElement("div");
+    kfWarn.className = "mmx-hw__note";
+    kfWarn.style.display = "none";
+
+    const warningsWrap = document.createElement("div");
+    warningsWrap.style.display = "none";
+    warningsWrap.style.flexDirection = "column";
+    warningsWrap.style.gap = "4px";
+
+    const mediaGrid = document.createElement("div");
+    mediaGrid.className = "mmx-hw__media-grid";
+
+    const keyframesWrap = document.createElement("div");
+    keyframesWrap.style.display = "none";
+    keyframesWrap.style.flexDirection = "column";
+    keyframesWrap.style.gap = "6px";
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.multiple = true;
+    fileInput.accept = "image/*,video/*,audio/*,.exr,.dpx";
+    fileInput.style.display = "none";
+
+    // Duration slider + Aspect ratio popover
+    const controlsGrid = document.createElement("div");
+    controlsGrid.className = "mmx-hw__controls-grid";
+
+    const durField = document.createElement("div");
+    durField.className = "mmx-hw__field";
+    const durTop = document.createElement("div");
+    durTop.className = "mmx-hw__field-top";
+    const durLbl = document.createElement("span");
+    durLbl.className = "mmx-hw__kicker";
+    durLbl.textContent = "Duration";
+    const durOut = document.createElement("span");
+    durOut.className = "mmx-hw__subcopy";
+    durOut.textContent = `${state.seconds || 6} seconds`;
+    durTop.append(durLbl, durOut);
+    const durBox = document.createElement("div");
+    durBox.className = "mmx-hw__slider-box";
+    const durRange = document.createElement("input");
+    durRange.type = "range";
+    durRange.className = "mmx-hw__range";
+    durRange.min = "1";
+    durRange.max = "15";
+    durRange.step = "1";
+    durRange.value = String(Math.max(1, Math.min(15, Number(state.seconds) || 6)));
+    const syncDurTrack = () => {
+        const v = Number(durRange.value) || 6;
+        const pct = ((v - 1) / 14) * 100;
+        durRange.style.setProperty("--mmx-range-pct", `${pct.toFixed(1)}%`);
+        durOut.textContent = `${v} seconds`;
+    };
+    syncDurTrack();
+    durRange.oninput = () => {
+        state.seconds = String(durRange.value);
+        syncDurTrack();
+    };
+    durBox.appendChild(durRange);
+    durField.append(durTop, durBox);
+
+    const ratioField = document.createElement("div");
+    ratioField.className = "mmx-hw__field mmx-hw__choice";
+    const ratioLbl = document.createElement("span");
+    ratioLbl.className = "mmx-hw__kicker";
+    ratioLbl.textContent = "Aspect ratio";
+    const ratioBtn = document.createElement("button");
+    ratioBtn.type = "button";
+    ratioBtn.className = "mmx-hw__choice-btn";
+    ratioBtn.setAttribute("aria-expanded", "false");
+    const ratioValB = document.createElement("strong");
+    const ratioDescEm = document.createElement("em");
+    const ratioCaret = document.createElement("span");
+    ratioCaret.textContent = "▾";
+    ratioBtn.append(ratioValB, ratioDescEm, ratioCaret);
+    const ratioMenu = document.createElement("div");
+    ratioMenu.className = "mmx-hw__popover";
+    ratioMenu.hidden = true;
+    const syncRatioBtn = () => {
+        const hit = ASPECT_OPTIONS.find(([v]) => v === state.ratio) || ASPECT_OPTIONS[0];
+        ratioValB.textContent = hit[0];
+        ratioDescEm.textContent = hit[1];
+        for (const item of ratioMenu.querySelectorAll(".mmx-hw__popover-item")) {
+            item.setAttribute("aria-pressed", String(item.dataset.ratio === hit[0]));
+        }
+    };
+    for (const [val, desc] of ASPECT_OPTIONS) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "mmx-hw__popover-item";
+        item.dataset.ratio = val;
+        const b = document.createElement("strong");
+        b.textContent = val;
+        const em = document.createElement("em");
+        em.textContent = desc;
+        item.append(b, em);
+        item.onclick = () => {
+            state.ratio = val;
+            ratioMenu.hidden = true;
+            ratioBtn.setAttribute("aria-expanded", "false");
+            syncRatioBtn();
+        };
+        ratioMenu.appendChild(item);
+    }
+    ratioBtn.onclick = () => {
+        ratioMenu.hidden = !ratioMenu.hidden;
+        ratioBtn.setAttribute("aria-expanded", String(!ratioMenu.hidden));
+    };
+    syncRatioBtn();
+    ratioField.append(ratioLbl, ratioBtn, ratioMenu);
+    controlsGrid.append(durField, ratioField);
+
+    // Creative Brief + Counter
+    const briefField = document.createElement("div");
+    briefField.className = "mmx-hw__field";
+    const briefTop = document.createElement("div");
+    briefTop.className = "mmx-hw__field-top";
+    const briefKicker = document.createElement("span");
+    briefKicker.className = "mmx-hw__kicker";
+    briefKicker.textContent = "Creative brief";
+    const briefCount = document.createElement("span");
+    briefCount.className = "mmx-hw__subcopy";
+    briefTop.append(briefKicker, briefCount);
+    const briefTa = document.createElement("textarea");
+    briefTa.className = "mmx-hw__ta";
+    briefTa.rows = 3;
+    briefTa.placeholder = "Describe what should happen in the video (e.g. Give <Subject 1> the simian mouth of <Picture 1> while preserving <Video 1> performance).";
+    briefTa.value = state.brief;
+    const syncBriefCount = () => {
+        briefCount.textContent = `${briefTa.value.length.toLocaleString()} / 2,000`;
+    };
+    syncBriefCount();
+    briefTa.oninput = () => {
+        state.brief = briefTa.value;
+        syncBriefCount();
+        persistMeta();
+    };
+    briefField.append(briefTop, briefTa);
+
+    // Collapsible Extra Prompt Options (Trigger, Negative, Video Samples)
+    const extraDetails = document.createElement("details");
+    extraDetails.className = "mmx-hw__details";
+    const extraSum = document.createElement("summary");
+    extraSum.textContent = "Trigger line, negative prompt & sampling";
+    const extraBody = document.createElement("div");
+    extraBody.style.display = "flex";
+    extraBody.style.flexDirection = "column";
+    extraBody.style.gap = "7px";
+
+    const trigInp = document.createElement("input");
+    trigInp.type = "text";
+    trigInp.className = "mmx-hw__input";
+    trigInp.placeholder = "Trigger line (e.g. FaceSwap)";
+    trigInp.value = state.trigger_line;
+    trigInp.oninput = () => { state.trigger_line = trigInp.value; persistMeta(); };
+
+    const negTa = document.createElement("textarea");
+    negTa.className = "mmx-hw__ta";
+    negTa.rows = 2;
+    negTa.style.minHeight = "48px";
+    negTa.placeholder = "Negative prompt (optional)";
+    negTa.value = state.negative;
+    negTa.oninput = () => { state.negative = negTa.value; };
+
+    const samplesRow = document.createElement("div");
+    samplesRow.className = "mmx-hw__row";
+    const samplesLbl = document.createElement("span");
+    samplesLbl.className = "mmx-hw__subcopy";
+    samplesLbl.textContent = "Video keyframes sampled:";
+    const samplesInp = document.createElement("input");
+    samplesInp.type = "number";
+    samplesInp.min = "2";
+    samplesInp.max = "24";
+    samplesInp.className = "mmx-hw__input";
+    samplesInp.style.width = "64px";
+    samplesInp.value = String(state.video_samples);
+    samplesInp.onchange = () => {
+        state.video_samples = Math.max(2, Math.min(24, Math.round(Number(samplesInp.value) || 12)));
+        samplesInp.value = String(state.video_samples);
+    };
+    samplesRow.append(samplesLbl, samplesInp);
+    extraBody.append(trigInp, negTa, samplesRow);
+    extraDetails.append(extraSum, extraBody);
+
+    // Compact 1-row Collapsible Model & GPU Card
+    const modelCard = document.createElement("div");
+    modelCard.className = "mmx-hw__model-card";
+    const modelRowBtn = document.createElement("button");
+    modelRowBtn.type = "button";
+    modelRowBtn.className = "mmx-hw__model-row";
+    modelRowBtn.setAttribute("aria-expanded", "false");
+    const modelRowMain = document.createElement("div");
+    modelRowMain.className = "mmx-hw__model-row-main";
+    const modelRowSub = document.createElement("span");
+    modelRowSub.className = "mmx-hw__model-row-sub";
+    const modelRowName = document.createElement("span");
+    modelRowName.className = "mmx-hw__model-row-name";
+    modelRowMain.append(modelRowSub, modelRowName);
+    const modelRowRight = document.createElement("div");
+    modelRowRight.className = "mmx-hw__row";
+    const privacyPill = document.createElement("span");
+    privacyPill.className = "mmx-hw__pill";
+    const modelChevron = document.createElement("span");
+    modelChevron.textContent = "▾";
+    modelRowRight.append(privacyPill, modelChevron);
+    modelRowBtn.append(modelRowMain, modelRowRight);
+
+    const modelDrawer = document.createElement("div");
+    modelDrawer.className = "mmx-hw__model-drawer";
+    modelDrawer.hidden = true;
+
+    const provSel = document.createElement("select");
+    provSel.className = "mmx-hw__select";
+    provSel.style.maxWidth = "none";
+    for (const p of WRITER_PROVIDERS) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.label;
+        provSel.appendChild(opt);
+    }
+    provSel.value = state.provider;
+    provSel.onchange = () => {
+        state.provider = provSel.value;
+        saveModelPrefs(state);
+        syncRelevantControls();
+        renderModelSummary();
+        renderFooterState();
+    };
+
+    const modelInp = document.createElement("input");
+    modelInp.type = "text";
+    modelInp.className = "mmx-hw__input";
+    modelInp.placeholder = "Model ID (blank = server default)";
+    modelInp.value = state.model;
+    modelInp.oninput = () => {
+        state.model = modelInp.value.trim();
+        saveModelPrefs(state);
+        renderModelSummary();
+    };
+
+    const baseInp = document.createElement("input");
+    baseInp.type = "text";
+    baseInp.className = "mmx-hw__input";
+    baseInp.placeholder = "Server URL (blank = default)";
+    baseInp.value = state.base_url;
+    baseInp.oninput = () => { state.base_url = baseInp.value.trim(); saveModelPrefs(state); };
+
+    const keyEnvWrap = document.createElement("div");
+    keyEnvWrap.style.display = "flex";
+    keyEnvWrap.style.flexDirection = "column";
+    keyEnvWrap.style.gap = "5px";
+    const keyEnvInp = document.createElement("input");
+    keyEnvInp.type = "text";
+    keyEnvInp.className = "mmx-hw__input";
+    keyEnvInp.placeholder = "API key env var NAME (e.g. OPENAI_API_KEY)";
+    keyEnvInp.value = state.api_key_env;
+    keyEnvInp.oninput = () => {
+        const val = keyEnvInp.value.trim();
+        if (val && isLikelySecretKey(val)) {
+            keyEnvInp.value = "";
+            state.api_key_env = "";
+            setError({ message: "Do not paste a raw API key here — enter the environment variable NAME (e.g. OPENAI_API_KEY)." });
+            return;
+        }
+        state.api_key_env = val;
+    };
+    const keysChipsRow = document.createElement("div");
+    keysChipsRow.className = "mmx-hw__keys-row";
+    keyEnvWrap.append(keyEnvInp, keysChipsRow);
+
+    const mediaSel = document.createElement("select");
+    mediaSel.className = "mmx-hw__select";
+    mediaSel.style.maxWidth = "none";
+    for (const m of WRITER_MEDIA_OPTIONS) {
+        const o = document.createElement("option");
+        o.value = m.id;
+        o.textContent = m.label;
+        mediaSel.appendChild(o);
+    }
+    mediaSel.value = state.media;
+    mediaSel.onchange = () => { state.media = mediaSel.value; };
+
+    const gpuRow = document.createElement("div");
+    gpuRow.className = "mmx-hw__row";
+    const vramInp = document.createElement("input");
+    vramInp.type = "number";
+    vramInp.min = "0";
+    vramInp.max = "2000";
+    vramInp.step = "1";
+    vramInp.className = "mmx-hw__input";
+    vramInp.style.width = "88px";
+    vramInp.placeholder = "VRAM GB";
+    vramInp.value = state.vram_gb;
+    vramInp.onchange = () => { state.vram_gb = vramInp.value.trim(); fetchModels(); };
+    const btnRefreshModels = document.createElement("button");
+    btnRefreshModels.type = "button";
+    btnRefreshModels.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnRefreshModels.textContent = "Refresh GPU / Models";
+    btnRefreshModels.onclick = () => fetchModels();
+    gpuRow.append(vramInp, btnRefreshModels);
+
+    const gpuBox = document.createElement("div");
+    gpuBox.className = "mmx-hw__gpu-box";
+    gpuBox.textContent = "Checking local GPU & Ollama…";
+
+    // Sampling options collapsible
+    const optsDetails = document.createElement("details");
+    optsDetails.className = "mmx-hw__details";
+    const optsSum = document.createElement("summary");
+    optsSum.textContent = "Sampling options (temperature, max tokens, unload)";
+    const optsGrid = document.createElement("div");
+    optsGrid.style.display = "grid";
+    optsGrid.style.gridTemplateColumns = "1fr 1fr";
+    optsGrid.style.gap = "6px";
+    const mkNum = (lbl, key, min, max, step) => {
+        const w = document.createElement("label");
+        w.className = "mmx-hw__field";
+        const s = document.createElement("span");
+        s.className = "mmx-hw__subcopy";
+        s.textContent = lbl;
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.className = "mmx-hw__input";
+        inp.min = String(min);
+        inp.max = String(max);
+        inp.step = String(step);
+        inp.value = String(state.options[key]);
+        inp.onchange = () => { state.options[key] = Number(inp.value); };
+        w.append(s, inp);
+        return w;
+    };
+    const mkChk = (lbl, key) => {
+        const w = document.createElement("label");
+        w.className = "mmx-hw__row";
+        w.style.fontSize = "11px";
+        const c = document.createElement("input");
+        c.type = "checkbox";
+        c.checked = Boolean(state.options[key]);
+        c.onchange = () => { state.options[key] = c.checked; };
+        w.append(c, document.createTextNode(lbl));
+        return w;
+    };
+    optsGrid.append(
+        mkNum("Temperature", "temperature", 0, 2, 0.05),
+        mkNum("Max tokens", "max_tokens", 256, 16384, 128),
+        mkNum("Seed", "seed", 0, 2147483647, 1),
+        mkNum("Timeout (s)", "timeout_s", 5, 1800, 10),
+        mkChk("Repair invalid output", "repair"),
+        mkChk("Unload Ollama after", "unload_after"),
+        mkChk("Free ComfyUI VRAM first", "free_vram_first"),
+    );
+    optsDetails.append(optsSum, optsGrid);
+
+    modelDrawer.append(provSel, modelInp, baseInp, keyEnvWrap, mediaSel, gpuRow, gpuBox, optsDetails);
+    modelCard.append(modelRowBtn, modelDrawer);
+
+    const toggleModelDrawer = (forceOpen = null) => {
+        state.modelDrawerOpen = forceOpen === null ? !state.modelDrawerOpen : Boolean(forceOpen);
+        modelDrawer.hidden = !state.modelDrawerOpen;
+        modelRowBtn.setAttribute("aria-expanded", String(state.modelDrawerOpen));
+        modelChevron.textContent = state.modelDrawerOpen ? "▴" : "▾";
+        if (state.modelDrawerOpen) {
+            fetchKeys();
+            if (!state.modelsData) fetchModels();
+        }
+    };
+    modelRowBtn.onclick = () => toggleModelDrawer();
+
+    paneLeft.append(
+        mediaSecHdr,
+        shotInfo,
+        mediaFilters,
+        kfWarn,
+        warningsWrap,
+        mediaGrid,
+        keyframesWrap,
+        fileInput,
+        controlsGrid,
+        briefField,
+        extraDetails,
+        modelCard,
+    );
+
+    // ── Right Pane: Highlighted Prompt Studio + Insert Chips + Hover-Peek + Refine ───────
+    const chipsBar = document.createElement("div");
+    chipsBar.className = "mmx-hw__chips-bar";
+    chipsBar.style.display = "none";
+
+    const editorWrap = document.createElement("div");
+    editorWrap.className = "mmx-hw__editor-wrap";
+    const editorMirror = document.createElement("div");
+    editorMirror.className = "mmx-hw__editor-mirror";
+    editorMirror.setAttribute("aria-hidden", "true");
+    const promptTa = document.createElement("textarea");
+    promptTa.className = "mmx-hw__editor-ta";
+    promptTa.spellcheck = false;
+    promptTa.placeholder = "Generated MiniMax H3 prompt appears here. Fully editable with live syntax highlights — Apply writes to your selected target node.";
+    promptTa.value = state.last_prompt;
+
+    const peekCard = document.createElement("div");
+    peekCard.className = "mmx-hw__peek";
+    peekCard.hidden = true;
+    const peekImg = document.createElement("img");
+    peekImg.alt = "";
+    const peekCopy = document.createElement("div");
+    peekCopy.className = "mmx-hw__peek-copy";
+    const peekTag = document.createElement("strong");
+    const peekMeta = document.createElement("span");
+    peekCopy.append(peekTag, peekMeta);
+    peekCard.append(peekImg, peekCopy);
+
+    editorWrap.append(editorMirror, promptTa, peekCard);
+
+    const seesPane = document.createElement("div");
+    seesPane.className = "mmx-hw__sees-pane";
+    seesPane.hidden = true;
+    seesPane.textContent = "Click 'What model sees' to inspect the exact system/user payload sent to the prompt model.";
+
+    const metaStrip = document.createElement("div");
+    metaStrip.className = "mmx-hw__meta-strip";
+    const metaCounts = document.createElement("span");
+    const auditStrip = document.createElement("div");
+    auditStrip.className = "mmx-hw__row";
+    metaStrip.append(metaCounts, auditStrip);
+
+    const dynNote = document.createElement("div");
+    dynNote.className = "mmx-hw__note";
+    dynNote.style.display = "none";
+
+    // Inline Refine bar + Restore before Refine
+    const refineControlsRow = document.createElement("div");
+    refineControlsRow.className = "mmx-hw__row";
+    refineControlsRow.style.justifyContent = "space-between";
+    const refineLeft = document.createElement("div");
+    refineLeft.className = "mmx-hw__row";
+    const btnToggleRefine = document.createElement("button");
+    btnToggleRefine.type = "button";
+    btnToggleRefine.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnToggleRefine.textContent = "Refine";
+    const btnRestoreRefine = document.createElement("button");
+    btnRestoreRefine.type = "button";
+    btnRestoreRefine.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnRestoreRefine.textContent = "Restore previous";
+    btnRestoreRefine.style.display = "none";
+    const applyStatus = document.createElement("span");
+    applyStatus.className = "mmx-hw__pill";
+    applyStatus.style.display = "none";
+    refineLeft.append(btnToggleRefine, btnRestoreRefine, applyStatus);
+
+    const refineRight = document.createElement("div");
+    refineRight.className = "mmx-hw__row";
+    const btnCopyP = document.createElement("button");
+    btnCopyP.type = "button";
+    btnCopyP.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnCopyP.textContent = "Copy prompt";
+    const btnCopyN = document.createElement("button");
+    btnCopyN.type = "button";
+    btnCopyN.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+    btnCopyN.textContent = "Copy negative";
+    refineRight.append(btnCopyP, btnCopyN);
+    refineControlsRow.append(refineLeft, refineRight);
+
+    const refineBar = document.createElement("div");
+    refineBar.className = "mmx-hw__refine-bar";
+    refineBar.hidden = true;
+    const refineInp = document.createElement("input");
+    refineInp.type = "text";
+    refineInp.className = "mmx-hw__input";
+    refineInp.style.flex = "1 1 auto";
+    refineInp.placeholder = "Refine instruction (e.g. Keep lips closed on quiet frames, remove wet highlights.)";
+    const btnRefineGo = document.createElement("button");
+    btnRefineGo.type = "button";
+    btnRefineGo.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--accent-soft";
+    btnRefineGo.textContent = "Apply refine";
+    refineBar.append(refineInp, btnRefineGo);
+
+    paneRight.append(chipsBar, editorWrap, seesPane, metaStrip, dynNote, refineControlsRow, refineBar);
+
+    // ── Footer Bar ───────────────────────────────────────────────────────────────────────
+    const ftr = document.createElement("div");
+    ftr.className = "mmx-hw__ftr";
+    const ftrLeft = document.createElement("div");
+    ftrLeft.className = "mmx-hw__ftr-left";
+    const btnUnload = document.createElement("button");
+    btnUnload.type = "button";
+    btnUnload.className = "mmx-hw__btn mmx-hw__btn--sm";
+    btnUnload.textContent = "Unload Ollama";
+    btnUnload.style.display = "none";
+    const queuePill = document.createElement("span");
+    queuePill.className = "mmx-hw__pill";
+    queuePill.textContent = "Ready";
+    const lanePill = document.createElement("span");
+    lanePill.className = "mmx-hw__pill";
+    lanePill.style.display = "none";
+    ftrLeft.append(btnUnload, queuePill, lanePill);
+
+    const ftrRight = document.createElement("div");
+    ftrRight.className = "mmx-hw__ftr-right";
+    const btnUndo = document.createElement("button");
+    btnUndo.type = "button";
+    btnUndo.className = "mmx-hw__btn mmx-hw__btn--ghost";
+    btnUndo.dataset.action = "undo";
+    btnUndo.textContent = "Undo";
+    btnUndo.disabled = true;
+    btnUndo.style.display = "none";
+    const btnApply = document.createElement("button");
+    btnApply.type = "button";
+    btnApply.className = "mmx-hw__btn mmx-hw__btn--accent-soft";
+    btnApply.dataset.action = "apply";
+    btnApply.textContent = "Apply";
+    const btnGenerate = document.createElement("button");
+    btnGenerate.type = "button";
+    btnGenerate.className = "mmx-hw__btn mmx-hw__btn--primary";
+    btnGenerate.dataset.action = "generate";
+    btnGenerate.textContent = "Generate prompt";
+    ftrRight.append(btnUndo, btnApply, btnGenerate);
+    ftr.append(ftrLeft, ftrRight);
 
     const resizeHandle = document.createElement("div");
     resizeHandle.className = "mmx-hw__resize";
 
-    win.append(hdr, errBar, body, resizeHandle);
+    win.append(hdr, subBar, bannerStack, body, ftr, resizeHandle);
+
+    // Prevent canvas shortcuts while interacting inside window
     win.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
     win.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+            if (!ratioMenu.hidden) {
+                ratioMenu.hidden = true;
+                ratioBtn.setAttribute("aria-expanded", "false");
+                e.stopPropagation();
+                return;
+            }
             e.preventDefault();
             e.stopPropagation();
             close();
             return;
         }
-        // Prevent graph shortcuts (e.g. Delete/Backspace) while typing inside the window
         e.stopPropagation();
     });
 
-    // Dragging & resizing
+    // Drag & Resize
     hdr.addEventListener("pointerdown", (e) => {
         if (e.target.closest("button,select,input")) return;
         if (maximized) return;
@@ -642,8 +1073,6 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
 
     btnShade.onclick = () => {
         shaded = !shaded;
-        body.style.display = shaded ? "none" : "grid";
-        win.classList.toggle("mmx-hw--shaded", shaded);
         btnShade.textContent = shaded ? "Unshade" : "Shade";
         applyRect();
     };
@@ -655,357 +1084,181 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         applyRect();
     };
 
-    // Left column elements
-    const leftHdr = document.createElement("div");
-    leftHdr.className = "mmx-hw__sec-hdr";
-    const leftTitle = document.createElement("span");
-    leftTitle.textContent = "References";
-    const samplesWrap = document.createElement("label");
-    samplesWrap.className = "mmx-hw__row";
-    samplesWrap.textContent = "Samples ";
-    const samplesInp = document.createElement("input");
-    samplesInp.type = "number";
-    samplesInp.min = "2";
-    samplesInp.max = "24";
-    samplesInp.className = "mmx-hw__input";
-    samplesInp.style.width = "52px";
-    samplesInp.value = String(state.video_samples);
-    samplesInp.onchange = () => {
-        state.video_samples = Math.max(2, Math.min(24, Math.round(Number(samplesInp.value) || 12)));
-        samplesInp.value = String(state.video_samples);
-    };
-    samplesWrap.appendChild(samplesInp);
-    leftHdr.append(leftTitle, samplesWrap);
-
-    const shotInfo = document.createElement("div");
-    shotInfo.className = "mmx-hw__pill";
-    shotInfo.style.whiteSpace = "normal";
-    shotInfo.textContent = "Click Pull from workflow to read Ref2VA.";
-
-    const prepRow = document.createElement("div");
-    prepRow.className = "mmx-hw__row";
-    const btnPrep = document.createElement("button");
-    btnPrep.type = "button";
-    btnPrep.className = "mmx-hw__btn mmx-hw__btn--primary";
-    btnPrep.textContent = "Prepare references";
-    const btnPrepCancel = document.createElement("button");
-    btnPrepCancel.type = "button";
-    btnPrepCancel.className = "mmx-hw__btn mmx-hw__btn--danger";
-    btnPrepCancel.textContent = "Cancel prep";
-    btnPrepCancel.style.display = "none";
-    prepRow.append(btnPrep, btnPrepCancel);
-
-    const refsList = document.createElement("div");
-    refsList.style.display = "flex";
-    refsList.style.flexDirection = "column";
-    refsList.style.gap = "6px";
-    colLeft.append(leftHdr, shotInfo, prepRow, refsList);
-
-    // Middle column elements
-    const midTop = document.createElement("div");
-    midTop.className = "mmx-hw__row";
-    const modeSel = document.createElement("select");
-    modeSel.className = "mmx-hw__select";
-    modeSel.style.width = "130px";
-    for (const m of WRITER_MODES) {
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = m;
-        modeSel.appendChild(opt);
+    // ── Highlighting + Scroll Sync + Hover-Peek ──────────────────────────────────────────
+    function syncEditorHighlights() {
+        highlighter.paint(editorMirror, promptTa.value, "official");
+        editorMirror.scrollTop = promptTa.scrollTop;
+        editorMirror.scrollLeft = promptTa.scrollLeft;
+        metaCounts.textContent = formatCountMeta(promptTa.value, state.usage);
+        syncApplyAndSyncDot();
     }
-    modeSel.value = state.mode;
-    modeSel.onchange = () => { state.mode = modeSel.value; persistMeta(); };
 
-    const trigInp = document.createElement("input");
-    trigInp.type = "text";
-    trigInp.className = "mmx-hw__input";
-    trigInp.style.flex = "1 1 120px";
-    trigInp.placeholder = "trigger_line (e.g. FaceSwap)";
-    trigInp.value = state.trigger_line;
-    trigInp.oninput = () => { state.trigger_line = trigInp.value; persistMeta(); };
-    midTop.append(modeSel, trigInp);
-
-    const briefFld = document.createElement("label");
-    briefFld.className = "mmx-hw__field";
-    briefFld.textContent = "Brief";
-    const briefTa = document.createElement("textarea");
-    briefTa.className = "mmx-hw__textarea";
-    briefTa.placeholder = "Describe the edit, e.g. Give the man the simian mouth of <Picture 1>.";
-    briefTa.value = state.brief;
-    briefTa.oninput = () => { state.brief = briefTa.value; persistMeta(); };
-    briefFld.appendChild(briefTa);
-
-    const negDetails = document.createElement("details");
-    const negSum = document.createElement("summary");
-    negSum.style.cursor = "pointer";
-    negSum.style.fontSize = "11px";
-    negSum.style.color = "var(--cu-ink-soft)";
-    negSum.textContent = "Negative prompt (optional)";
-    const negTa = document.createElement("textarea");
-    negTa.className = "mmx-hw__textarea";
-    negTa.style.minHeight = "44px";
-    negTa.value = state.negative;
-    negTa.oninput = () => { state.negative = negTa.value; };
-    negDetails.append(negSum, negTa);
-
-    const actionRow = document.createElement("div");
-    actionRow.className = "mmx-hw__row";
-    const btnWrite = document.createElement("button");
-    btnWrite.type = "button";
-    btnWrite.className = "mmx-hw__btn mmx-hw__btn--primary";
-    btnWrite.textContent = "Write";
-    const btnStop = document.createElement("button");
-    btnStop.type = "button";
-    btnStop.className = "mmx-hw__btn mmx-hw__btn--danger";
-    btnStop.textContent = "Stop";
-    btnStop.style.display = "none";
-    const btnSee = document.createElement("button");
-    btnSee.type = "button";
-    btnSee.className = "mmx-hw__btn";
-    btnSee.textContent = "What model sees";
-    const draftPill = document.createElement("span");
-    draftPill.className = "mmx-hw__pill";
-    draftPill.style.display = "none";
-    actionRow.append(btnWrite, btnStop, btnSee, draftPill);
-
-    const promptTa = document.createElement("textarea");
-    promptTa.className = "mmx-hw__textarea mmx-hw__textarea--prompt";
-    promptTa.placeholder = "Generated prompt streams here...";
-    promptTa.value = state.last_prompt;
-    const syncApplyButtons = () => {
-        const empty = !promptTa.value.trim();
-        btnApply.disabled = empty;
-        btnCopyP.disabled = empty;
-    };
-    promptTa.oninput = () => { state.last_prompt = promptTa.value; syncApplyButtons(); persistMeta(); };
-
-    const auditStrip = document.createElement("div");
-    auditStrip.className = "mmx-hw__row";
-    const dynNote = document.createElement("div");
-    dynNote.className = "mmx-hw__note";
-    dynNote.style.display = "none";
-
-    const refineRow = document.createElement("div");
-    refineRow.className = "mmx-hw__row";
-    const refineInp = document.createElement("input");
-    refineInp.type = "text";
-    refineInp.className = "mmx-hw__input";
-    refineInp.style.flex = "1 1 160px";
-    refineInp.placeholder = "Refine instruction (e.g. Make the lips darker.)";
-    const btnRefine = document.createElement("button");
-    btnRefine.type = "button";
-    btnRefine.className = "mmx-hw__btn";
-    btnRefine.textContent = "Refine";
-    refineRow.append(refineInp, btnRefine);
-
-    const applyRow = document.createElement("div");
-    applyRow.className = "mmx-hw__row";
-    const btnApply = document.createElement("button");
-    btnApply.type = "button";
-    btnApply.className = "mmx-hw__btn mmx-hw__btn--primary";
-    btnApply.textContent = "Apply";
-    const btnUndo = document.createElement("button");
-    btnUndo.type = "button";
-    btnUndo.className = "mmx-hw__btn";
-    btnUndo.textContent = "Undo";
-    btnUndo.disabled = true;
-    const btnCopyP = document.createElement("button");
-    btnCopyP.type = "button";
-    btnCopyP.className = "mmx-hw__btn";
-    btnCopyP.textContent = "Copy Prompt";
-    const btnCopyN = document.createElement("button");
-    btnCopyN.type = "button";
-    btnCopyN.className = "mmx-hw__btn";
-    btnCopyN.textContent = "Copy Negative";
-    const applyStatus = document.createElement("span");
-    applyStatus.className = "mmx-hw__pill";
-    applyStatus.style.display = "none";
-    applyRow.append(btnApply, btnUndo, btnCopyP, btnCopyN, applyStatus);
-    syncApplyButtons();
-
-    colMid.append(midTop, briefFld, negDetails, actionRow, promptTa, auditStrip, dynNote, refineRow, applyRow);
-
-    // Right column: tabs + privacy pill
-    const rightHdr = document.createElement("div");
-    rightHdr.className = "mmx-hw__row";
-    rightHdr.style.justifyContent = "space-between";
-    const tabs = document.createElement("div");
-    tabs.className = "mmx-hw__tabs";
-    const tabModels = document.createElement("button");
-    tabModels.type = "button";
-    tabModels.className = "mmx-hw__tab";
-    tabModels.textContent = "Models & GPU";
-    const tabSees = document.createElement("button");
-    tabSees.type = "button";
-    tabSees.className = "mmx-hw__tab";
-    tabSees.textContent = "What model sees";
-    tabs.append(tabModels, tabSees);
-    const privacyPill = document.createElement("span");
-    privacyPill.className = "mmx-hw__pill";
-    privacyPill.textContent = "Local only";
-    rightHdr.append(tabs, privacyPill);
-
-    const modelsPane = document.createElement("div");
-    modelsPane.style.display = "flex";
-    modelsPane.style.flexDirection = "column";
-    modelsPane.style.gap = "6px";
-
-    const seesPane = document.createElement("div");
-    seesPane.style.display = "none";
-    seesPane.style.flexDirection = "column";
-    seesPane.style.gap = "6px";
-
-    colRight.append(rightHdr, modelsPane, seesPane);
-
-    // Models pane controls
-    const provSel = document.createElement("select");
-    provSel.className = "mmx-hw__select";
-    for (const p of WRITER_PROVIDERS) {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = p.label;
-        provSel.appendChild(opt);
-    }
-    provSel.value = state.provider;
-    provSel.onchange = () => {
-        state.provider = provSel.value;
-        saveModelPrefs(state);
-        syncRelevantControls();
-    };
-
-    const modelInp = document.createElement("input");
-    modelInp.type = "text";
-    modelInp.className = "mmx-hw__input";
-    modelInp.placeholder = "model (blank = server default)";
-    modelInp.value = state.model;
-    modelInp.oninput = () => { state.model = modelInp.value.trim(); saveModelPrefs(state); };
-
-    const baseInp = document.createElement("input");
-    baseInp.type = "text";
-    baseInp.className = "mmx-hw__input";
-    baseInp.placeholder = "base_url (blank = default)";
-    baseInp.value = state.base_url;
-    baseInp.oninput = () => { state.base_url = baseInp.value.trim(); saveModelPrefs(state); };
-
-    const keyEnvInp = document.createElement("input");
-    keyEnvInp.type = "text";
-    keyEnvInp.className = "mmx-hw__input";
-    keyEnvInp.placeholder = "api_key_env (env var NAME only, e.g. OPENAI_API_KEY)";
-    keyEnvInp.value = state.api_key_env;
-    keyEnvInp.oninput = () => {
-        const val = keyEnvInp.value.trim();
-        if (val && isLikelySecretKey(val)) {
-            keyEnvInp.value = "";
-            state.api_key_env = "";
-            setError({
-                message: "Enter only the environment variable NAME (e.g. OPENAI_API_KEY), never paste the secret API key.",
-                fix: { action: "none", label: "" },
-            });
+    function updatePeekAtCaret() {
+        const tag = findRefTagAtOffset(promptTa.value, promptTa.selectionStart);
+        if (!tag) {
+            peekCard.hidden = true;
             return;
         }
-        state.api_key_env = val;
-    };
-
-    const mediaSel = document.createElement("select");
-    mediaSel.className = "mmx-hw__select";
-    for (const m of WRITER_MEDIA_OPTIONS) {
-        const opt = document.createElement("option");
-        opt.value = m.id;
-        opt.textContent = m.label;
-        mediaSel.appendChild(opt);
+        const hit = [...state.refs, ...state.keyframes].find(
+            (r) => String(r.tag || "").toLowerCase() === tag.toLowerCase(),
+        );
+        if (!hit) {
+            peekCard.hidden = true;
+            return;
+        }
+        peekTag.textContent = hit.tag || tag;
+        const dims = hit.width && hit.height ? `${hit.width}×${hit.height}` : (hit.kind || "ref");
+        peekMeta.textContent = `${dims}${hit.role ? ` · ${hit.role}` : ""}`;
+        if (hit.asset && hit.ready && hit.kind !== "audio") {
+            peekImg.src = api.apiURL ? api.apiURL(hit.asset) : hit.asset;
+            peekImg.style.display = "";
+        } else {
+            peekImg.style.display = "none";
+        }
+        peekCard.hidden = false;
     }
-    mediaSel.value = state.media;
-    mediaSel.onchange = () => { state.media = mediaSel.value; };
 
-    const vramRow = document.createElement("div");
-    vramRow.className = "mmx-hw__row";
-    const vramInp = document.createElement("input");
-    vramInp.type = "number";
-    vramInp.step = "0.5";
-    vramInp.className = "mmx-hw__input";
-    vramInp.style.width = "88px";
-    vramInp.placeholder = "VRAM GB";
-    vramInp.value = state.vram_gb;
-    vramInp.onchange = () => { state.vram_gb = vramInp.value.trim(); fetchModels(); };
-    const btnRefreshModels = document.createElement("button");
-    btnRefreshModels.type = "button";
-    btnRefreshModels.className = "mmx-hw__btn";
-    btnRefreshModels.textContent = "Refresh GPU/Models";
-    btnRefreshModels.onclick = () => fetchModels();
-    vramRow.append(vramInp, btnRefreshModels);
-
-    const gpuSummary = document.createElement("div");
-    gpuSummary.className = "mmx-hw__mcard";
-    const modelsList = document.createElement("div");
-    modelsList.style.display = "flex";
-    modelsList.style.flexDirection = "column";
-    modelsList.style.gap = "4px";
-
-    const optsDetails = document.createElement("details");
-    const optsSum = document.createElement("summary");
-    optsSum.style.cursor = "pointer";
-    optsSum.style.fontSize = "11px";
-    optsSum.style.color = "var(--cu-ink-soft)";
-    optsSum.textContent = "Options (temperature, tokens, unload)";
-    const optsBox = document.createElement("div");
-    optsBox.style.display = "grid";
-    optsBox.style.gridTemplateColumns = "1fr 1fr";
-    optsBox.style.gap = "4px";
-    optsBox.style.paddingTop = "4px";
-    const mkNumOpt = (label, key, min, max, step) => {
-        const w = document.createElement("label");
-        w.className = "mmx-hw__field";
-        w.textContent = label;
-        const i = document.createElement("input");
-        i.type = "number";
-        i.min = String(min);
-        i.max = String(max);
-        i.step = String(step);
-        i.className = "mmx-hw__input";
-        i.value = String(state.options[key]);
-        i.onchange = () => { state.options[key] = Number(i.value); };
-        w.appendChild(i);
-        optsBox.appendChild(w);
-        return i;
+    promptTa.oninput = () => {
+        state.last_prompt = promptTa.value;
+        syncEditorHighlights();
+        updatePeekAtCaret();
+        persistMeta();
     };
-    const tempInp = mkNumOpt("Temperature", "temperature", 0, 2, 0.05);
-    mkNumOpt("Max tokens", "max_tokens", 256, 16384, 128);
-    mkNumOpt("Seed", "seed", 0, 2147483647, 1);
-    mkNumOpt("Timeout (s)", "timeout_s", 5, 1800, 5);
-    const mkChkOpt = (label, key) => {
-        const w = document.createElement("label");
-        w.className = "mmx-hw__row";
-        w.style.fontSize = "11px";
-        const c = document.createElement("input");
-        c.type = "checkbox";
-        c.checked = Boolean(state.options[key]);
-        c.onchange = () => { state.options[key] = c.checked; };
-        w.append(c, document.createTextNode(label));
-        optsBox.appendChild(w);
+    promptTa.onscroll = () => {
+        editorMirror.scrollTop = promptTa.scrollTop;
+        editorMirror.scrollLeft = promptTa.scrollLeft;
     };
-    mkChkOpt("Repair", "repair");
-    mkChkOpt("Unload after", "unload_after");
-    mkChkOpt("Free VRAM first", "free_vram_first");
-    optsDetails.append(optsSum, optsBox);
+    promptTa.addEventListener("keyup", updatePeekAtCaret);
+    promptTa.addEventListener("click", updatePeekAtCaret);
+    promptTa.addEventListener("blur", () => { peekCard.hidden = true; });
 
-    modelsPane.append(provSel, modelInp, baseInp, keyEnvInp, mediaSel, vramRow, gpuSummary, modelsList, optsDetails);
-
-    function syncRelevantControls() {
-        const vis = providerControlVisibility(state.provider);
-        modelInp.style.display = vis.showModel ? "" : "none";
-        baseInp.style.display = vis.showBaseUrl ? "" : "none";
-        keyEnvInp.style.display = vis.showApiKeyEnv ? "" : "none";
-        mediaSel.style.display = vis.showMedia ? "" : "none";
-        vramRow.style.display = vis.showLocalGpu ? "flex" : "none";
-        gpuSummary.style.display = vis.showLocalGpu ? "" : "none";
-        modelsList.style.display = vis.showLocalGpu ? "flex" : "none";
-        optsDetails.style.display = vis.showSamplingOpts ? "" : "none";
+    function setRightView(view) {
+        state.rightView = view;
+        const isSees = view === "sees";
+        editorWrap.style.display = isSees ? "none" : "";
+        chipsBar.style.display = (!isSees && chipsBar.childElementCount > 0) ? "flex" : "none";
+        seesPane.hidden = !isSees;
+        tabPromptBtn.setAttribute("aria-pressed", String(!isSees));
+        tabSeesBtn.setAttribute("aria-pressed", String(isSees));
     }
-    syncRelevantControls();
+    tabPromptBtn.onclick = () => setRightView("prompt");
+    tabSeesBtn.onclick = () => runAssemble();
 
+    // ── Mode Switching (with per-mode in-memory drafts) ──────────────────────────────────
+    function switchMode(nextMode) {
+        if (!nextMode || nextMode === state.mode) return;
+        state.draftsByMode[state.mode] = {
+            brief: state.brief,
+            prompt: promptTa.value,
+            negative: state.negative,
+        };
+        state.mode = nextMode;
+        for (const [m, b] of modeButtons) {
+            b.setAttribute("aria-selected", String(m === state.mode));
+        }
+        const saved = state.draftsByMode[state.mode];
+        if (saved) {
+            state.brief = saved.brief;
+            briefTa.value = state.brief;
+            syncBriefCount();
+            state.last_prompt = saved.prompt;
+            promptTa.value = state.last_prompt;
+            state.negative = saved.negative;
+            negTa.value = state.negative;
+            syncEditorHighlights();
+        }
+        renderRefs();
+        persistMeta();
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────────────────
     function persistMeta() {
         saveWorkflowMeta(app.rootGraph || app.graph, state);
     }
+
+    function targetKey(t) {
+        return t ? `${t.id}::${t.widgetName || "prompt"}` : "";
+    }
+
+    function syncApplyAndSyncDot() {
+        const empty = !String(promptTa.value || "").trim();
+        btnApply.disabled = empty || !state.target?.id;
+        btnCopyP.disabled = empty;
+        const status = targetSyncStatus(app.rootGraph || app.graph, state.target, promptTa.value);
+        syncDot.dataset.state = status;
+        syncDot.title = status === "synced"
+            ? "Prompt matches target node"
+            : status === "dirty"
+                ? "Edited — click Apply to write to target node"
+                : "No target widget loaded";
+    }
+
+    function updateApplyLabel() {
+        const t = state.target;
+        btnApply.textContent = formatApplyButtonLabel(t);
+        btnApply.title = t ? `Write prompt to ${formatTargetOptionLabel(t)}` : "Select a target prompt box";
+        syncApplyAndSyncDot();
+    }
+
+    function refreshGraphTargets() {
+        const root = app.rootGraph || app.graph;
+        const graphTargets = collectPromptTargets(root);
+        const serverById = new Map((state.serverTargets || []).map((st) => [String(st.id), st]));
+        state.targets = graphTargets.map((gt) => {
+            const st = serverById.get(String(gt.id));
+            return st ? { ...st, ...gt, prompt: st.prompt } : gt;
+        });
+
+        let selected = state.targets.find(
+            (t) => String(t.id) === String(state.target_id)
+                && (!state.target_widget || t.widgetName === state.target_widget),
+        );
+        if (!selected && state.targets.length) selected = state.targets[0];
+        if (selected) {
+            state.target = selected;
+            state.target_id = String(selected.id);
+            state.target_widget = selected.widgetName || "prompt";
+        } else {
+            state.target = null;
+        }
+        if (state.target?.isRef2VA) {
+            state.ref_source_id = String(state.target.id);
+        } else if (!state.targets.some((t) => t.isRef2VA && String(t.id) === String(state.ref_source_id))) {
+            const firstRef = state.targets.find((t) => t.isRef2VA);
+            state.ref_source_id = firstRef ? String(firstRef.id) : "";
+        }
+        updateApplyLabel();
+    }
+
+    function renderTargets() {
+        targetSel.textContent = "";
+        if (!state.targets.length) {
+            const o = document.createElement("option");
+            o.value = "";
+            o.textContent = "No prompt box in graph";
+            targetSel.appendChild(o);
+            updateApplyLabel();
+            return;
+        }
+        for (const t of state.targets) {
+            const o = document.createElement("option");
+            o.value = targetKey(t);
+            o.textContent = formatTargetOptionLabel(t);
+            targetSel.appendChild(o);
+        }
+        if (state.target) targetSel.value = targetKey(state.target);
+        updateApplyLabel();
+    }
+
+    targetSel.onchange = () => {
+        const [tid, tw] = String(targetSel.value || "").split("::");
+        state.target_id = tid || "";
+        state.target_widget = tw || "";
+        refreshGraphTargets();
+        updateApplyLabel();
+        persistMeta();
+        pullFromWorkflow();
+    };
 
     function setError(errObj, retryFn = null) {
         state.error = errObj || null;
@@ -1022,415 +1275,539 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         errBar.style.display = "flex";
         errMsg.textContent = String(state.error.message || "Error");
         const fix = state.error.fix;
-        if (!fix || fix.action === "none") return;
-
-        if (fix.action === "pick_role" && Array.isArray(fix.choices)) {
-            for (const ch of fix.choices) {
+        if (fix && fix.action !== "none") {
+            if (fix.action === "pick_role" && Array.isArray(fix.choices)) {
+                for (const c of fix.choices) {
+                    const b = document.createElement("button");
+                    b.type = "button";
+                    b.className = "mmx-hw__btn mmx-hw__btn--sm";
+                    b.textContent = c === "lip_guide" ? "Lip guide (drawn)" : "Plain source plate";
+                    b.onclick = () => {
+                        state.video_role = c;
+                        setError(null);
+                        if (state.lastAction) state.lastAction();
+                    };
+                    errActions.appendChild(b);
+                }
+            } else if (fix.action === "consent_external") {
                 const b = document.createElement("button");
                 b.type = "button";
-                b.className = "mmx-hw__btn";
-                b.textContent = ch === "lip_guide" ? "Lip guide (mouth drawn)" : "Plain source plate";
+                b.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--primary";
+                b.textContent = fix.label || `Send to ${fix.host || "host"}`;
                 b.onclick = () => {
-                    state.video_role = ch;
-                    persistMeta();
+                    const host = fix.host || "";
                     setError(null);
-                    if (state.lastAction) state.lastAction();
+                    if (state.lastAction) state.lastAction(host);
                 };
                 errActions.appendChild(b);
-            }
-            return;
-        }
-
-        if (fix.action === "pick_target" && Array.isArray(fix.targets)) {
-            for (const t of fix.targets.slice(0, 4)) {
+            } else if (fix.action === "pick_target" && Array.isArray(fix.targets)) {
+                for (const t of fix.targets) {
+                    const b = document.createElement("button");
+                    b.type = "button";
+                    b.className = "mmx-hw__btn mmx-hw__btn--sm";
+                    b.textContent = `${t.title || t.class} [${t.id}]`;
+                    b.onclick = () => {
+                        state.ref_source_id = String(t.id);
+                        setError(null);
+                        pullFromWorkflow();
+                    };
+                    errActions.appendChild(b);
+                }
+            } else if (fix.action === "prepare" || fix.action === "pull") {
                 const b = document.createElement("button");
                 b.type = "button";
-                b.className = "mmx-hw__btn";
-                b.textContent = `${t.title || t.class} [${t.id}]`;
-                b.onclick = () => {
-                    state.target_id = t.id;
-                    setError(null);
-                    pullFromWorkflow();
-                };
+                b.className = "mmx-hw__btn mmx-hw__btn--sm";
+                b.textContent = fix.label || "Pull again";
+                b.onclick = () => { setError(null); pullFromWorkflow(fix.action === "prepare"); };
+                errActions.appendChild(b);
+            } else if (fix.action === "open_models" || fix.action === "pick_model") {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "mmx-hw__btn mmx-hw__btn--sm";
+                b.textContent = fix.label || "Open model settings";
+                b.onclick = () => { setError(null); toggleModelDrawer(true); };
                 errActions.appendChild(b);
             }
-            return;
         }
-
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "mmx-hw__btn";
-        btn.textContent = fix.label || fix.action;
-        btn.onclick = async () => {
-            if (fix.action === "prepare") {
-                setError(null);
-                await pullFromWorkflow(true);
-            } else if (fix.action === "pick_model") {
-                state.rightTab = "models";
-                renderTabs();
-                modelInp.focus();
-            } else if (fix.action === "show_node") {
-                centerOnExecId(app, fix.node_id || fix.node_ids?.[0]);
-            } else if (fix.action === "cancel_job") {
-                const jid = fix.job_id || state.job?.job_id;
-                if (jid) await apiCall(`/job/${encodeURIComponent(jid)}/cancel`, { method: "POST", body: {} });
-                setError(null);
-                await refreshStatus();
-            } else if (fix.action === "consent") {
-                const host = fix.host || "";
-                setError(null);
-                if (state.lastAction) await state.lastAction(host);
-            } else if (fix.action === "start_ollama" || fix.action === "retry") {
-                setError(null);
-                if (state.lastAction) await state.lastAction();
-            }
-        };
-        errActions.appendChild(btn);
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "mmx-hw__btn mmx-hw__btn--sm mmx-hw__btn--ghost";
+        dismiss.textContent = "Dismiss";
+        dismiss.onclick = () => setError(null);
+        errActions.appendChild(dismiss);
     }
 
-    function renderTabs() {
-        const isModels = state.rightTab === "models";
-        tabModels.setAttribute("aria-selected", String(isModels));
-        tabSees.setAttribute("aria-selected", String(!isModels));
-        modelsPane.style.display = isModels ? "flex" : "none";
-        seesPane.style.display = isModels ? "none" : "flex";
-    }
-    tabModels.onclick = () => { state.rightTab = "models"; renderTabs(); };
-    tabSees.onclick = () => { state.rightTab = "sees"; renderTabs(); };
-    renderTabs();
-
-    function targetKey(t) {
-        return `${t.id}::${t.widgetName || "prompt"}`;
+    function syncRelevantControls() {
+        const vis = providerControlVisibility(state.provider);
+        modelInp.style.display = vis.showModel ? "" : "none";
+        baseInp.style.display = vis.showBaseUrl ? "" : "none";
+        keyEnvWrap.style.display = vis.showApiKeyEnv ? "flex" : "none";
+        mediaSel.style.display = vis.showMedia ? "" : "none";
+        gpuRow.style.display = vis.showLocalGpu ? "flex" : "none";
+        gpuBox.style.display = vis.showLocalGpu ? "flex" : "none";
+        optsDetails.style.display = vis.showSamplingOpts ? "" : "none";
     }
 
-    function refreshGraphTargets() {
-        const root = app.rootGraph || app.graph;
-        const local = collectPromptTargets(root);
-        const byId = new Map((state.serverTargets || []).map((st) => [String(st.id), st]));
-        const merged = local.map((t) => {
-            const st = byId.get(String(t.id));
-            return st ? { ...st, ...t, prompt: st.prompt ?? t.prompt, supported: st.supported } : t;
-        });
-        for (const st of (state.serverTargets || [])) {
-            if (!merged.some((t) => String(t.id) === String(st.id))) {
-                merged.push({
-                    ...st,
-                    widgetName: "prompt",
-                    isRef2VA: REF2VA_CLASSES.has(st.class),
-                    label: `${st.title || st.class} [${st.id}].prompt`,
-                });
-            }
-        }
-        state.targets = merged;
-        let active = merged.find(
-            (t) => String(t.id) === String(state.target_id)
-                && (!state.target_widget || t.widgetName === state.target_widget),
-        );
-        if (!active && state.target_id) {
-            active = merged.find((t) => String(t.id) === String(state.target_id)) || null;
-        }
-        if (!active && merged.length) {
-            active = merged[0];
-        }
-        if (active) {
-            state.target_id = active.id;
-            state.target_widget = active.widgetName || "prompt";
-            state.target = active;
+    function renderModelSummary() {
+        const pInfo = WRITER_PROVIDERS.find((p) => p.id === state.provider) || WRITER_PROVIDERS[0];
+        modelRowSub.textContent = pInfo.label;
+        modelRowName.textContent = state.provider === "template"
+            ? "Template (no LLM, instant)"
+            : (state.model || "Server default model");
+        if (state.provider === "template") {
+            privacyPill.textContent = "No LLM";
+            privacyPill.dataset.tone = "ok";
+        } else if (state.provider === "ollama") {
+            const freeGb = state.modelsData?.gpu?.free_gb;
+            privacyPill.textContent = freeGb != null ? `Local · ${freeGb} GB free` : "Local only";
+            privacyPill.dataset.tone = "ok";
         } else {
-            state.target = null;
+            privacyPill.textContent = "Cloud";
+            privacyPill.dataset.tone = "warn";
         }
-        const firstRef = merged.find((t) => t.isRef2VA) || null;
-        state.ref_source_id = active?.isRef2VA ? active.id : (firstRef ? firstRef.id : "");
     }
 
-    function updateApplyLabel() {
-        const t = state.target;
-        if (!t) {
-            btnApply.textContent = "Apply";
-            return;
+    function renderKeysChips() {
+        keysChipsRow.textContent = "";
+        const entries = Object.entries(state.keysStatus || {});
+        if (!entries.length) return;
+        for (const [kName, isSet] of entries) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "mmx-hw__key-chip";
+            chip.dataset.set = String(Boolean(isSet));
+            chip.textContent = `${isSet ? "●" : "○"} ${kName}`;
+            chip.title = isSet ? `${kName} is configured in server environment (click to use)` : `${kName} is not set in server environment`;
+            chip.onclick = () => {
+                state.api_key_env = kName;
+                keyEnvInp.value = kName;
+            };
+            keysChipsRow.appendChild(chip);
         }
-        const shortTitle = String(t.title || t.class || t.id).slice(0, 22);
-        btnApply.textContent = `Apply to ${shortTitle}.${t.widgetName || "prompt"}`;
     }
 
-    function renderTargets() {
-        targetSel.textContent = "";
-        if (!state.targets.length) {
-            const o = document.createElement("option");
-            o.value = "";
-            o.textContent = "No prompt box in graph";
-            targetSel.appendChild(o);
-            targetSel.value = "";
-            updateApplyLabel();
+    function renderFooterState() {
+        const running = Boolean(state.job && (state.job.state === "running" || state.job.state === "waiting"));
+        if (running) {
+            btnGenerate.textContent = "";
+            const sp = document.createElement("span");
+            sp.className = "mmx-hw__spinner";
+            const lbl = document.createElement("span");
+            lbl.textContent = state.job.state === "waiting" ? "Cancel (queued)" : "Cancel";
+            btnGenerate.append(sp, lbl);
+            btnGenerate.classList.remove("mmx-hw__btn--primary");
+            btnGenerate.classList.add("mmx-hw__btn--danger");
+            updateFabState({ status: "writing" });
+        } else {
+            btnGenerate.textContent = "Generate prompt";
+            btnGenerate.classList.remove("mmx-hw__btn--danger");
+            btnGenerate.classList.add("mmx-hw__btn--primary");
+            if (fabStatus === "writing") updateFabState({ status: "idle" });
+        }
+        btnRefineGo.disabled = running || state.provider === "template";
+        btnToggleRefine.disabled = state.provider === "template" || !String(promptTa.value || "").trim();
+        btnRestoreRefine.style.display = state.prev_prompt_before_refine ? "" : "none";
+        btnUndo.style.display = state.undo ? "" : "none";
+        btnUndo.disabled = !state.undo;
+        btnCopyN.style.display = String(negTa.value || state.last_negative || "").trim() ? "" : "none";
+
+        if (state.queueRunning > 0 && canRunNowLane(state.provider)) {
+            lanePill.style.display = "";
+            lanePill.dataset.tone = "ok";
+            lanePill.textContent = "Instant lane";
+        } else if (state.queueRunning > 0) {
+            lanePill.style.display = "";
+            lanePill.dataset.tone = "warn";
+            lanePill.textContent = "Queues behind render";
+        } else {
+            lanePill.style.display = "none";
+        }
+    }
+
+    function renderChipsBar() {
+        chipsBar.textContent = "";
+        const tags = [];
+        for (const r of state.refs) {
+            if (r.tag && !tags.includes(r.tag)) tags.push(r.tag);
+        }
+        if (!tags.length) {
+            chipsBar.style.display = "none";
             return;
         }
-        for (const t of state.targets) {
-            const o = document.createElement("option");
-            o.value = targetKey(t);
-            o.textContent = t.label || `${t.title || t.class} [${t.id}].${t.widgetName || "prompt"}`;
-            targetSel.appendChild(o);
+        if (!tags.includes("<Subject 1>")) tags.push("<Subject 1>");
+        for (const tag of tags) {
+            const c = document.createElement("button");
+            c.type = "button";
+            c.className = "mmx-hw__chip";
+            c.textContent = `+ ${tag}`;
+            c.title = `Insert ${tag} at cursor`;
+            c.onclick = () => insertReferenceAtCaret(promptTa, tag);
+            chipsBar.appendChild(c);
         }
-        if (state.target) targetSel.value = targetKey(state.target);
-        updateApplyLabel();
+        chipsBar.style.display = state.rightView === "prompt" ? "flex" : "none";
     }
-    targetSel.onchange = () => {
-        const [tid, tw] = String(targetSel.value || "").split("::");
-        state.target_id = tid || "";
-        state.target_widget = tw || "";
-        refreshGraphTargets();
-        updateApplyLabel();
-        persistMeta();
-        pullFromWorkflow();
-    };
+
+    function renderMediaCard(ref, idxInPicked = -1) {
+        const card = document.createElement("div");
+        card.className = "mmx-hw__card";
+        const isPicked = state.source === "files" && idxInPicked >= 0;
+
+        if (isPicked) {
+            card.draggable = true;
+            card.addEventListener("dragstart", (ev) => {
+                state.dragPickedIdx = idxInPicked;
+                card.classList.add("is-dragging");
+                try { ev.dataTransfer?.setData("text/plain", String(idxInPicked)); } catch (_e) { /* ignore */ }
+            });
+            card.addEventListener("dragend", () => {
+                state.dragPickedIdx = null;
+                card.classList.remove("is-dragging");
+                for (const el of mediaGrid.querySelectorAll(".is-drop-target")) el.classList.remove("is-drop-target");
+            });
+            card.addEventListener("dragover", (ev) => {
+                if (state.dragPickedIdx === null || state.dragPickedIdx === idxInPicked) return;
+                ev.preventDefault();
+                card.classList.add("is-drop-target");
+            });
+            card.addEventListener("dragleave", () => card.classList.remove("is-drop-target"));
+            card.addEventListener("drop", (ev) => {
+                if (state.dragPickedIdx === null || state.dragPickedIdx === idxInPicked) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                card.classList.remove("is-drop-target");
+                reorderPickedFiles(state.dragPickedIdx, idxInPicked);
+            });
+        }
+
+        const prev = document.createElement("div");
+        prev.className = "mmx-hw__card-preview";
+        if (ref.asset && ref.ready && ref.kind !== "audio") {
+            const url = api.apiURL ? api.apiURL(ref.asset) : ref.asset;
+            const bg = document.createElement("div");
+            bg.className = "mmx-hw__card-bg";
+            bg.style.backgroundImage = `url("${url.replace(/"/g, "%22")}")`;
+            const img = document.createElement("img");
+            img.className = "mmx-hw__card-img";
+            img.alt = ref.tag || "";
+            img.src = url;
+            img.title = `Click to insert ${ref.tag || "reference"} at cursor`;
+            img.onclick = () => { if (ref.tag) insertReferenceAtCaret(promptTa, ref.tag); };
+            prev.append(bg, img);
+        } else {
+            const ph = document.createElement("div");
+            ph.className = "mmx-hw__card-placeholder";
+            ph.textContent = ref.kind === "audio" ? "Audio reference" : (ref.ready ? (ref.kind || "media") : "Needs Prepare");
+            prev.appendChild(ph);
+        }
+
+        card.append(prev);
+        if (!isPicked && (ref.maybe_stale || !ref.ready)) {
+            const badge = document.createElement("span");
+            badge.className = "mmx-hw__card-badge";
+            badge.textContent = ref.maybe_stale ? "stale" : "needs prep";
+            card.append(badge);
+        } else if (!isPicked) {
+            const badge = document.createElement("span");
+            badge.className = "mmx-hw__card-badge";
+            badge.textContent = "wired";
+            badge.title = "Connected from workflow (tag locked to socket)";
+            card.append(badge);
+        }
+
+        if (isPicked) {
+            const acts = document.createElement("div");
+            acts.className = "mmx-hw__card-actions";
+            const rm = document.createElement("button");
+            rm.type = "button";
+            rm.className = "mmx-hw__card-iconbtn";
+            rm.textContent = "×";
+            rm.title = "Remove file";
+            rm.onclick = (ev) => { ev.stopPropagation(); removePickedFile(idxInPicked); };
+            acts.appendChild(rm);
+            card.appendChild(acts);
+        }
+
+        const metaBox = document.createElement("div");
+        metaBox.className = "mmx-hw__card-meta";
+        const tagBtn = document.createElement("button");
+        tagBtn.type = "button";
+        tagBtn.className = "mmx-hw__card-tag";
+        tagBtn.textContent = ref.tag || ref.socket || "Media";
+        tagBtn.title = `Insert ${ref.tag || ""} at cursor`;
+        tagBtn.onclick = () => { if (ref.tag) insertReferenceAtCaret(promptTa, ref.tag); };
+        const sub = document.createElement("span");
+        sub.className = "mmx-hw__card-sub";
+        const dims = ref.width && ref.height ? `${ref.width}×${ref.height}` : "";
+        const frames = ref.used_frames ? ` · ${ref.used_frames}f` : "";
+        sub.textContent = `${dims}${frames}${ref.role ? ` · ${ref.role}` : ""}` || String(ref.shown || ref.kind || "");
+        metaBox.append(tagBtn, sub);
+        card.appendChild(metaBox);
+
+        return card;
+    }
 
     function renderRefs() {
-        refsList.textContent = "";
         const t = state.target;
-        if (t) {
-            const fStr = t.length ? `Frames used by H3: 1-${t.length}` : "Frames: unknown";
+        if (state.source === "files") {
+            shotInfo.textContent = `Dropped files (${state.pickedFiles.length}) — drag cards to reorder; tags update automatically.`;
+        } else if (t && t.length) {
             const sStr = t.seconds ? ` (${t.seconds}s)` : "";
             const whStr = t.width && t.height ? ` · ${t.width}×${t.height}` : "";
             const rStr = t.ratio ? ` · ${t.ratio}` : "";
             const lStr = Array.isArray(t.loras) && t.loras.length ? ` · LoRA: ${t.loras.join(", ")}` : "";
-            shotInfo.textContent = `${fStr}${sStr}${whStr}${rStr}${lStr}`;
-        }
-        const anyNotReady = state.refs.some((r) => !r.ready);
-        btnPrep.textContent = anyNotReady ? "Prepare references" : "Prepare again";
-
-        for (const r of state.refs) {
-            const card = document.createElement("div");
-            card.className = "mmx-hw__ref";
-            const top = document.createElement("div");
-            top.className = "mmx-hw__row";
-            const tag = document.createElement("span");
-            tag.className = "mmx-hw__pill";
-            tag.textContent = r.tag || r.socket;
-            const fromLbl = r.maybe_stale ? "out of date"
-                : r.from === "file" ? "from file"
-                : r.from === "last_run" ? "from last run"
-                : r.ready ? "prepared now" : "needs run";
-            const srcPill = document.createElement("span");
-            srcPill.className = "mmx-hw__pill";
-            srcPill.dataset.tone = r.maybe_stale ? "warn" : (r.ready ? "ok" : "");
-            srcPill.textContent = fromLbl;
-            top.append(tag, srcPill);
-            card.appendChild(top);
-
-            if (r.asset && r.ready && r.kind !== "audio") {
-                const img = document.createElement("img");
-                img.className = "mmx-hw__ref-img";
-                img.alt = "";
-                img.src = api.apiURL ? api.apiURL(r.asset) : r.asset;
-                img.onclick = () => img.classList.toggle("mmx-hw__ref-img--zoom");
-                card.appendChild(img);
-            }
-            const metaLine = document.createElement("div");
-            metaLine.style.fontSize = "11px";
-            metaLine.style.color = "var(--cu-ink-dim)";
-            const dims = r.width && r.height ? `${r.width}×${r.height}` : "";
-            const frames = r.used_frames ? ` · ${r.used_frames}/${r.total_frames}f` : "";
-            metaLine.textContent = `${dims}${frames} · ${r.role || "unknown"}`;
-            card.appendChild(metaLine);
-
-            if (r.kind === "image") {
-                const tip = document.createElement("div");
-                tip.style.fontSize = "11px";
-                tip.style.color = "var(--cu-ink-soft)";
-                tip.textContent = "Tip: a closed-mouth reference picture keeps lip closures best.";
-                card.appendChild(tip);
-            }
-
-            if (r.role_needed && state.video_role === "auto") {
-                const ask = document.createElement("div");
-                ask.className = "mmx-hw__note";
-                ask.textContent = "Is a mouth drawn on this video, or is it the plain plate?";
-                const brow = document.createElement("div");
-                brow.className = "mmx-hw__row";
-                const bLip = document.createElement("button");
-                bLip.type = "button";
-                bLip.className = "mmx-hw__btn";
-                bLip.textContent = "Lip guide (drawn)";
-                bLip.onclick = () => {
-                    state.video_role = "lip_guide";
-                    for (const vr of state.refs) {
-                        if (vr.kind === "video") { vr.role = "lip_guide"; vr.role_needed = false; }
-                    }
-                    persistMeta();
-                    renderRefs();
-                };
-                const bPlate = document.createElement("button");
-                bPlate.type = "button";
-                bPlate.className = "mmx-hw__btn";
-                bPlate.textContent = "Plain source plate";
-                bPlate.onclick = () => {
-                    state.video_role = "source_plate";
-                    for (const vr of state.refs) {
-                        if (vr.kind === "video") { vr.role = "source_plate"; vr.role_needed = false; }
-                    }
-                    persistMeta();
-                    renderRefs();
-                };
-                brow.append(bLip, bPlate);
-                card.append(ask, brow);
-            }
-            refsList.appendChild(card);
-        }
-    }
-
-    function renderModels() {
-        const d = state.modelsData;
-        gpuSummary.textContent = "";
-        modelsList.textContent = "";
-        if (!d) {
-            gpuSummary.textContent = "Loading GPU and Ollama status...";
-            return;
-        }
-        const gpus = Array.isArray(d.gpus) ? d.gpus : [];
-        if (gpus.length) {
-            const g = gpus[0];
-            const l1 = document.createElement("div");
-            l1.textContent = `${g.name}: ${g.free_now_gb} GB free now · ${g.free_after_release_gb} GB after release${g.estimate ? " (est.)" : ""}`;
-            gpuSummary.appendChild(l1);
-        }
-        const l2 = document.createElement("div");
-        l2.style.color = "var(--cu-ink-dim)";
-        l2.textContent = d.free_gb === null
-            ? (d.free_gb_from || "Enter VRAM GB manually")
-            : `RAM free: ${d.ram_free_gb} GB · Ollama ${d.ollama?.reachable ? `v${d.ollama.version}` : (d.ollama?.error || "unreachable")}`;
-        gpuSummary.appendChild(l2);
-
-        if (d.recommended) {
-            const rec = document.createElement("div");
-            rec.className = "mmx-hw__mcard mmx-hw__mcard--pick";
-            rec.dataset.selected = String(state.model === d.recommended.id);
-            rec.textContent = `Recommended: ${d.recommended.id} (${d.recommended.why || d.recommended.fits})`;
-            rec.onclick = () => { state.model = d.recommended.id; modelInp.value = state.model; renderModels(); };
-            modelsList.appendChild(rec);
-        }
-        for (const m of (d.installed || [])) {
-            const mc = document.createElement("div");
-            mc.className = "mmx-hw__mcard mmx-hw__mcard--pick";
-            mc.dataset.selected = String(state.model === m.id);
-            mc.textContent = `${m.id} · ${m.size_gb} GB · fits: ${m.fits}${m.loaded ? " · loaded" : ""}`;
-            mc.onclick = () => {
-                state.model = m.id;
-                modelInp.value = state.model;
-                renderModels();
-            };
-            modelsList.appendChild(mc);
-        }
-        for (const s of (d.suggested || [])) {
-            const sc = document.createElement("div");
-            sc.className = "mmx-hw__mcard";
-            const blocked = s.blocked ? ` · ${s.blocked}` : "";
-            const txt = document.createElement("div");
-            txt.textContent = `Suggested (not installed): ${s.label || s.id} · need ${s.need_gb} GB · dl ${s.download_gb} GB · ${s.licence}${blocked}`;
-            sc.appendChild(txt);
-            if (s.id) {
-                const cpBtn = document.createElement("button");
-                cpBtn.type = "button";
-                cpBtn.className = "mmx-hw__btn";
-                cpBtn.style.alignSelf = "flex-start";
-                cpBtn.textContent = `Copy: ollama pull ${s.id}`;
-                cpBtn.onclick = async () => {
-                    try {
-                        await navigator.clipboard.writeText(`ollama pull ${s.id}`);
-                        cpBtn.textContent = "Copied!";
-                        setTimeout(() => { cpBtn.textContent = `Copy: ollama pull ${s.id}`; }, 1200);
-                    } catch (_e) { /* ignore */ }
-                };
-                sc.appendChild(cpBtn);
-            }
-            modelsList.appendChild(sc);
-        }
-        if (d.disk_note) {
-            const dn = document.createElement("div");
-            dn.style.fontSize = "11px";
-            dn.style.color = "var(--cu-ink-dim)";
-            dn.textContent = d.disk_note;
-            modelsList.appendChild(dn);
-        }
-    }
-
-    function renderSees() {
-        seesPane.textContent = "";
-        const d = state.assembleData;
-        if (!d) {
-            const p = document.createElement("div");
-            p.className = "mmx-hw__mcard";
-            p.textContent = "Click 'What model sees' to inspect the exact prompt, images, and token estimate.";
-            seesPane.appendChild(p);
-            return;
-        }
-        privacyPill.textContent = d.sends_outside ? `Sends outside -> ${d.sends_to}` : "Local only";
-        privacyPill.dataset.tone = d.sends_outside ? "warn" : "ok";
-
-        const hdrCard = document.createElement("div");
-        hdrCard.className = "mmx-hw__mcard";
-        const tok = d.context ? `${d.tokens_estimate} / ${d.context} tok` : `${d.tokens_estimate} tok`;
-        hdrCard.textContent = `Guide: ${d.guide_source} · ${tok} · H3 text encoder sees 2 fps; VAE gets every used frame.`;
-        seesPane.appendChild(hdrCard);
-
-        for (const part of (d.parts || [])) {
-            const pc = document.createElement("div");
-            pc.className = "mmx-hw__mcard";
-            if (part.type === "image" && part.asset) {
-                const lbl = document.createElement("div");
-                lbl.textContent = part.tag || "image";
-                const img = document.createElement("img");
-                img.className = "mmx-hw__ref-img";
-                img.alt = "";
-                img.src = api.apiURL ? api.apiURL(part.asset) : part.asset;
-                pc.append(lbl, img);
-            } else {
-                pc.textContent = part.text || "";
-            }
-            seesPane.appendChild(pc);
-        }
-    }
-
-    function renderJobState() {
-        const j = state.job;
-        const active = j && (j.state === "waiting" || j.state === "running");
-        btnWrite.disabled = Boolean(active);
-        btnRefine.disabled = Boolean(active);
-        btnStop.style.display = active ? "" : "none";
-        draftPill.style.display = active ? "" : "none";
-        if (active) {
-            draftPill.textContent = `DRAFT · ${j.phase || j.state}${j.runs_after ? ` (after ${j.runs_after})` : ""}`;
-            draftPill.dataset.tone = "warn";
-        }
-        auditStrip.textContent = "";
-        if (state.audit) {
-            const ap = document.createElement("span");
-            ap.className = "mmx-hw__pill";
-            ap.dataset.tone = state.audit.pass ? "ok" : "warn";
-            ap.textContent = state.audit.pass ? "Audit PASS" : `Audit FAIL (${(state.audit.failures || []).length})`;
-            auditStrip.appendChild(ap);
-        }
-        if (state.repaired) {
-            const rp = document.createElement("span");
-            rp.className = "mmx-hw__pill";
-            rp.textContent = "Repaired";
-            auditStrip.appendChild(rp);
-        }
-        if (state.dynamic_box_note) {
-            dynNote.style.display = "";
-            dynNote.textContent = state.dynamic_box_note;
+            shotInfo.textContent = `Frames 1–${t.length}${sStr}${whStr}${rStr}${lStr}`;
         } else {
-            dynNote.style.display = "none";
+            shotInfo.textContent = "Add up to 9 images, 3 videos and 3 audio files.";
         }
+
+        const anyNotReady = state.refs.some((r) => !r.ready);
+        btnPrep.textContent = anyNotReady ? "Prepare references" : "Refresh media";
+        btnPrep.style.display = (state.source === "files" || (!anyNotReady && state.refs.length === 0)) ? "none" : "";
+
+        if (state.keyframe_error) {
+            kfWarn.style.display = "";
+            kfWarn.textContent = `Keyframe warning (references ready): ${state.keyframe_error}`;
+        } else {
+            kfWarn.style.display = "none";
+            kfWarn.textContent = "";
+        }
+
+        warningsWrap.textContent = "";
+        if (Array.isArray(state.warnings) && state.warnings.length) {
+            warningsWrap.style.display = "flex";
+            for (const w of state.warnings) {
+                const n = document.createElement("div");
+                n.className = "mmx-hw__note";
+                n.textContent = String(w);
+                warningsWrap.appendChild(n);
+            }
+        } else {
+            warningsWrap.style.display = "none";
+        }
+
+        // Counters + Filter pills
+        const counts = { image: 0, video: 0, audio: 0 };
+        for (const r of state.refs) {
+            if (counts[r.kind] !== undefined) counts[r.kind] += 1;
+        }
+        const total = counts.image + counts.video + counts.audio;
+        mediaFilters.textContent = "";
+        const filterDefs = [
+            ["all", `All ${total}/${REFERENCE_LIMITS.total}`],
+            ["image", `Images ${counts.image}/${REFERENCE_LIMITS.image}`],
+            ["video", `Video ${counts.video}/${REFERENCE_LIMITS.video}`],
+            ["audio", `Audio ${counts.audio}/${REFERENCE_LIMITS.audio}`],
+        ];
+        for (const [k, label] of filterDefs) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "mmx-hw__filter-btn";
+            b.setAttribute("aria-pressed", String(state.mediaFilter === k));
+            b.textContent = label;
+            b.onclick = () => { state.mediaFilter = k; renderRefs(); };
+            mediaFilters.appendChild(b);
+        }
+
+        mediaGrid.textContent = "";
+        const visibleRefs = state.refs.filter((r) => state.mediaFilter === "all" || r.kind === state.mediaFilter);
+        for (const r of visibleRefs) {
+            let pickedIdx = -1;
+            if (state.source === "files") {
+                const m = String(r.socket || "").match(/^files\[(\d+)\]$/);
+                if (m) pickedIdx = Number(m[1]);
+            }
+            mediaGrid.appendChild(renderMediaCard(r, pickedIdx));
+        }
+
+        // "+ Add media" dropzone card
+        const addCard = document.createElement("button");
+        addCard.type = "button";
+        addCard.className = "mmx-hw__add-card";
+        const plus = document.createElement("strong");
+        plus.textContent = "+ Add media";
+        const hint = document.createElement("span");
+        hint.textContent = "Drop images, video, EXR or audio";
+        addCard.append(plus, hint);
+        addCard.onclick = () => fileInput.click();
+        mediaGrid.appendChild(addCard);
+
+        // Role prompt for unknown video role
+        const needRoleRef = state.refs.find((r) => r.role_needed && state.video_role === "auto");
+        if (needRoleRef) {
+            const roleBox = document.createElement("div");
+            roleBox.className = "mmx-hw__note";
+            roleBox.style.gridColumn = "1 / -1";
+            roleBox.textContent = "Is a mouth drawn on this video, or is it the plain source plate? ";
+            const bLip = document.createElement("button");
+            bLip.type = "button";
+            bLip.className = "mmx-hw__btn mmx-hw__btn--sm";
+            bLip.textContent = "Lip guide";
+            bLip.onclick = () => { state.video_role = "lip_guide"; needRoleRef.role_needed = false; persistMeta(); renderRefs(); };
+            const bPlate = document.createElement("button");
+            bPlate.type = "button";
+            bPlate.className = "mmx-hw__btn mmx-hw__btn--sm";
+            bPlate.textContent = "Source plate";
+            bPlate.onclick = () => { state.video_role = "source_plate"; needRoleRef.role_needed = false; persistMeta(); renderRefs(); };
+            roleBox.append(bLip, document.createTextNode(" "), bPlate);
+            mediaGrid.appendChild(roleBox);
+        }
+
+        // Keyframes (first frame / last frame from capture.py:724)
+        keyframesWrap.textContent = "";
+        if (Array.isArray(state.keyframes) && state.keyframes.length) {
+            keyframesWrap.style.display = "flex";
+            const kHdr = document.createElement("span");
+            kHdr.className = "mmx-hw__kicker";
+            kHdr.textContent = "Keyframes (first / last frame)";
+            const kGrid = document.createElement("div");
+            kGrid.className = "mmx-hw__media-grid";
+            for (const kf of state.keyframes) {
+                kGrid.appendChild(renderMediaCard(kf, -1));
+            }
+            keyframesWrap.append(kHdr, kGrid);
+        } else {
+            keyframesWrap.style.display = "none";
+        }
+
+        renderChipsBar();
     }
 
+    // ── Drag & Drop / Upload to POST /capture/files ──────────────────────────────────────
+    async function uploadAndCaptureFiles(fileList) {
+        const incoming = Array.from(fileList || []);
+        if (!incoming.length) return;
+        setError(null);
+        const nextFiles = [...state.pickedFiles];
+        for (const f of incoming) {
+            const kind = guessMediaKind(f);
+            const curKindCount = nextFiles.filter((x) => x.kind === kind).length;
+            if (curKindCount >= REFERENCE_LIMITS[kind]) {
+                setError({ message: `At most ${REFERENCE_LIMITS[kind]} ${kind} files can be added.` });
+                continue;
+            }
+            try {
+                const fd = new FormData();
+                fd.append("image", f, f.name);
+                fd.append("type", "input");
+                fd.append("subfolder", "h3_writer_picks");
+                fd.append("overwrite", "true");
+                const upResp = await api.fetchApi("/upload/image", { method: "POST", body: fd });
+                if (!upResp.ok) throw new Error(`Upload failed (${upResp.status})`);
+                const upJson = await upResp.json();
+                nextFiles.push({
+                    kind,
+                    name: upJson.name || f.name,
+                    subfolder: upJson.subfolder || "h3_writer_picks",
+                    type: upJson.type || "input",
+                    sound: true,
+                });
+            } catch (err) {
+                setError({ message: `Could not upload ${f.name}: ${err?.message || err}` });
+            }
+        }
+        state.pickedFiles = nextFiles;
+        await syncPickedFilesToServer();
+    }
+
+    async function syncPickedFilesToServer() {
+        const body = {
+            files: state.pickedFiles,
+            video_samples: state.video_samples,
+        };
+        const res = await apiCall("/capture/files", { method: "POST", body });
+        if (!res.ok) {
+            setError(res.error);
+            return;
+        }
+        state.source = "files";
+        state.capture_id = res.capture_id || "";
+        state.refs = Array.isArray(res.refs) ? res.refs : [];
+        state.keyframes = Array.isArray(res.keyframes) ? res.keyframes : [];
+        state.warnings = Array.isArray(res.warnings) ? res.warnings : [];
+        state.keyframe_error = extractKeyframeWarning(res);
+        renderRefs();
+    }
+
+    async function removePickedFile(idx) {
+        if (idx < 0 || idx >= state.pickedFiles.length) return;
+        const removed = state.pickedFiles[idx];
+        const kind = removed.kind;
+        const beforeOfKind = state.pickedFiles
+            .map((f, i) => ({ f, i }))
+            .filter((x) => x.f.kind === kind);
+        state.pickedFiles.splice(idx, 1);
+        const afterIndices = beforeOfKind.filter((x) => x.i !== idx).map((x) => x.i);
+        const oldToNew = new Map();
+        beforeOfKind.forEach((entry, oldPos) => {
+            const newPos = afterIndices.indexOf(entry.i);
+            oldToNew.set(oldPos + 1, newPos >= 0 ? newPos + 1 : null);
+        });
+        state.brief = rewriteReferenceTagsInText(state.brief, kind, oldToNew);
+        briefTa.value = state.brief;
+        syncBriefCount();
+        await syncPickedFilesToServer();
+    }
+
+    async function reorderPickedFiles(fromIdx, toIdx) {
+        if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= state.pickedFiles.length || toIdx >= state.pickedFiles.length) return;
+        const moved = state.pickedFiles[fromIdx];
+        const kind = moved.kind;
+        const beforeOfKind = state.pickedFiles.filter((f) => f.kind === kind);
+        state.pickedFiles.splice(fromIdx, 1);
+        state.pickedFiles.splice(toIdx, 0, moved);
+        const afterOfKind = state.pickedFiles.filter((f) => f.kind === kind);
+        const oldToNew = new Map();
+        beforeOfKind.forEach((item, oldPos) => {
+            const newPos = afterOfKind.indexOf(item);
+            if (newPos >= 0) oldToNew.set(oldPos + 1, newPos + 1);
+        });
+        state.brief = rewriteReferenceTagsInText(state.brief, kind, oldToNew);
+        briefTa.value = state.brief;
+        syncBriefCount();
+        await syncPickedFilesToServer();
+    }
+
+    fileInput.onchange = () => {
+        if (fileInput.files?.length) uploadAndCaptureFiles(fileInput.files);
+        fileInput.value = "";
+    };
+    mediaGrid.addEventListener("dragover", (e) => {
+        if (state.dragPickedIdx !== null) return;
+        if (e.dataTransfer?.types?.includes?.("Files")) {
+            e.preventDefault();
+            mediaGrid.classList.add("is-dragover");
+        }
+    });
+    mediaGrid.addEventListener("dragleave", () => mediaGrid.classList.remove("is-dragover"));
+    mediaGrid.addEventListener("drop", (e) => {
+        mediaGrid.classList.remove("is-dragover");
+        if (state.dragPickedIdx !== null) return;
+        if (e.dataTransfer?.files?.length) {
+            e.preventDefault();
+            e.stopPropagation();
+            uploadAndCaptureFiles(e.dataTransfer.files);
+        }
+    });
+
+    btnClearMedia.onclick = () => {
+        state.pickedFiles = [];
+        state.refs = [];
+        state.keyframes = [];
+        state.warnings = [];
+        state.keyframe_error = "";
+        state.capture_id = "";
+        state.source = "graph";
+        renderRefs();
+    };
+
+    // ── Backend API Calls ────────────────────────────────────────────────────────────────
     function renderHeld() {
         if (!state.held.length) {
-            heldPill.style.display = "none";
             btnUnload.style.display = "none";
             return;
         }
-        heldPill.style.display = "";
-        heldPill.textContent = `Held: ${state.held[0].model}`;
         btnUnload.style.display = "";
+        btnUnload.textContent = `Unload ${state.held[0].model}`;
     }
 
     async function refreshStatus() {
@@ -1444,14 +1821,36 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         state.supports_partial_execution = Boolean(res.supports_partial_execution);
         state.held = Array.isArray(res.held) ? res.held : [];
         const q = res.queue || {};
-        queuePill.textContent = q.running ? `running ${q.running}, pending ${q.pending || 0}` : "idle";
+        state.queueRunning = Number(q.running || 0);
+        queuePill.textContent = state.queueRunning ? `render active (${state.queueRunning})` : "GPU idle";
+        queuePill.dataset.tone = state.queueRunning ? "warn" : "ok";
         renderHeld();
+        renderFooterState();
         if (res.job && !state.job) {
             state.job = res.job;
-            renderJobState();
+            renderFooterState();
             pollJob(res.job.job_id);
         }
         return res;
+    }
+
+    async function fetchOptions() {
+        try {
+            const res = await apiCall("/options");
+            if (!res.ok) return;
+            const built = buildCopyValueMap(res);
+            if (built) state.copyMap = built;
+        } catch (_e) { /* older server */ }
+    }
+
+    async function fetchKeys() {
+        try {
+            const res = await apiCall("/keys");
+            if (res.ok && res.keys && typeof res.keys === "object") {
+                state.keysStatus = res.keys;
+                renderKeysChips();
+            }
+        } catch (_e) { /* ignore */ }
     }
 
     async function fetchModels() {
@@ -1459,28 +1858,66 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         if (state.base_url) q.set("base_url", state.base_url);
         if (state.vram_gb) q.set("vram_gb", state.vram_gb);
         const res = await apiCall(`/models?${q.toString()}`);
-        if (!res.ok) { setError(res.error); return; }
-        state.modelsData = res;
-        if (!state.model && res.recommended?.id) {
-            state.model = res.recommended.id;
-            modelInp.value = state.model;
+        if (!res.ok) {
+            gpuBox.textContent = res.error?.message || "Could not read GPU / Ollama info.";
+            return;
         }
-        renderModels();
+        state.modelsData = res;
+        renderModelsAdvice();
+        renderModelSummary();
     }
 
-    async function queuePartial(p, queue) {
-        const st = await refreshStatus();
-        const chk = canQueuePartialExecution(st, api);
+    function renderModelsAdvice() {
+        gpuBox.textContent = "";
+        const d = state.modelsData;
+        if (!d) return;
+        const g = d.gpu || {};
+        const line = document.createElement("div");
+        line.textContent = g.name
+            ? `${g.name}: ${g.free_gb ?? "?"} GB free now · ${g.after_release_gb ?? "?"} GB after unload · Ollama ${d.ollama?.version || "not running"}`
+            : `RAM free: ${d.ram_free_gb ?? "?"} GB · Ollama ${d.ollama?.version || "not running"}`;
+        gpuBox.appendChild(line);
+
+        const installed = Array.isArray(d.installed) ? d.installed : [];
+        if (installed.length) {
+            for (const m of installed.slice(0, 6)) {
+                const row = document.createElement("div");
+                row.className = "mmx-hw__model-pick";
+                row.textContent = `${m.name} (${m.size_gb ?? "?"} GB · fits: ${m.fits || "?"})`;
+                row.onclick = () => {
+                    state.provider = "ollama";
+                    provSel.value = "ollama";
+                    state.model = m.name;
+                    modelInp.value = m.name;
+                    saveModelPrefs(state);
+                    syncRelevantControls();
+                    renderModelSummary();
+                    renderFooterState();
+                };
+                gpuBox.appendChild(row);
+            }
+        }
+        if (d.recommended?.name && !state.model && state.provider === "ollama") {
+            state.model = d.recommended.name;
+            modelInp.value = state.model;
+            renderModelSummary();
+        }
+    }
+
+    async function queuePartial(promptObj, queue) {
+        const chk = canQueuePartialExecution(app, api, state.supports_partial_execution);
         if (!chk.ok) throw new Error(chk.message);
         return api.queuePrompt(
             queue.number ?? -1,
-            { output: { ...p.output, ...queue.nodes }, workflow: p.workflow },
+            { output: { ...promptObj.output, ...queue.nodes }, workflow: promptObj.workflow },
             { partialExecutionTargets: queue.targets },
         );
     }
 
     async function pullFromWorkflow(force = false, retriedMissing = false) {
         setError(null);
+        state.keyframe_error = "";
+        state.warnings = [];
         refreshGraphTargets();
         renderTargets();
         const p = await app.graphToPrompt();
@@ -1500,16 +1937,19 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
                 state.ref_source_id = "";
                 return pullFromWorkflow(force, true);
             }
-            if (plan.error?.code === "no_target" || plan.error?.code === "unsupported_target") {
+            if (plan.error?.code === "target_missing" || plan.error?.code === "target_unsupported") {
                 state.serverTargets = [];
                 state.refs = [];
+                state.keyframes = [];
                 state.capture_id = "";
+                state.usingDefaultSize = false;
+                state.defaultSizeTarget = null;
                 refreshGraphTargets();
                 renderTargets();
                 renderRefs();
                 shotInfo.textContent = state.target
-                    ? `Target: ${state.target.label} (no H3 Ref2VA node for reference media).`
-                    : "No prompt box or Ref2VA node found in graph.";
+                    ? `Target: ${state.target.label} (${plan.error?.message || "no H3 Ref2VA node for reference media"}).`
+                    : (plan.error?.message || "No prompt box or Ref2VA node found in graph.");
                 return;
             }
             setError(plan.error, () => pullFromWorkflow(force));
@@ -1517,22 +1957,55 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
 
         state.serverTargets = Array.isArray(plan.targets) ? plan.targets : [];
+        if (plan.capture_id === null && state.serverTargets.filter((x) => x.supported !== false).length > 1) {
+            state.capture_id = "";
+            state.refs = [];
+            state.keyframes = [];
+            state.usingDefaultSize = false;
+            state.defaultSizeTarget = null;
+            refreshGraphTargets();
+            renderTargets();
+            renderRefs();
+            setError({
+                message: "Multiple H3 Reference to Video nodes found. Pick which one supplies reference media:",
+                fix: { action: "pick_target", label: "Pick", targets: state.serverTargets.filter((x) => x.supported !== false) },
+            });
+            return;
+        }
+
         if (plan.target) {
+            state.source = plan.source || "graph";
             state.capture_id = plan.capture_id || "";
             state.refs = Array.isArray(plan.refs) ? plan.refs : [];
+            state.keyframes = Array.isArray(plan.keyframes) ? plan.keyframes : [];
+            state.warnings = Array.isArray(plan.warnings) ? plan.warnings : [];
+            state.keyframe_error = extractKeyframeWarning(plan);
+            const isNoRefTarget = plan.target.id === null || plan.target.id === undefined;
+            state.usingDefaultSize = isNoRefTarget;
+            state.defaultSizeTarget = isNoRefTarget ? plan.target : null;
             if (!state.trigger_line && plan.target.trigger_guess) {
                 state.trigger_line = plan.target.trigger_guess;
                 trigInp.value = state.trigger_line;
             }
-            if (plan.target.seconds) state.seconds = plan.target.seconds;
-            if (plan.target.ratio) state.ratio = plan.target.ratio;
-            if (!state.target_id) {
-                state.target_id = plan.target.id;
+            if (plan.target.seconds) {
+                state.seconds = String(Math.round(Number(plan.target.seconds) || 6));
+                durRange.value = String(Math.max(1, Math.min(15, Number(state.seconds) || 6)));
+                durOut.textContent = `${state.seconds} seconds`;
+            }
+            if (plan.target.ratio) {
+                state.ratio = plan.target.ratio;
+                syncRatioBtn();
+            }
+            if (!isNoRefTarget && !state.target_id) {
+                state.target_id = String(plan.target.id);
                 state.target_widget = "prompt";
             }
+        } else {
+            state.usingDefaultSize = false;
+            state.defaultSizeTarget = null;
         }
         refreshGraphTargets();
-        if (plan.target && state.target && String(state.target.id) === String(plan.target.id)) {
+        if (plan.target && plan.target.id != null && state.target && String(state.target.id) === String(plan.target.id)) {
             state.target = { ...plan.target, ...state.target, prompt: plan.target.prompt };
         }
         persistMeta();
@@ -1563,7 +2036,10 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             const res = await apiCall(`/capture/${encodeURIComponent(captureId)}`);
             if (!res.ok) { btnPrepCancel.style.display = "none"; setError(res.error); return; }
             state.refs = Array.isArray(res.refs) ? res.refs : state.refs;
-            if (res.target) state.target = res.target;
+            state.keyframes = Array.isArray(res.keyframes) ? res.keyframes : state.keyframes;
+            state.warnings = Array.isArray(res.warnings) ? res.warnings : state.warnings;
+            state.keyframe_error = extractKeyframeWarning(res);
+            if (res.target) state.target = { ...state.target, ...res.target };
             renderRefs();
             if (res.state === "ready") {
                 btnPrepCancel.style.display = "none";
@@ -1585,17 +2061,51 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         const res = await apiCall("/assemble", { method: "POST", body: req });
         if (!res.ok) { setError(res.error, () => runAssemble()); return; }
         state.assembleData = res;
-        state.rightTab = "sees";
-        renderTabs();
-        renderSees();
+        setRightView("sees");
+        seesPane.textContent = "";
+        const info = document.createElement("div");
+        info.className = "mmx-hw__row";
+        const p1 = document.createElement("span");
+        p1.className = "mmx-hw__pill";
+        p1.textContent = `Sends to: ${res.sends_to || "local"}`;
+        p1.dataset.tone = res.sends_outside ? "warn" : "ok";
+        const p2 = document.createElement("span");
+        p2.className = "mmx-hw__pill";
+        p2.textContent = `~${res.tokens_estimate || 0} tokens · ${res.guide_source || "built-in"}`;
+        info.append(p1, p2);
+        seesPane.appendChild(info);
+        if (Array.isArray(res.warnings)) {
+            for (const w of res.warnings) {
+                const n = document.createElement("div");
+                n.className = "mmx-hw__note";
+                n.textContent = String(w);
+                seesPane.appendChild(n);
+            }
+        }
+        const sysPre = document.createElement("pre");
+        sysPre.className = "mmx-hw__sees-pre";
+        sysPre.textContent = `SYSTEM:\n${res.system || ""}`;
+        const usrPre = document.createElement("pre");
+        usrPre.className = "mmx-hw__sees-pre";
+        usrPre.textContent = `USER:\n${res.user || ""}`;
+        seesPane.append(sysPre, usrPre);
     }
 
     async function runJob(kind, consentHost = "") {
         setError(null);
         state.stopRequestedDuringQueue = false;
+        if (kind === "refine") {
+            state.prev_prompt_before_refine = promptTa.value;
+        }
         const p = await app.graphToPrompt();
         const req = buildRequestObject(state, { consentHost });
-        const body = { kind, request: req, graph: p.output };
+        const body = {
+            kind,
+            request: req,
+            graph: p.output,
+            allow_now: canRunNowLane(state.provider),
+            client_id: api.clientId || "",
+        };
         if (kind === "refine") {
             body.prompt = promptTa.value;
             body.instruction = refineInp.value;
@@ -1605,9 +2115,14 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
             setError(job.error, (host) => runJob(kind, host || ""));
             return;
         }
-        state.job = { job_id: job.job_id, state: "waiting", phase: "queued", seq: 0, text: "" };
-        renderJobState();
-        if (job.waiting_for?.text) queuePill.textContent = job.waiting_for.text;
+        state.job = { job_id: job.job_id, state: job.lane === "now" ? "running" : "waiting", phase: job.lane === "now" ? "running" : "queued", seq: 0, text: "" };
+        renderFooterState();
+
+        // Instant "now" lane (cloud & template): backend already started it; skip ComfyUI queuePartial!
+        if (job.lane === "now" || !job.queue) {
+            pollJob(job.job_id);
+            return;
+        }
 
         try {
             const qRes = await queuePartial(p, job.queue);
@@ -1626,8 +2141,8 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         } catch (err) {
             await apiCall(`/job/${encodeURIComponent(job.job_id)}/cancel`, { method: "POST", body: {} });
             state.job = null;
-            renderJobState();
-            setError({ message: String(err?.message || err), fix: { action: "retry", label: "Retry" } }, () => runJob(kind));
+            renderFooterState();
+            setError({ message: String(err?.message || err) });
         }
     }
 
@@ -1636,131 +2151,202 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         const step = async () => {
             if (!win.isConnected) return;
             const res = await apiCall(`/job/${encodeURIComponent(jobId)}`);
-            if (!res.ok) { setError(res.error); return; }
-            state.job = res;
-            if (res.text && (res.state === "running" || res.state === "waiting")) {
+            if (!res.ok) { state.job = null; renderFooterState(); setError(res.error); return; }
+            state.job = { ...(state.job || {}), ...res, job_id: jobId };
+            if (res.text && res.state === "running") {
                 promptTa.value = res.text;
+                syncEditorHighlights();
             }
             if (res.state === "done") {
-                state.last_prompt = res.prompt || res.text || "";
-                state.last_negative = res.negative || "";
-                state.audit = res.audit || null;
-                state.repaired = Boolean(res.repaired);
-                state.usage = res.usage || null;
-                state.dynamic_box_note = res.dynamic_box_note || "";
-                state.prompt_for_dynamic_box = res.prompt_for_dynamic_box || "";
+                const r = res.result || {};
+                state.last_prompt = r.prompt || "";
+                state.last_negative = r.negative || "";
+                state.prompt_for_dynamic_box = r.prompt_for_dynamic_box || state.last_prompt;
+                state.dynamic_box_note = r.dynamic_box_note || "";
+                state.audit = r.audit || null;
+                state.repaired = Boolean(r.repaired);
+                state.usage = r.usage || null;
                 promptTa.value = state.last_prompt;
-                syncApplyButtons();
-                if (state.last_negative && !negTa.value) {
-                    state.negative = state.last_negative;
-                    negTa.value = state.last_negative;
-                }
+                setRightView("prompt");
+                syncEditorHighlights();
+                renderAudit();
                 persistMeta();
-                renderJobState();
+                state.job = null;
+                updateFabState({ status: "ready" });
+                renderFooterState();
                 refreshStatus();
                 return;
             }
             if (res.state === "failed" || res.state === "cancelled") {
-                renderJobState();
+                state.job = null;
+                renderFooterState();
                 if (res.error) setError(res.error, (host) => runJob(res.kind || "write", host || ""));
                 refreshStatus();
                 return;
             }
-            renderJobState();
-            pollTimer = setTimeout(step, 1000);
+            renderFooterState();
+            pollTimer = setTimeout(step, 800);
         };
-        pollTimer = setTimeout(step, 1000);
+        pollTimer = setTimeout(step, 400);
+    }
+
+    function renderAudit() {
+        auditStrip.textContent = "";
+        if (state.audit) {
+            const p = document.createElement("span");
+            p.className = "mmx-hw__pill";
+            p.dataset.tone = state.audit.ok ? "ok" : "warn";
+            p.textContent = state.audit.ok ? "Audit PASS" : `Audit: ${(state.audit.issues || []).length} issue(s)`;
+            auditStrip.appendChild(p);
+        }
+        if (state.repaired) {
+            const p = document.createElement("span");
+            p.className = "mmx-hw__pill";
+            p.textContent = "Repaired";
+            auditStrip.appendChild(p);
+        }
+        if (state.dynamic_box_note) {
+            dynNote.style.display = "";
+            dynNote.textContent = state.dynamic_box_note;
+        } else {
+            dynNote.style.display = "none";
+        }
     }
 
     const onWsJob = (ev) => {
-        const detail = ev?.detail;
         if (!state.job) return;
-        const { matched, needsResync } = applyWsEvent(state.job, detail);
+        const { matched, needsResync } = applyWsEvent(state.job, ev.detail);
         if (!matched) return;
-        promptTa.value = state.job.text;
-        syncApplyButtons();
-        renderJobState();
-        if (needsResync || state.job.done) {
-            pollJob(state.job.job_id);
+        if (state.job.text) {
+            promptTa.value = state.job.text;
+            syncEditorHighlights();
         }
+        renderFooterState();
+        if (needsResync || state.job.done) pollJob(state.job.job_id);
     };
     api.addEventListener("mmx.h3_writer.job", onWsJob);
 
+    // ── Button Actions ───────────────────────────────────────────────────────────────────
     btnPull.onclick = () => pullFromWorkflow(false);
     btnPrep.onclick = () => pullFromWorkflow(true);
     btnPrepCancel.onclick = async () => {
         if (state.capture_id) await apiCall(`/capture/${encodeURIComponent(state.capture_id)}/cancel`, { method: "POST", body: {} });
+        clearPoll();
         btnPrepCancel.style.display = "none";
     };
-    btnWrite.onclick = () => runJob("write");
-    btnRefine.onclick = () => runJob("refine");
-    btnSee.onclick = () => runAssemble();
-    btnStop.onclick = async () => {
-        state.stopRequestedDuringQueue = true;
-        if (state.job?.job_id) {
+    btnGenerate.onclick = async () => {
+        const running = Boolean(state.job && (state.job.state === "running" || state.job.state === "waiting"));
+        if (running) {
+            state.stopRequestedDuringQueue = true;
             await apiCall(`/job/${encodeURIComponent(state.job.job_id)}/cancel`, { method: "POST", body: {} });
+            clearPoll();
+            state.job = null;
+            renderFooterState();
+            return;
         }
+        runJob("write");
+    };
+    btnToggleRefine.onclick = () => {
+        state.refineOpen = !state.refineOpen;
+        refineBar.hidden = !state.refineOpen;
+        if (state.refineOpen) refineInp.focus();
+    };
+    btnRefineGo.onclick = () => runJob("refine");
+    btnRestoreRefine.onclick = () => {
+        if (!state.prev_prompt_before_refine) return;
+        promptTa.value = state.prev_prompt_before_refine;
+        state.last_prompt = promptTa.value;
+        state.prev_prompt_before_refine = "";
+        syncEditorHighlights();
+        renderFooterState();
+        persistMeta();
     };
     btnUnload.onclick = async () => {
         const h = state.held[0];
         if (!h) return;
-        await apiCall("/unload", { method: "POST", body: { provider: h.provider, model: h.model, base_url: h.base_url || "" } });
+        const res = await apiCall("/unload", { method: "POST", body: { provider: h.provider, model: h.model, base_url: h.base_url } });
+        if (!res.ok) setError(res.error);
         refreshStatus();
+        fetchModels();
     };
 
     btnApply.onclick = () => {
-        refreshGraphTargets();
-        const res = applyPromptToTarget(app.rootGraph || app.graph, state.target, {
-            prompt: promptTa.value,
-            prompt_for_dynamic_box: state.prompt_for_dynamic_box,
-            dynamic_box_note: state.dynamic_box_note,
-        }, { app });
-        applyStatus.style.display = "";
+        setError(null);
+        const res = applyPromptToTarget(
+            app.rootGraph || app.graph,
+            state.target,
+            { prompt: promptTa.value, prompt_for_dynamic_box: state.prompt_for_dynamic_box || promptTa.value },
+            { app },
+        );
         if (res.ok) {
             state.undo = res.undo;
-            btnUndo.disabled = false;
+            updateFabState({ status: "idle" });
+            renderFooterState();
+            applyStatus.style.display = "";
             applyStatus.dataset.tone = "ok";
-            applyStatus.textContent = `Applied to ${res.writtenTo} (Ctrl+Z to undo)`;
-        } else if (res.reason === "wired_writer" && res.writerNode) {
-            const cRes = copySettingsToWriterNode(res.writerNode, state, { app });
-            state.undo = cRes.undo;
-            btnUndo.disabled = !cRes.undo.length;
-            applyStatus.dataset.tone = "ok";
-            applyStatus.textContent = "Copied settings to H3 Prompt Writer";
-        } else {
-            applyStatus.dataset.tone = "warn";
-            applyStatus.textContent = res.message || "Use Copy instead";
+            applyStatus.textContent = `Applied (Ctrl+Z to undo)`;
+            syncApplyAndSyncDot();
+            return;
         }
+        if (res.reason === "wired_writer" && res.writerNode) {
+            const cRes = copySettingsToWriterNode(res.writerNode, state, {
+                app,
+                graph: res.writerNode.graph || app.rootGraph || app.graph,
+                copyMap: state.copyMap,
+            });
+            state.undo = cRes.undo;
+            updateFabState({ status: "idle" });
+            renderFooterState();
+            applyStatus.style.display = "";
+            applyStatus.dataset.tone = cRes.skipped?.length ? "warn" : "ok";
+            applyStatus.textContent = cRes.skipped?.length
+                ? `Copied to H3 Prompt Writer (skipped: ${cRes.skipped.join(", ")})`
+                : "Copied settings to H3 Prompt Writer";
+            centerOnExecId(app, res.linked_from?.node_id);
+            return;
+        }
+        setError({ message: res.message || "Could not apply prompt." });
     };
+
     btnUndo.onclick = () => {
         if (restoreUndoSnapshot(state.undo, { app })) {
             state.undo = null;
-            btnUndo.disabled = true;
+            renderFooterState();
             applyStatus.style.display = "";
             applyStatus.dataset.tone = "";
             applyStatus.textContent = "Undone";
+            syncApplyAndSyncDot();
         }
     };
     btnCopyP.onclick = async () => {
-        try { await navigator.clipboard.writeText(promptTa.value); applyStatus.style.display = ""; applyStatus.textContent = "Prompt copied"; }
-        catch (_e) { /* ignore */ }
+        try {
+            await navigator.clipboard.writeText(promptTa.value);
+            applyStatus.style.display = "";
+            applyStatus.dataset.tone = "ok";
+            applyStatus.textContent = "Prompt copied";
+        } catch (_e) { /* ignore */ }
     };
     btnCopyN.onclick = async () => {
-        try { await navigator.clipboard.writeText(negTa.value || state.last_negative); applyStatus.style.display = ""; applyStatus.textContent = "Negative copied"; }
-        catch (_e) { /* ignore */ }
+        try {
+            await navigator.clipboard.writeText(negTa.value || state.last_negative);
+            applyStatus.style.display = "";
+            applyStatus.dataset.tone = "ok";
+            applyStatus.textContent = "Negative copied";
+        } catch (_e) { /* ignore */ }
     };
 
     const close = () => {
         clearPoll();
+        highlighter.clear();
         api.removeEventListener("mmx.h3_writer.job", onWsJob);
         win.remove();
         activeWindow = null;
-        setTopbarOpenState(false);
+        updateFabState({ open: false });
     };
     btnClose.onclick = close;
 
     document.body.appendChild(win);
-    setTopbarOpenState(true);
+    updateFabState({ open: true, status: fabStatus === "ready" ? "idle" : fabStatus });
 
     const focusWith = ({ targetNode: tNode, targetWidget: tWidget, writerNode: wNode } = {}) => {
         if (tNode) {
@@ -1773,12 +2359,21 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
         }
         if (wNode) {
             const b = wNode.widgets?.find((w) => w?.name === "brief")?.value;
-            if (b && !state.brief) { state.brief = String(b); briefTa.value = state.brief; }
+            if (b && !state.brief) {
+                state.brief = String(b);
+                briefTa.value = state.brief;
+                syncBriefCount();
+            }
         }
         refreshGraphTargets();
         renderTargets();
         syncRelevantControls();
+        renderModelSummary();
+        syncEditorHighlights();
+        renderFooterState();
         refreshStatus();
+        fetchOptions();
+        fetchKeys();
         fetchModels();
         pullFromWorkflow(false);
     };
@@ -1788,22 +2383,116 @@ export function openH3WriterWindow({ targetNode = null, targetWidget = "", write
     return activeWindow;
 }
 
-function mountTopbarButton() {
-    if (typeof document === "undefined" || document.getElementById(TOPBAR_BTN_ID)) return true;
+function mountFloatingLauncher() {
+    if (typeof document === "undefined") return;
+    // Remove any legacy topbar launcher if present
+    document.getElementById("mmx-h3-writer-topbar-btn")?.remove();
+    const allExisting = document.querySelectorAll(`#${FAB_BTN_ID}`);
+    if (allExisting.length > 1) {
+        for (let i = 1; i < allExisting.length; i++) allExisting[i].remove();
+    }
+    if (allExisting[0]?.isConnected) return;
+
     ensureWinStyles();
-    const host = app.menu?.settingsGroup?.element
-        || document.querySelector(".comfyui-menu-right, .actionbar-container, .comfyui-menu, .top-menu-container");
-    if (!host) return false;
     const btn = document.createElement("button");
-    btn.id = TOPBAR_BTN_ID;
+    btn.id = FAB_BTN_ID;
     btn.type = "button";
-    btn.className = "mmx-hw-topbar-btn";
-    btn.textContent = "H3 Prompt";
-    btn.title = "Open H3 Prompt Writer floating window (Alt+Shift+P)";
+    btn.className = "mmx-hw-fab";
+    btn.setAttribute("aria-label", "Open H3 Prompt Writer (Alt+Shift+P)");
+    btn.setAttribute("aria-expanded", activeWindow ? "true" : "false");
+    btn.title = "Open H3 Prompt Writer (Alt+Shift+P) — drag to snap to edge";
     btn.dataset.open = activeWindow ? "true" : "false";
-    btn.addEventListener("click", () => toggleH3WriterWindow());
-    host.appendChild(btn);
-    return true;
+
+    const mark = document.createElement("span");
+    mark.className = "mmx-hw-fab__mark";
+    mark.textContent = "H3";
+    const lbl = document.createElement("span");
+    lbl.className = "mmx-hw-fab__lbl";
+    lbl.textContent = "Prompt";
+    const dot = document.createElement("span");
+    dot.className = "mmx-hw-fab__dot";
+    dot.dataset.status = fabStatus;
+    dot.setAttribute("aria-hidden", "true");
+    btn.append(mark, lbl, dot);
+    document.body.appendChild(btn);
+
+    let saved = loadFabPrefs() || { side: "right", yPct: 0.14 };
+    const placeFab = (opts = {}) => {
+        const w = btn.offsetWidth || 92;
+        const h = btn.offsetHeight || 38;
+        const pos = clampFabPosition({
+            side: saved.side,
+            yPct: saved.yPct,
+            viewportW: window.innerWidth,
+            viewportH: window.innerHeight,
+            fabW: w,
+            fabH: h,
+            snap: true,
+            ...opts,
+        });
+        btn.style.left = `${pos.left}px`;
+        btn.style.top = `${pos.top}px`;
+        btn.dataset.side = pos.side;
+        return pos;
+    };
+    placeFab();
+
+    let suppressClick = false;
+    btn.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startRect = btn.getBoundingClientRect();
+        let didDrag = false;
+        const onMove = (ev) => {
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!didDrag && Math.hypot(dx, dy) > 5) {
+                didDrag = true;
+                btn.classList.add("is-dragging");
+            }
+            if (!didDrag) return;
+            placeFab({
+                x: startRect.left + dx,
+                y: startRect.top + dy,
+                snap: false,
+            });
+        };
+        const onUp = (ev) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            if (!didDrag) return;
+            btn.classList.remove("is-dragging");
+            suppressClick = true;
+            setTimeout(() => { suppressClick = false; }, 120);
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            const snapped = placeFab({
+                x: startRect.left + dx,
+                y: startRect.top + dy,
+                snap: true,
+            });
+            saved = { side: snapped.side, yPct: snapped.yPct };
+            saveFabPrefs(saved);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+    });
+
+    btn.addEventListener("click", (e) => {
+        if (suppressClick) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
+        toggleH3WriterWindow();
+    });
+
+    window.addEventListener("resize", () => {
+        if (btn.isConnected) placeFab();
+    });
 }
 
 app.registerExtension({
@@ -1828,9 +2517,7 @@ app.registerExtension({
         },
     ],
     setup() {
-        if (!mountTopbarButton() && typeof requestAnimationFrame === "function") {
-            requestAnimationFrame(() => mountTopbarButton());
-        }
+        mountFloatingLauncher();
     },
     beforeRegisterNodeDef(nodeType, nodeData) {
         const name = nodeData?.name;

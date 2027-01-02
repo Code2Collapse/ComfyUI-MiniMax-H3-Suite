@@ -30,8 +30,10 @@ from mmx_utils.llm_http import (  # noqa: E402
     BackendError,
     chat,
     offline,
+    pasted_key_note,
     preflight,
     scrub,
+    shown_name,
 )
 from mmx_utils.prompt_writer import (  # noqa: E402
     PLAN_FIELDS,
@@ -140,6 +142,8 @@ class MiniMaxH3_PromptWriter(io.ComfyNode):
         used = TEMPLATE
         cfg = BackendConfig(backend, base_url.strip(), model.strip(), api_key_env.strip(), float(timeout_s),
                             float(temperature), int(max_tokens))
+        if note := pasted_key_note(api_key_env):
+            report.append(note)
         if backend != TEMPLATE and offline():
             report.append(f"{OFFLINE_ENV} is set: no network - template used instead of {backend}")
             backend = TEMPLATE
@@ -156,13 +160,13 @@ class MiniMaxH3_PromptWriter(io.ComfyNode):
             except BackendError as e:
                 why = scrub(e.message, secret, cfg.key)
                 if on_failure == ON_FAILURE[1]:
-                    raise RuntimeError(f"H3 Prompt Writer: {backend} failed - {why}") from None
+                    raise RuntimeError(f"H3 Prompt Writer: {backend} failed - {why}" + (f" {note}" if note else "")) from None
                 report.append(f"{backend} failed - {why}; the deterministic template was used")
                 plan = template_plan(family, brief)
             for line in cfg.log:
                 report.append("  " + scrub(line, cfg.key))
             if cfg.api_key_env:
-                report.append(f"key: from ${cfg.api_key_env} ({'set' if cfg.key else 'not set'})")
+                report.append(f"key: from ${shown_name(cfg.api_key_env)} ({'set' if cfg.key else 'not set'})")
         prompt, problems = serialise(plan, subject_name, head_size_mode, bool(face_closeup_reference))
         ms = (time.perf_counter() - t0) * 1000.0
         from_llm = [k for k in PLAN_FIELDS if plan.source.get(k) == "llm"]

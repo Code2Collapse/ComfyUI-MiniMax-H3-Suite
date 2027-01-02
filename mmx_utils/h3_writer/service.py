@@ -77,6 +77,7 @@ class Hooks:
     phase: Callable[[str], None] = lambda name: None            # making_room, loading, reading, checking, ...
     on_text: Callable[[str | None], None] | None = None         # live text; None = a new text starts
     may_send_to: str | None = None                              # Settings.may_send_to; the node leaves it None
+    may_stay: Callable[[], bool] = lambda: True                 # False: a render waits, so the prompt model must go
 
 
 @dataclass
@@ -112,6 +113,11 @@ def release(prov: Any, unload: bool) -> str | None:
     if said:
         _LOG.info("H3 Prompt Writer: %s", said)
     return said
+
+
+def _must_unload(req: Request, hooks: Hooks) -> bool:
+    """unload_after, and also without it when the next render is already waiting for the GPU."""
+    return bool(req.unload_after) or not hooks.may_stay()
 
 
 def resolve_mode(req: Request, notes: list[str]) -> tuple[Mode, bool]:
@@ -161,14 +167,18 @@ def prepare(req: Request, m: Mode, refs: list[media.Reference], texts: dict, bri
                           lip_guide, revise)
 
 
-def guide_texts(req: Request, m: Mode, report: list[str]) -> dict:
-    """The official guide(s) of the mode, or the built-in summary, as assembly.build wants them."""
+def guide_texts(req: Request, m: Mode, report: list[str], may_fetch: bool = True) -> dict:
+    """The official guide(s) of the mode, or the built-in summary, as assembly.build wants them. may_fetch False: only
+    what is on the disk, whatever the request says."""
     gdir = dl.guide_dir()
-    allow_fetch = dl.downloads_allowed(req.downloads)
+    allow_fetch = may_fetch and dl.downloads_allowed(req.downloads)
     guide_notes: list[str] = []
     base_text, base_src = guides.load_guide("base", gdir, allow_fetch, notes=guide_notes)
     ref_text, ref_src = (guides.load_guide("reference", gdir, allow_fetch, notes=guide_notes)
                          if m.guide == "reference" else ("", ""))
+    if not may_fetch and dl.downloads_allowed(req.downloads) and "built-in" in base_src + ref_src:
+        guide_notes = [n for n in guide_notes if not n.endswith("downloads are off")] + [
+            "the official guides (about 40 KB) are fetched when the job runs; this preview shows the built-in summary"]
     report.append(f"guide: {ref_src if m.guide == 'reference' else base_src}"
                   + (f" (+ shared base rules: {base_src})" if m.guide == "reference" else ""))
     report.extend("guide note: " + n for n in guide_notes)
@@ -177,8 +187,8 @@ def guide_texts(req: Request, m: Mode, report: list[str]) -> dict:
 
 def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears: bool = False,
             revise: tuple[str, str] | None = None) -> tuple[dict[str, Any], list[str]]:
-    """(the conversation write() would send, report lines). Asks no model and loads nothing. sees / hears: what the
-    model takes. Marks each reference as sent or not."""
+    """(the conversation write() would send, report lines). Asks no model, loads and downloads nothing. sees / hears:
+    what the model takes. Marks each reference as sent or not."""
     notes: list[str] = []
     report: list[str] = []
     m, lips = resolve_mode(req, notes)
@@ -191,8 +201,15 @@ def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears:
         def capabilities():
             return {"images": sees, "audio": hears}
     send_visual, send_audio, media_notes = pipeline.media_plan(_Model, refs, req.media_to_model)
-    texts = guide_texts(req, m, report)
-    return prepare(req, m, refs, texts, req.brief, lips, send_visual, send_audio, revise), report + notes + media_notes
+    texts = guide_texts(req, m, report, may_fetch=False)
+    brief = req.brief
+    if req.prompt_structure == BJ.STRUCTURED:
+        if req.provider == TEMPLATE or BJ.from_text(brief) is not None:             # no model takes part in this
+            _, brief, _ = _structure(None, brief, m, req.duration_seconds, refs, "", notes, req.max_tokens, req.seed)
+        else:
+            notes.append("brief JSON: the model first turns the brief into JSON, and the prompt is written from that; the "
+                         "final text differs from this preview")
+    return prepare(req, m, refs, texts, brief, lips, send_visual, send_audio, revise), report + notes + media_notes
 
 
 def _with_trigger(prompt: str, trigger_line: str, report: list[str]) -> str:
@@ -275,7 +292,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
                               check_interrupt=hooks.check_interrupt, on_text=hooks.on_text, phase=hooks.phase)
         hooks.phase("releasing")
         done, prov = prov, None                         # released before the report, so the report can say so
-        released = release(done, req.unload_after)
+        unload = _must_unload(req, hooks)
+        released = release(done, unload)
         sent_imgs = sum(1 for r in refs if r.sent and r.kind == "image")
         sent_vids = sum(1 for r in refs if r.sent and r.kind == "video")
         sent_aud = sum(1 for r in refs if r.sent and r.kind == "audio")
@@ -294,6 +312,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         report.extend("http: " + line for line in getattr(done, "log", []))
         if released:
             report.append("prompt model: " + released)
+            if unload and not req.unload_after:
+                report.append("prompt model: unload_after is off, but a render is waiting, so it does not stay")
         report.append("a model reply is not deterministic: change seed for another (same inputs = cached)")
         prompt = _format(_with_trigger(result["prompt"], req.trigger_line, report), req.output_format, m,
                          req.duration_seconds, req.aspect_ratio, refs, negative_out, report)
@@ -306,7 +326,7 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         raise WriterError(scrub(e.message, secret)) from None
     finally:
         if prov is not None:                            # an error or Stop on the way
-            release(prov, req.unload_after)
+            release(prov, _must_unload(req, hooks))
 
 
 def _write_template(req: Request, m: Mode, lips: bool, refs: list[media.Reference], negative_out: str,

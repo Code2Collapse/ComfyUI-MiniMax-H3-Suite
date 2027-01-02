@@ -116,7 +116,10 @@ export function providerControlVisibility(provider) {
 
 function isWritableStringWidget(w) {
     if (!w || !w.name) return false;
-    if (w.hidden || w.options?.hidden || w.disabled) return false;
+    if (w.options?.hidden || w.disabled) return false;
+    // Note: ComfyUI sets w.hidden = true on DOM-backed customtext widgets inside closed subgraphs;
+    // allow customtext / multiline / known prompt names even when w.hidden is true.
+    if (w.type === "converted-widget") return false;
     if (typeof w.value !== "string" && w.type !== "customtext") return false;
     if (w.type === "customtext" || w.options?.multiline) return true;
     return GENERIC_PROMPT_NAMES.has(String(w.name));
@@ -134,7 +137,7 @@ export function promptWidgetsOfNode(node) {
     const names = [];
     const preferred = KNOWN_PROMPT_WIDGETS.get(cls);
     if (preferred) {
-        const pw = widgets.find((w) => w && w.name === preferred && !w.hidden && !w.options?.hidden);
+        const pw = widgets.find((w) => w && w.name === preferred && !w.options?.hidden);
         if (pw) names.push(pw.name);
     }
     for (const w of widgets) {
@@ -165,10 +168,12 @@ export function collectPromptTargets(rootGraph) {
             }
             const cls = String(n.type || n.comfyClass || "");
             const wNames = promptWidgetsOfNode(n);
+            const uofVal = String(widgetByName(n, "use_on_frames")?.value || "").trim();
             for (const widgetName of wNames) {
                 const title = String(n.title || cls || `Node ${idStr}`);
                 const inSubgraph = titlePrefix.length > 0;
                 const prefixStr = inSubgraph ? `${titlePrefix.join(" › ")} › ` : "";
+                const uofSuffix = uofVal ? ` [${uofVal.length > 22 ? `${uofVal.slice(0, 21)}…` : uofVal}]` : "";
                 out.push({
                     id: execId,
                     nodeId: idStr,
@@ -178,7 +183,8 @@ export function collectPromptTargets(rootGraph) {
                     widgetName,
                     isRef2VA: REF2VA_CLASSES.has(cls),
                     inSubgraph,
-                    label: `${prefixStr}${title} [${execId}].${widgetName}`,
+                    useOnFrames: uofVal,
+                    label: `${prefixStr}${title} [${execId}].${widgetName}${uofSuffix}`,
                 });
             }
         }
@@ -412,7 +418,30 @@ export function applyPromptToTarget(rootGraph, targetInfo, result, { app: appObj
         return { ok: false, reason: "missing", message: `Target node ${targetInfo.id} no longer exists in the graph.` };
     }
     const widgetName = String(targetInfo.widgetName || "prompt");
-    const linked = targetInfo.prompt?.linked_from || null;
+    let linked = targetInfo.prompt?.linked_from || null;
+    if (!linked) {
+        const inp = targetHit.node.inputs?.find((i) => i && i.name === widgetName);
+        if (inp && inp.link != null) {
+            const links = targetHit.graph?.links;
+            const linkObj = links instanceof Map ? links.get(inp.link) : links?.[inp.link];
+            if (linkObj) {
+                const srcNode = targetHit.graph?.getNodeById?.(linkObj.origin_id)
+                    || (targetHit.graph?._nodes || targetHit.graph?.nodes || []).find((n) => String(n?.id) === String(linkObj.origin_id));
+                if (srcNode) {
+                    const srcClass = String(srcNode.type || srcNode.comfyClass || "");
+                    const isWriter = srcClass === "MiniMaxH3_H3PromptWriter" || srcClass === "MiniMaxH3_PromptWriter";
+                    const srcExecId = findExecIdForNode(rootGraph, srcNode) || String(srcNode.id);
+                    linked = {
+                        node_id: srcExecId,
+                        class: srcClass,
+                        title: String(srcNode.title || srcClass),
+                        is_writer: isWriter,
+                        input: isWriter ? null : (promptWidgetsOfNode(srcNode)[0] || null),
+                    };
+                }
+            }
+        }
+    }
     const isDynamicTarget = Boolean(targetInfo.prompt?.dynamic);
     const promptPlain = String(result?.prompt || "");
     const promptDyn = String(result?.prompt_for_dynamic_box || promptPlain);
@@ -468,10 +497,43 @@ export function applyPromptToTarget(rootGraph, targetInfo, result, { app: appObj
 }
 
 /**
- * Copy window settings into a linked MiniMaxH3_H3PromptWriter node with undo snapshot.
+ * Resolve a raw key (e.g. "Replacement", "template", "lip_guide") to a valid option
+ * in a ComfyUI COMBO widget so copying settings into MiniMaxH3_H3PromptWriter never
+ * writes an invalid combo value that fails prompt validation.
  */
-export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null } = {}) {
-    if (!writerNode) return { ok: false, undo: [] };
+export function resolveComboValue(widget, rawVal, wName, copyMap = null) {
+    const vals = widget?.options?.values;
+    if (!Array.isArray(vals) || !vals.length) {
+        return { ok: true, value: rawVal };
+    }
+    if (vals.includes(rawVal)) return { ok: true, value: rawVal };
+    const mapped = copyMap?.[wName]?.[String(rawVal)] ?? copyMap?.[wName]?.[rawVal];
+    if (mapped !== undefined && vals.includes(mapped)) {
+        return { ok: true, value: mapped };
+    }
+    const norm = (s) => String(s || "").toLowerCase().replace(/[_-]+/g, " ").trim();
+    const target = norm(rawVal);
+    if (!target) return { ok: false, value: null };
+    const exactNorm = vals.filter((v) => norm(v) === target);
+    if (exactNorm.length === 1) return { ok: true, value: exactNorm[0] };
+    const prefix = vals.filter((v) => {
+        const nv = norm(v);
+        return nv.startsWith(`${target} `) || nv.startsWith(`${target}(`) || nv.startsWith(`${target} (`);
+    });
+    if (prefix.length === 1) return { ok: true, value: prefix[0] };
+    return { ok: false, value: null };
+}
+
+/**
+ * Copy window settings into a linked MiniMaxH3_H3PromptWriter node with undo snapshot.
+ * Maps raw window keys through copyMap (from GET /options) or safe combo resolution
+ * so combo widgets never receive values rejected by ComfyUI validation.
+ */
+export function copySettingsToWriterNode(writerNode, state, { app: appObj = null, graph = null, copyMap = null } = {}) {
+    if (!writerNode) return { ok: false, undo: [], skipped: [] };
+    const safeKeyEnv = (state?.api_key_env && !isLikelySecretKey(state.api_key_env))
+        ? state.api_key_env
+        : undefined;
     const map = {
         brief: state?.brief,
         video_role: state?.video_role,
@@ -480,9 +542,12 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
         provider: state?.provider,
         model_id: state?.model,
         base_url: state?.base_url,
-        negative_prompt: state?.negative,
+        api_key_env: safeKeyEnv,
+        media_to_model: state?.media,
+        negative: state?.negative,
     };
     const undo = [];
+    const skipped = [];
     const canvas = appObj?.canvas;
     const g = graph || writerNode.graph || appObj?.rootGraph || appObj?.graph;
     try { canvas?.emitBeforeChange?.(); } catch (_e) { /* ignore */ }
@@ -492,10 +557,15 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
             if (val === undefined || val === null) continue;
             const w = widgetByName(writerNode, wName);
             if (!w) continue;
+            const resolved = resolveComboValue(w, val, wName, copyMap);
+            if (!resolved.ok) {
+                skipped.push(wName);
+                continue;
+            }
             undo.push({ node: writerNode, graph: g, widgetName: wName, prevValue: w.value });
-            w.value = val;
-            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = val;
-            try { w.callback?.(val, canvas, writerNode, [0, 0], null); } catch (_e) { /* ignore */ }
+            w.value = resolved.value;
+            if (w.inputEl && "value" in w.inputEl) w.inputEl.value = resolved.value;
+            try { w.callback?.(resolved.value, canvas, writerNode, [0, 0], null); } catch (_e) { /* ignore */ }
         }
         writerNode.setDirtyCanvas?.(true, true);
     } finally {
@@ -503,7 +573,7 @@ export function copySettingsToWriterNode(writerNode, state, { app: appObj = null
         try { canvas?.emitAfterChange?.(); } catch (_e) { /* ignore */ }
         try { appObj?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
     }
-    return { ok: true, undo };
+    return { ok: true, undo, skipped };
 }
 
 /**
@@ -583,4 +653,175 @@ export function loadWorkflowMeta(rootGraph) {
         target_id: String(m.target_id || ""),
         target_widget: String(m.target_widget || ""),
     };
+}
+
+/**
+ * Extract a non-blocking keyframe warning returned alongside state === "ready"
+ * on /capture/plan or /capture/{id} replies (L9.701).
+ */
+export function extractKeyframeWarning(reply) {
+    const msg = reply && typeof reply.keyframe_error === "string" ? reply.keyframe_error.trim() : "";
+    return msg;
+}
+
+/**
+ * Convert GET /mmx/h3_writer/options response into a { [widgetName]: { [key]: node_value } }
+ * lookup table for resolveComboValue() when copying settings into MiniMaxH3_H3PromptWriter.
+ */
+export function buildCopyValueMap(optionsRes) {
+    if (!optionsRes || typeof optionsRes !== "object") return null;
+    const cm = optionsRes.copy_map && typeof optionsRes.copy_map === "object" ? optionsRes.copy_map : {};
+    const out = {};
+    const pairs = [
+        ["modes", cm.mode || "mode"],
+        ["providers", cm.provider || "provider"],
+        ["media", cm.media || "media_to_model"],
+        ["roles", cm.video_role || "video_role"],
+    ];
+    for (const [listKey, widgetName] of pairs) {
+        const arr = optionsRes[listKey];
+        if (!Array.isArray(arr)) continue;
+        const tbl = {};
+        for (const item of arr) {
+            if (item && item.key !== undefined && typeof item.node_value === "string") {
+                tbl[String(item.key)] = item.node_value;
+            }
+        }
+        if (Object.keys(tbl).length) out[widgetName] = tbl;
+    }
+    return Object.keys(out).length ? out : null;
+}
+
+/**
+ * Single-pass tag renumbering for dropped/standalone media reorder (e.g. swap <Picture 1> <-> <Picture 2>
+ * without cascading collisions). `oldToNew` maps 1-based old index -> 1-based new index (or null if removed).
+ */
+export function rewriteReferenceTagsInText(text, kind, oldToNew) {
+    const src = String(text ?? "");
+    if (!src || !oldToNew) return src;
+    const tagWord = kind === "image" ? "Picture" : kind === "video" ? "Video" : kind === "audio" ? "Audio" : "";
+    if (!tagWord) return src;
+    const legacyWord = kind === "image" ? "Image" : tagWord;
+    const map = oldToNew instanceof Map ? oldToNew : new Map(Object.entries(oldToNew).map(([k, v]) => [Number(k), v]));
+    const re = new RegExp(`<${tagWord}\\s+(\\d+)>|@${legacyWord}(\\d+)\\b`, "gi");
+    return src.replace(re, (full, nOfficial, nLegacy) => {
+        const oldNum = Number(nOfficial || nLegacy);
+        if (!map.has(oldNum)) return full;
+        const nextNum = map.get(oldNum);
+        if (nextNum == null) return full;
+        return nOfficial ? `<${tagWord} ${nextNum}>` : `@${legacyWord}${nextNum}`;
+    });
+}
+
+/**
+ * Cloud providers and template can run on the backend's instant "now" lane even while
+ * a ComfyUI GPU render is active (`allow_now: true`). Local Ollama stays on the queue lane.
+ */
+export function canRunNowLane(provider) {
+    return String(provider || "ollama") !== "ollama";
+}
+
+/**
+ * Format a compact, human-readable dropdown label for a target prompt box
+ * (preserving subgraph path and use_on_frames when present).
+ */
+export function formatTargetOptionLabel(target) {
+    if (!target) return "";
+    const rawTitle = String(target.title || target.class || target.classType || "Node")
+        .replace(/\s*\(Prompt\)\s*$/i, "")
+        .trim();
+    const prefix = target.inSubgraph && target.label && target.label.includes("›")
+        ? `${target.label.split("›")[0].trim()} › `
+        : "";
+    const wName = target.widgetName || "prompt";
+    const base = `${prefix}${rawTitle} [${target.id}]${wName === "prompt" ? "" : ` · ${wName}`}`;
+    const uof = String(target.useOnFrames || "").trim();
+    return uof ? `${base} (${uof.length > 20 ? `${uof.slice(0, 19)}…` : uof})` : base;
+}
+
+/**
+ * Clean readable Apply button label without raw truncated widget suffixes.
+ */
+export function formatApplyButtonLabel(target) {
+    if (!target) return "Apply";
+    const rawTitle = String(target.title || target.class || target.classType || "").trim();
+    let shortName = rawTitle.replace(/\s*\(Prompt\)\s*$/i, "").trim();
+    if (/^MiniMaxH3_(?:ImageAnd)?ReferenceToVideo$/i.test(target.classType || target.class || "")
+        && /^H3 Image \+ Reference to Video$/i.test(shortName)) {
+        shortName = "H3 Ref2VA";
+    } else if (/^CLIPTextEncode/i.test(target.classType || target.class || "")
+        && /^CLIP Text Encode$/i.test(shortName)) {
+        shortName = "CLIP";
+    }
+    if (!shortName) shortName = "target";
+    if (shortName.length > 18) shortName = `${shortName.slice(0, 17)}…`;
+    return `Apply to ${shortName}`;
+}
+
+/**
+ * Clamp and optionally edge-snap the floating canvas launcher button within safe viewport bounds
+ * so it never covers ComfyUI's left sidebar, topbar, or bottom-right minimap/zoom controls.
+ */
+export function clampFabPosition({
+    side = "right",
+    yPct = 0.14,
+    x = null,
+    y = null,
+    viewportW = 1280,
+    viewportH = 800,
+    fabW = 92,
+    fabH = 38,
+    snap = true,
+} = {}) {
+    const vw = Math.max(320, Number(viewportW) || 1280);
+    const vh = Math.max(240, Number(viewportH) || 800);
+    const w = Math.max(32, Number(fabW) || 92);
+    const h = Math.max(28, Number(fabH) || 38);
+    const minLeft = vw >= 520 ? 86 : 10;
+    const minRight = 14;
+    const minTop = 72;
+    const minBottom = 96;
+    const maxLeft = Math.max(minLeft, vw - w - minRight);
+    const maxTop = Math.max(minTop, vh - h - minBottom);
+
+    let resolvedSide = side === "left" ? "left" : "right";
+    let left;
+    if (x != null && Number.isFinite(Number(x))) {
+        const nx = Number(x);
+        if (snap) {
+            resolvedSide = (nx + w / 2) < (vw / 2) ? "left" : "right";
+            left = resolvedSide === "left" ? minLeft : maxLeft;
+        } else {
+            left = Math.max(minLeft, Math.min(maxLeft, Math.round(nx)));
+            resolvedSide = (left + w / 2) < (vw / 2) ? "left" : "right";
+        }
+    } else {
+        left = resolvedSide === "left" ? minLeft : maxLeft;
+    }
+
+    let top;
+    if (y != null && Number.isFinite(Number(y))) {
+        top = Math.max(minTop, Math.min(maxTop, Math.round(Number(y))));
+    } else {
+        const p = Math.max(0, Math.min(1, Number.isFinite(Number(yPct)) ? Number(yPct) : 0.14));
+        top = Math.round(minTop + p * (maxTop - minTop));
+    }
+    const resolvedYPct = maxTop > minTop ? Number(((top - minTop) / (maxTop - minTop)).toFixed(4)) : 0;
+    return { side: resolvedSide, left, top, yPct: resolvedYPct };
+}
+
+/**
+ * Compare current editor prompt text against a target node's live widget value.
+ * Returns "synced", "dirty", or "none".
+ */
+export function targetSyncStatus(rootGraph, targetInfo, editorText) {
+    if (!rootGraph || !targetInfo?.id) return "none";
+    const hit = findNodeByExecId(rootGraph, targetInfo.id);
+    if (!hit) return "none";
+    const w = widgetByName(hit.node, targetInfo.widgetName || "prompt");
+    if (!w) return "none";
+    const cur = String(w.value ?? "").trim();
+    const ed = String(editorText ?? "").trim();
+    if (!ed && !cur) return "none";
+    return cur === ed ? "synced" : "dirty";
 }

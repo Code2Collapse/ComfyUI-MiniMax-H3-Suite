@@ -24,6 +24,7 @@ CONTACT_SHEET_INDEX_BASE_SIZE = 18
 CONTACT_SHEET_INDEX_SCALE = 1.75
 AUDIO_RATE = 16_000
 AUDIO_MAX_SECONDS = 30.0
+H3_FPS = 24.0                                   # H3 reads every video as 24 frames a second
 PLATE_AUDIO_SOURCE = "audio track of <Video 1>"
 
 
@@ -172,13 +173,43 @@ def frames_from_tensor(frames: Any, fps: float, count: int) -> tuple[list, list[
     return picked, stamps, duration
 
 
-def _frames_by_seeking(source: Any, count: int) -> tuple[list, list[float], float, bool]:
-    """Ported process_video seeking on a path or BytesIO. Raises on any failure (the caller falls back)."""
+def _seek_points(duration: float, count: int, used_frames: int | None, rate: float) -> list[tuple[float, float]]:
+    """(time to show, time in the file) of each sample. used_frames: take the samples frames_from_tensor takes of the
+    first used_frames frames, which H3 counts at 24 a second whatever the file's own rate is."""
+    if used_frames is None:
+        return [(t, t) for t in sample_times(duration, count)]
+    if rate <= 0:
+        raise ValueError("unknown frame rate")
+    out = []
+    for t in sample_times(used_frames / H3_FPS, min(count, used_frames)):
+        frame = min(used_frames - 1, max(0, int(round(t * H3_FPS))))
+        out.append((t, max(0.0, (frame - 0.5) / rate)))             # half a frame early: rounding must not skip it
+    return out
+
+
+CONTAINERS = frozenset(("mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi", "mpegts", "mpeg", "mpegvideo",
+                        "asf", "flv", "mxf", "ogg", "wav", "w64", "mp3", "flac", "aac", "aiff", "caf", "amr", "gif", "ac3",
+                        "eac3", "h264", "hevc", "m4v", "ivf", "dv", "vob", "au"))
+
+
+def open_one_file(source: Any) -> Any:
+    """av.open for a file that holds its own pictures and sound. A playlist (m3u, HLS, DASH, concat) only names other files,
+    anywhere on the disk, and FFmpeg would read those; it is told by its content, because a name can lie."""
     import av
+    container = av.open(source, options={"format_whitelist": ",".join(sorted(CONTAINERS))})
+    if not CONTAINERS & set(container.format.name.split(",")):
+        container.close()
+        raise ValueError("not a file with its own pictures or sound")
+    return container
+
+
+def _frames_by_seeking(source: Any, count: int, used_frames: int | None = None) -> tuple[list, list[float], float, bool]:
+    """Ported process_video seeking on a path or BytesIO. Raises on any failure (the caller falls back).
+    used_frames (ours): sample only the first so many frames, turned upright; None = the whole clip, as the node does."""
     if hasattr(source, "seek"):
         source.seek(0)
     frames, stamps = [], []
-    with av.open(source) as container:
+    with open_one_file(source) as container:
         video = next(iter(container.streams.video), None)
         if video is None or video.time_base is None:
             raise ValueError("no video stream")
@@ -190,9 +221,12 @@ def _frames_by_seeking(source: Any, count: int) -> tuple[list, list[float], floa
             duration = container.duration / 1_000_000
         if not duration or duration <= 0:
             raise ValueError("unknown duration")
-        for timestamp in sample_times(duration, count):
+        points = _seek_points(duration, count, used_frames, float(video.average_rate or 0))
+        if used_frames is not None:
+            duration = used_frames / H3_FPS
+        for timestamp, in_file in points:
             origin = float((video.start_time or 0) * video.time_base)
-            target_time = origin + timestamp
+            target_time = origin + in_file
             target_pts = max(0, int(target_time / float(video.time_base)))
             container.seek(target_pts, stream=video, backward=True, any_frame=False)
             selected = None
@@ -205,7 +239,9 @@ def _frames_by_seeking(source: Any, count: int) -> tuple[list, list[float], floa
                     break
             if selected is None:
                 continue
-            frames.append(_thumb(selected.to_image()))
+            image = selected.to_image()
+            turns = round((getattr(selected, "rotation", 0) or 0) // 90) % 4 if used_frames is not None else 0
+            frames.append(_thumb(image.rotate(90 * turns, expand=True) if turns else image))
             stamps.append(round(timestamp, 3))
     if not frames:
         raise ValueError("no frames decoded")

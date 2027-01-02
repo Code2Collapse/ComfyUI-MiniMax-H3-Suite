@@ -21,7 +21,7 @@ def latent_rows(frame_count: int) -> list[tuple[int, int]]:
     return rows
 
 
-def parse_frames(text: str, frame_count: int) -> tuple[bool, set[int]]:
+def parse_frames(text: str, frame_count: int, name: str = "use_on_frames") -> tuple[bool, set[int]]:
     """'5-42, 52' -> (False, frames); 'not 5-42, 52' -> (True, the same frames)."""
     raw = text.strip().lower()
     inverted = raw.startswith("not ")
@@ -29,13 +29,13 @@ def parse_frames(text: str, frame_count: int) -> tuple[bool, set[int]]:
     for part in filter(None, (p.strip() for p in (raw[4:] if inverted else raw).split(","))):
         m = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", part)
         if not m:
-            raise ValueError(f"use_on_frames: '{part}' is not a frame or a range. Write for example 5-42, 52-85.")
+            raise ValueError(f"{name}: '{part}' is not a frame or a range. Write for example 5-42, 52-85.")
         a, b = int(m[1]), int(m[2] or m[1])
         if b < a or b >= frame_count:
-            raise ValueError(f"use_on_frames: '{part}' is outside this clip's frames 0-{frame_count - 1}.")
+            raise ValueError(f"{name}: '{part}' is outside this clip's frames 0-{frame_count - 1}.")
         frames.update(range(a, b + 1))
     if not frames:
-        raise ValueError("use_on_frames: no frames given. Write for example 5-42, 52-85, or leave it empty.")
+        raise ValueError(f"{name}: no frames given. Write for example 5-42, 52-85, or leave it empty.")
     return inverted, frames
 
 

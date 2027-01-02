@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 from typing import Any, Callable, Iterable
+
+from .problems import Problem
 
 WRITER = "MiniMaxH3_H3PromptWriter"
 
@@ -89,6 +92,31 @@ class Host:
         """ComfyUI's own Load Image, so the picture is the one the graph gets."""
         import nodes
         return nodes.LoadImage().load_image(name)[0]
+
+    def picked_file(self, name: str, subfolder: str, folder: str, kind: str) -> str:
+        """The path of a file picked in the window: inside ComfyUI's input, output or temp folder, of this kind (image,
+        video, audio). The path is for reading only and is never shown. Everything that could name another place is
+        refused before the disk is asked, because only looking at a network path makes Windows log in to that machine."""
+        import folder_paths
+        last = re.split(r"[\\/]", name)[-1][:120]
+        for part in (name, subfolder):
+            if (len(part) > 1024 or re.search(r"[\x00-\x1f:]", part) or part[:1] in ("/", "\\")
+                    or ".." in re.split(r"[\\/]", part)):
+                raise _not_allowed(f"{last!r} is not a file name inside ComfyUI's folders.", last)
+        base = folder_paths.get_directory_by_type(folder) if folder in ("input", "output", "temp") else None
+        if base is None or not last.strip():
+            raise _not_allowed("A file is picked from ComfyUI's input, output or temp folder.", last)
+        shown = "/".join(filter(None, (subfolder.replace("\\", "/").strip("/"), name)))[:200]
+        path = os.path.realpath(os.path.join(base, subfolder, name))
+        if not folder_paths.is_within_directory(base, path):
+            raise _not_allowed(f"{shown} leads out of ComfyUI's folders.", shown)
+        if not folder_paths.filter_files_content_types([name], ["audio", "video"] if kind == "audio" else [kind]):
+            raise _not_allowed("This kind of file cannot be picked here. Load it with a Load Video or Load EXR node and use "
+                               "Pull from workflow.", shown)
+        if not os.path.isfile(path):
+            raise Problem("file_missing", f"{shown} is not in ComfyUI's {folder} folder.", shown, "pick_file",
+                          "Pick another file")
+        return path
 
     # -- the server ------------------------------------------------------------------------------------------------
     def listen_names(self) -> list[str]:
@@ -176,6 +204,10 @@ class Host:
 
 
 HOST = Host()
+
+
+def _not_allowed(message: str, item: str) -> Problem:
+    return Problem("file_not_allowed", message, item, "pick_file", "Pick another file")
 
 
 # -- finding our own prompts in the queue ---------------------------------------------------------------------------

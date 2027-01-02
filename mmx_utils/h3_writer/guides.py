@@ -131,9 +131,9 @@ def load_guide(guide_id: str, guide_dir: str | None, allow_fetch: bool,
                 content = _normalized(fh.read())
             if hashlib.sha256(content.encode("utf-8")).hexdigest() == spec.source_sha256:
                 return content, "official (cached)"
-            notes.append(f"{spec.filename} in {guide_dir} does not match the pinned revision (SHA-256); not used")
+            notes.append(f"{spec.filename} in the guide folder does not match the pinned revision (SHA-256); not used")
         except OSError as e:
-            notes.append(f"cannot read {path}: {e}")
+            notes.append(f"cannot read {spec.filename}: {e.strerror or type(e).__name__}")   # never its folder
     if allow_fetch and path:
         try:
             content = _normalized((fetch or _default_fetch)(spec.source_url).decode("utf-8-sig"))
@@ -147,7 +147,8 @@ def load_guide(guide_id: str, guide_dir: str | None, allow_fetch: bool,
                 os.replace(tmp, path)
                 return content, "official (fetched)"
         except Exception as e:  # noqa: BLE001 - offline / blocked / disk: fall back, say why
-            notes.append(f"could not fetch {spec.filename} ({type(e).__name__}: {e})")
+            why = e.strerror if getattr(e, "filename", None) and isinstance(e, OSError) else e      # a path stays here
+            notes.append(f"could not fetch {spec.filename} ({type(e).__name__}: {why})")
     elif not allow_fetch:
         notes.append(f"{spec.filename} not cached and downloads are off")
     return builtin, "built-in summary"

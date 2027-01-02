@@ -4,6 +4,7 @@ from __future__ import annotations
 
 STATUS = {
     "bad_request": 400, "unknown_reference": 400, "too_many_references": 400, "empty_brief": 400,
+    "bad_key_name": 400, "file_not_allowed": 400,
     "not_local": 403, "address_blocked": 403, "consent_needed": 403,
     "target_missing": 404, "unknown_capture": 404, "unknown_job": 404, "file_missing": 404,
     "capture_stale": 409, "capture_not_ready": 409, "queue_busy": 409, "role_needed": 409,
