@@ -26,6 +26,23 @@ import numpy as np
 
 from . import body_double as BD
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
+
 SUBJECT_CONTRACT = "h3.subject"
 SUBJECT_VERSION = "1.0"
 POSITIONS = ("none", "centre", "left", "right", "top", "bottom")
@@ -92,6 +109,7 @@ def appearance(frames, masks, bins: int = 8) -> np.ndarray | None:
     """Mean colour histogram of a subject over frames (reference images: their masks, or the whole image)."""
     hs = []
     for i in range(len(frames)):
+        _c2c_interrupt_check()  # L9.525 Stop button
         m = masks[min(i, len(masks) - 1)] if masks is not None and len(masks) else None
         f = BD._np(frames[i])
         hs.append(BD.color_hist(f, BD._np(m) if m is not None else np.ones(f.shape[:2], np.float32), bins))

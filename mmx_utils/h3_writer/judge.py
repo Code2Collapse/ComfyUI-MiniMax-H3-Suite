@@ -36,8 +36,9 @@ ONE_PASS, TWO_PASS = PASSES
 PASS_FRACTIONS = {"A": (0.02, 0.25, 0.50, 0.75, 0.97), "B": (0.12, 0.37, 0.62, 0.87, 0.90),
                   "C": (0.06, 0.30, 0.55, 0.80, 0.94)}
 KINDS = ("subject", "action", "camera", "style", "reference")
-LOW_CONFIDENCE = ("camera",)
-MAX_CLAUSES = 24
+SOUND = "sound"                     # only in split_clauses(whole=True)
+LOW_CONFIDENCE = ("camera", SOUND)
+MAX_CLAUSES = 24                    # in one question to the model
 
 _TAG = re.compile(r"<(?:Picture|Video|Audio) \d+>")
 _LABEL = re.compile(r"^\s*([A-Za-z_][A-Za-z _/-]{0,40}):\s*(.*)$")
@@ -63,14 +64,43 @@ def _kind_of(text: str, label: str | None) -> str | None:
     return None
 
 
-def split_clauses(prompt: str) -> list[dict[str, Any]]:
+# what no picture shows: "the piano plays" may be seen, "piano music" may not
+_SOUND = re.compile(r"(?i)<d>|\b(?:sounds?|noises?|music|soundtrack|melody|audible|ambience|voice-?over)\b|"
+                    r"\b(?:is|are|be) heard\b")
+_SOUND_LABEL = frozenset(("sound", "sounds", "music", "audio", "soundtrack", "dialogue"))
+_SOUND_SECTIONS = ("overall_soundscape", "non_diegetic_music")
+NO_SOUND = "Pictures do not show sound."
+
+
+def _pieces(prompt: str) -> list[tuple[str, bool]]:
+    """[(sentence or line, is it a line of a sound section)]; the offline text has a music line in the scene as well."""
+    from .sections import split
+    parts = split(prompt)
+    out = [(prompt[:parts[0].start] if parts else prompt, False)]
+    out += [(f"{p.name}: {prompt[p.body:p.end]}", p.name in _SOUND_SECTIONS) for p in parts]
+    rows = [(raw, sound) for text, sound in out for raw in _sentences(text)]
+    heard = {re.sub(rf"^(?:{'|'.join(_SOUND_SECTIONS)}):\s*", "", raw.strip()) for raw, sound in rows if sound}
+    return [(raw, sound or raw.strip() in heard) for raw, sound in rows]
+
+
+def _sentences(text: str) -> list[str]:
+    """Like _SPLIT, but spoken words stay in one piece with who says them."""
+    quiet, out, at = re.sub(r"(?is)<d>.*?</d>", lambda m: "x" * (len(m[0]) - 1) + ".", text), [], 0
+    for m in _SPLIT.finditer(quiet):
+        out.append(text[at:m.start()])
+        at = m.end()
+    return [*out, text[at:]]
+
+
+def split_clauses(prompt: str, whole: bool = False) -> list[dict[str, Any]]:
     """Deterministic: sentences and lines, a known 'label:' prefix picks the kind, keywords pick camera and style,
     every <Picture N>/<Video N>/<Audio N> tag gets its own reference clause, the first other clause is the subject and
-    the rest are actions. Bare section headers and duplicates are dropped; at most MAX_CLAUSES."""
+    the rest are actions. Bare section headers and duplicates are dropped; at most MAX_CLAUSES.
+    whole: every clause, and what only the ear can check is a "sound" clause, which nobody judges or scores."""
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     have_subject = False
-    for raw in _SPLIT.split(prompt or ""):
+    for raw, heard in _pieces(prompt or "") if whole else ((p, False) for p in _SPLIT.split(prompt or "")):
         piece = raw.strip().strip("-*• ").strip()
         if not piece:
             continue
@@ -88,6 +118,10 @@ def split_clauses(prompt: str) -> list[dict[str, Any]]:
             continue
         seen.add(key)
         tags = list(dict.fromkeys(_TAG.findall(piece)))
+        if whole and (heard or _SOUND.search(piece) or (label or "").strip().lower() in _SOUND_LABEL
+                      or tags and all(t.startswith("<Audio") for t in tags)):
+            out.append({"kind": SOUND, "text": piece})
+            continue
         for t in tags:
             out.append({"kind": "reference", "text": piece, "ref": t})
         if tags:
@@ -97,7 +131,7 @@ def split_clauses(prompt: str) -> list[dict[str, Any]]:
             kind = "action" if have_subject else "subject"
         have_subject = have_subject or kind == "subject"
         out.append({"kind": kind, "text": piece})
-    out = out[:MAX_CLAUSES]
+    out = out if whole else out[:MAX_CLAUSES]
     for i, c in enumerate(out, 1):
         c["id"] = f"c{i}"
         c["low_confidence"] = c["kind"] in LOW_CONFIDENCE
@@ -134,6 +168,12 @@ SYSTEM_UNSURE = (SYSTEM.replace("partial (only partly or ambiguously visible) or
                  .replace("present|partial|absent", "present|partial|absent|unsure"))
 
 
+def _without_rewrite(system: str) -> str:
+    """For a part of the checklist: a rewritten prompt from each part would be of no use."""
+    a, b = system.index(" Then write repaired_prompt"), system.index(" Reply with JSON only")
+    return (system[:a] + system[b:]).replace(', \"repaired_prompt\": \"...\"', "")
+
+
 def pass_indices(total: int) -> dict[str, list[int]]:
     """Frame indices of passes A, B and C; a frame is used once, so a very short clip leaves later passes empty."""
     total, used, out = int(total), set(), {}
@@ -145,7 +185,9 @@ def pass_indices(total: int) -> dict[str, list[int]]:
 
 
 def judge_messages(clauses: list[dict[str, Any]], prompt: str, jpegs: list[bytes],
-                   references: list[tuple[str, bytes]] | None = None, unsure: bool = False) -> list[dict[str, Any]]:
+                   references: list[tuple[str, bytes]] | None = None, unsure: bool = False,
+                   rewrite: bool = True) -> list[dict[str, Any]]:
+    system = SYSTEM_UNSURE if unsure else SYSTEM
     lines = [f"{c['id']} [{c['kind']}{' ' + c['ref'] if c.get('ref') else ''}]: {c['text']}" for c in clauses]
     text = (f"Prompt:\n{prompt.strip()}\n\nChecklist:\n" + "\n".join(lines)
             + f"\n\n{len(jpegs)} frame(s) follow in time order.")
@@ -156,7 +198,7 @@ def judge_messages(clauses: list[dict[str, Any]], prompt: str, jpegs: list[bytes
         parts.append({"type": "image", "data": data, "mime": "image/jpeg"})
     parts.append({"type": "text", "text": text})
     parts += [{"type": "image", "data": j, "mime": "image/jpeg"} for j in jpegs]
-    return [{"role": "system", "parts": [{"type": "text", "text": SYSTEM_UNSURE if unsure else SYSTEM}]},
+    return [{"role": "system", "parts": [{"type": "text", "text": system if rewrite else _without_rewrite(system)}]},
             {"role": "user", "parts": parts}]
 
 
@@ -198,6 +240,20 @@ def parse_reply(text: str, clauses: list[dict[str, Any]]) -> dict[str, Any]:
     excerpt = " ".join(body.split())[:160]
     return {"status": NOT_RUN, "reason": f"the judge reply had no usable clause verdicts (reply starts: {excerpt!r})",
             "verdicts": {}, "suggestion": ""}
+
+
+def questions(clauses: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """A long checklist cut into parts a model answers in full."""
+    return [clauses[i:i + MAX_CLAUSES] for i in range(0, len(clauses), MAX_CLAUSES)]
+
+
+def join(replies: list[dict[str, Any]]) -> dict[str, Any]:
+    """The parsed replies to all questions as one. A part without an answer leaves its clauses unjudged."""
+    if len(replies) == 1:
+        return replies[0]
+    good = [r for r in replies if r["status"] == "ok"]
+    return {"status": "ok", "reason": "", "suggestion": "", "verdicts": {k: v for r in good for k, v in r["verdicts"].items()}
+            } if good else replies[0]
 
 
 def disagreements(clauses: list[dict[str, Any]], a: dict[str, dict[str, str]],
@@ -264,7 +320,8 @@ def report(clauses, parsed, sc, *, judge_model: str, frames: int, total_frames: 
     rows = []
     for c in clauses:
         v = parsed["verdicts"].get(c["id"])
-        rows.append({**c, "verdict": v["verdict"] if v else "unjudged", "reason": v["reason"] if v else "",
+        rows.append({**c, "verdict": v["verdict"] if v else "unjudged", "reason": v["reason"] if v else NO_SOUND if
+                     c["kind"] == SOUND else "",
                      "scored": bool(v) and not c["low_confidence"] and (unsure_fails or v["verdict"] != UNSURE)})
     return {
         "status": parsed["status"] if sc is not None or parsed["status"] == NOT_RUN else NOT_RUN,

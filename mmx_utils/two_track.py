@@ -57,6 +57,7 @@ def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.
         inverted, frames = parse_frames(frames_text, total, name="teeth_on_frames")
         allowed = allowed - frames if inverted else frames
     area = torch.ones(t, h, w, dtype=torch.bool)
+    drawn = None                                      # share of the picture the mask itself covers, per slot
     notes: list[str] = []
     if mask is not None:
         m = mask.detach().float().cpu()
@@ -69,9 +70,11 @@ def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.
             raise ValueError(f"teeth_mask is {mw}x{mh}, the render is {w * 16}x{h * 16}: another shape. Use the mask of the "
                              "cropped picture, not of the full plate.")
         faint = []
+        drawn = torch.zeros(t)
         for i, (a, b) in enumerate(spans):
             part = m[a:b + 1] if n == total else m[0:1] if n == 1 else m[i:i + 1]
             on = part > 0.5
+            drawn[i] = float(on.any(0).float().mean())
             frames_on = on.flatten(1).any(1).tolist()
             empty = {a + k for k, v in enumerate(frames_on) if not v} if n == total else \
                 set() if frames_on[0] else set(range(a, b + 1))
@@ -99,7 +102,14 @@ def allowed_cells(video_shape, mask=None, frames_text: str = "") -> tuple[torch.
                              "moment. For a tighter area follow the face with the crop.")
             area[at:end] = whole
         at = end
-    return area & torch.tensor(slots).view(t, 1, 1), lost, notes
+    cells = area & torch.tensor(slots).view(t, 1, 1)
+    used = cells.flatten(1).any(1)
+    if drawn is not None and bool(used.any()):
+        grown = float(cells[used].float().mean()) / max(float(drawn[used].mean()), 1e-6)
+        if grown > 1.5:
+            notes.append(f"the area used is {grown:.1f} times teeth_mask (blocks of 32 pixels, one area per run of frames). "
+                         "Lips inside it follow teeth_positive, not the normal render. For a closer fit render the crop larger.")
+    return cells, lost, notes
 
 
 def pack_cells(cells: torch.Tensor, latent_shapes) -> torch.Tensor:
@@ -191,9 +201,12 @@ def _refuse_step_caches(options: dict) -> None:
                          "picture with the teeth picture. Bypass that node, or disconnect teeth_positive.")
 
 
-def _refuse_momentum(options: dict, conds: dict) -> None:
-    """Core's APG adds the guidance of earlier calls to this one. Without a negative it does nothing."""
+def _refuse_momentum(options: dict, conds: dict, cfg: float | None = None) -> None:
+    """Core's APG adds the guidance of earlier calls to this one. Without a negative it does nothing, nor at cfg 1, where
+    core skips the negative (samplers.sampling_function)."""
     if not conds.get("negative"):
+        return
+    if cfg is not None and abs(float(cfg) - 1.0) < 1e-9 and not options.get("disable_cfg1_optimization", False):
         return
     for fn in options.get("sampler_pre_cfg_function") or []:
         if not getattr(fn, "__qualname__", "").startswith("APG."):
@@ -266,7 +279,7 @@ def install(model, teeth, mask=None, frames_text: str = "") -> None:
         if not guider.conds.get("positive"):
             raise ValueError(f"{NODE} needs a guider with a positive conditioning. Use Basic Guider or CFG Guider.")
         _refuse_step_caches(guider.model_options)
-        _refuse_momentum(guider.model_options, guider.conds)
+        _refuse_momentum(guider.model_options, guider.conds, getattr(guider, "cfg", None))
         packed = pack_cells(cells, shapes)
         if denoise_mask is not None and not bool((packed.to(denoise_mask.device) & (denoise_mask > 0)).any()):
             _LOG.warning("%s: every allowed cell lies where the latent keeps the plate, so no teeth can appear. The "

@@ -48,6 +48,22 @@ from mmx_utils.negpip import (  # noqa: E402
     spans_from_lengths,
 )
 
+
+_c2c_mm = None  # L9.525: comfy.model_management after the first check; False = no ComfyUI (import tried only once)
+
+
+def _c2c_interrupt_check():
+    """L9.525: raise ComfyUI's InterruptProcessingException when Stop was pressed; no-op outside ComfyUI."""
+    global _c2c_mm
+    if _c2c_mm is None:
+        try:
+            import comfy.model_management as _m
+        except Exception:  # noqa: BLE001 - stand-alone / tests without ComfyUI
+            _m = False
+        _c2c_mm = _m
+    if _c2c_mm is not False:
+        _c2c_mm.throw_exception_if_processing_interrupted()
+
 from mmx_utils.sampling_guard import attention_hook_warnings  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
@@ -285,6 +301,7 @@ class MiniMaxH3_NegPiP(io.ComfyNode):
             lp = prefix.shape[1]
             blocks = []
             for term in terms:
+                _c2c_interrupt_check()  # L9.525 Stop button
                 joined = cls._encode(clip, f"{prompt_prefix.rstrip()} {term.phrase}")
                 if joined.shape[1] <= lp:
                     notes.append(
@@ -308,7 +325,11 @@ class MiniMaxH3_NegPiP(io.ComfyNode):
                 else:
                     blocks.append(joined[:, lp:])
             return blocks, notes
-        return [cls._encode(clip, t.phrase) for t in terms], notes
+        blocks = []
+        for term in terms:
+            _c2c_interrupt_check()  # L9.525 Stop button
+            blocks.append(cls._encode(clip, term.phrase))
+        return blocks, notes
 
     # ── execute ────────────────────────────────────────────────────────────
 
