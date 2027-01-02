@@ -15,7 +15,7 @@ from typing import Any
 
 from mmx_utils import llm_http as L
 
-from . import fields, jobs, ollama_life, service, versions
+from . import brief_json, fields, jobs, ollama_life, service, versions
 from . import options as O
 from .host import Host
 from .modes import NotAllowedOutside
@@ -57,9 +57,19 @@ def at_once(body: dict, req: service.Request, n: int) -> int:
     return min(asked, n) if jobs.lane_of(req) == "now" else 1
 
 
+def with_style(brief: str, style: str) -> str:
+    """The style as a last line, or among the look lines when the brief is a brief JSON (it must stay JSON)."""
+    if not style:
+        return brief
+    line, obj = f"Style: {style.rstrip('.')}.", brief_json.from_text(brief)
+    if obj is None:
+        return f"{brief.rstrip()}\n{line}"
+    look = obj.get("lighting", [])                          # a wrong type stays as it is, for the brief's own check
+    return brief_json.dumps({**obj, "lighting": [*look, line] if isinstance(look, list) else look})
+
+
 def request_of(req: service.Request, row: dict[str, Any], stays: bool) -> service.Request:
-    brief = f"{req.brief.rstrip()}\nStyle: {row['style'].rstrip('.')}." if row["style"] else req.brief
-    return replace(req, brief=brief, seed=row["seed"], temperature=row["temperature"],
+    return replace(req, brief=with_style(req.brief, row["style"]), seed=row["seed"], temperature=row["temperature"],
                    unload_after=req.unload_after and not stays)
 
 

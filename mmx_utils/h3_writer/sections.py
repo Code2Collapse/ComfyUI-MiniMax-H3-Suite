@@ -5,12 +5,14 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any
 
 from .audit import BASE_SECTIONS, REFERENCE_SECTIONS
 
 NAMES = tuple(dict.fromkeys(("integrated_multimodal_description", *REFERENCE_SECTIONS, *BASE_SECTIONS)))
 OPENING = "opening"                             # what stands before the first section
+MOST_CELLS = 200_000_000                        # 25 MB for _common
 ORDER = {n: i for i, n in enumerate((OPENING, *NAMES))}
 _HEAD = re.compile(rf"(?im)^[ \t]*({'|'.join(NAMES)})[ \t]*:[ \t]*\n?")
 _WORD = re.compile(r"\s+|(?:<\s*\w+\s+\d+\s*>|\[[^\]\n]{1,40}\]|[\w'’-]+|[^\w\s])[^\S\n]*\n?")
@@ -43,16 +45,81 @@ def bodies(text: str) -> dict[str, str]:
     return {**out, **{p.name: text[p.body:p.end].strip() for p in parts}}
 
 
+class _TooMuch(Exception):
+    pass
+
+
+class _Matcher(difflib.SequenceMatcher):
+    """difflib with a limit on its work: a text that repeats a word makes it take cubic time."""
+    def __init__(self, x: list[str], y: list[str], junk: bool):
+        super().__init__(None, x, y, junk)
+        self.left = 4_000_000                               # steps; about a third of a second
+        self.steps = [0, *accumulate(1 + len(self.b2j.get(w, ())) for w in x)]
+
+    def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
+        self.left -= self.steps[len(self.a) if ahi is None else ahi] - self.steps[alo]
+        if self.left < 0:
+            raise _TooMuch
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _opcodes(x: list[str], y: list[str]) -> list[tuple[str, int, int, int, int]]:
+    for junk in (False, True):
+        try:
+            return _Matcher(x, y, junk).get_opcodes()
+        except _TooMuch:
+            if not junk and len(x) * len(y) <= MOST_CELLS:
+                return _common(x, y)
+    a, b = 0, 0                                             # very long and very repetitive: one change in the middle
+    while a < min(len(x), len(y)) and x[a] == y[a]:
+        a += 1
+    while b < min(len(x), len(y)) - a and x[-1 - b] == y[-1 - b]:
+        b += 1
+    i, j = len(x) - b, len(y) - b
+    return [("equal", 0, a, 0, a), ("replace", a, i, a, j), ("equal", i, len(x), j, len(y))]
+
+
+def _common(x: list[str], y: list[str]) -> list[tuple[str, int, int, int, int]]:
+    """Opcodes of a longest common subsequence. One row of the table is one whole number, so the time hardly grows."""
+    at: dict[str, int] = {}
+    for j, w in enumerate(y):
+        at[w] = at.get(w, 0) | 1 << j
+    full = (1 << len(y)) - 1
+    rows = [full]                                           # bit j is 0 where the row's length grows at j
+    for w in x:
+        v = rows[-1]
+        u = v & at.get(w, 0)
+        rows.append((v + u | v - u) & full)
+    i, j, pairs = len(x), len(y), []
+    while i and j:
+        if rows[i] >> j - 1 & 1:
+            j -= 1
+        elif not rows[i - 1] >> j - 1 & 1:
+            i -= 1
+        else:
+            i, j = i - 1, j - 1
+            pairs.append((i, j))
+    out, i, j = [], 0, 0
+    for a, b in [*reversed(pairs), (len(x), len(y))]:
+        if (a, b) != (i, j) or not out:
+            out.append(("replace", i, a, j, b))
+        if a < len(x) and b < len(y):
+            out.append(("equal", a, a + 1, b, b + 1))
+        i, j = a + 1, b + 1
+    return out
+
+
 def words(a: str, b: str) -> list[dict[str, str]]:
     """[{op, text}]: same + del gives a, same + add gives b, letter for letter."""
     x, y = _WORD.findall(a), _WORD.findall(b)
     out: list[dict[str, str]] = []
 
     def put(op: str, pieces: list[str]) -> None:
-        if pieces:
+        if pieces and out and out[-1]["op"] == op:
+            out[-1]["text"] += "".join(pieces)
+        elif pieces:
             out.append({"op": op, "text": "".join(pieces)})
-    # without autojunk the time grows with the product of the lengths
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, x, y, len(x) * len(y) > 4_000_000).get_opcodes():
+    for op, i1, i2, j1, j2 in _opcodes(x, y):
         if op == "equal":
             put("same", x[i1:i2])
         else:

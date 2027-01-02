@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import time
 import zlib
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -83,11 +84,12 @@ def check(text: str, ask: Ask, trigger_line: str = "") -> dict[str, Any]:
     skip = _trigger_length(text, trigger_line)
     body = text[skip:]
     found = _find(body, ask)
+    once = time.perf_counter() - t0                         # trying a fix costs as much again
     was = Counter((f.rule, f.item) for f in found)
     if len(found) > MOST:
         notes.append(f"{len(found)} places were found. The first {MOST} are shown; correct them, then the rest follows.")
         del found[MOST:]
-    fixes = [_first_good(body, ask, f, was) if time.perf_counter() - t0 < TRY_SECONDS else None for f in found]
+    fixes = [_first_good(body, ask, f, was) if time.perf_counter() - t0 + once < TRY_SECONDS else None for f in found]
     at = _utf16(text)
     rows, count = [], Counter()
     for f, fix in sorted(zip(found, fixes), key=lambda x: (x[0].spans[0], x[0].rule)):
@@ -110,7 +112,7 @@ def _reply(rows: list[dict], notes: list[str], ms: float) -> dict[str, Any]:
 
 def _trigger_length(text: str, trigger_line: str) -> int:
     """The LoRA trigger is added after writing and is no part of the H3 form."""
-    line, first = " ".join(trigger_line.split()), re.match(r"\s*([^\n]*)\n\s*", text)
+    line, first = " ".join(trigger_line.split()), re.match(r"\s*(\S[^\n]*)\n\s*", text)
     return first.end() if line and first and first[1].strip() == line else 0
 
 
@@ -119,7 +121,6 @@ def _utf16(text: str) -> Callable[[int], int]:
     far = [i for i, c in enumerate(text) if ord(c) > 0xFFFF]
     if not far:
         return lambda i: i
-    from bisect import bisect_left
     return lambda i: i + bisect_left(far, i)
 
 
@@ -198,12 +199,20 @@ def _with_article(text: str, x: int, y: int, new: str) -> Edit:
     return x - len(m[0]), y, f"{m[1][0]}{'n' if after[0].lower() in 'aeiou8' else ''} {new}"
 
 
-def _cut(text: str, a: int, b: int, spans: list[tuple[int, int]]) -> list[tuple[str, list[Edit]]]:
-    """The two ways to take words out, the smaller one first."""
+# what may go with the words: the rest of a sentence that says nothing of its own
+_SAYS_NOTHING = re.compile(
+    r"(?i)\[[^\]\n]*\]|[a-z_]+:|\b(?:he|she|it|they|there|this|that|his|her|its|their|the|an?|has|have|had|is|are|was|with|"
+    r"and|in|on|of|shows?|showing|sheet|video|picture|image|frames?|mouth|lips?|jaws?|muzzle|visible|seen|very|all|some)\b|[\W_]+")
+
+
+def _cut(text: str, a: int, b: int, spans: list[tuple[int, int]], about: bool = False) -> list[tuple[str, list[Edit]]]:
+    """The ways to take words out and nothing else, the smaller one first. about: the whole sentence is about them."""
     item = _without_item(text, a, b)
     out = [(f"Take out '{_short(text[a:b])}'", item)] if item else []
     x, y = _around(spans, a)
-    return [*out, ("Take out this sentence", _without_sentence(text, x, y))] if y > x else out
+    if y > x and (about or not _SAYS_NOTHING.sub("", text[x:a] + "\n" + text[b:y])):
+        out.append(("Take out this sentence", _without_sentence(text, x, y)))
+    return out
 
 
 def _short(text: str, most: int = 40) -> str:
@@ -556,6 +565,14 @@ class _Checker:
                      + ("Write MM:SS.mmm." if value is None else f"Write {_stamp(value)}."),
                      lambda: [(f"Write {_stamp(value)}", [(a, b, _stamp(value))])] if value is not None else [],
                      "Write every time as MM:SS.mmm.")
+        if limit is not None:                               # "at 7.5s": no form H3 knows, but its value can be wrong
+            first = self.parts[0].start if self.parts else 0
+            good = sorted([*good, *((*m.span(1), float(m[2])) for m in _PLAIN_TIME.finditer(self.quiet, first))])
+        for a, b, v, x, y, w in self._ranges(good):
+            if w < v - .0005:
+                self.add("time_order", ERROR, self.text[a:y], [(a, y)], f"This time ends at {_stamp(w)}, before it starts at "
+                         f"{_stamp(v)}. Turn the two around.", lambda: [("Turn the two around", [
+                             (a, b, self.text[x:y]), (x, y, self.text[a:b])])], "Write every time range from its start to its end.")
         shots = self._shots(good)
         if limit is not None:
             starts = {s["a"] for s in shots if s["n"] > 1}
@@ -575,18 +592,29 @@ class _Checker:
     def _shot_before(self, at: int) -> bool:
         return bool(re.search(r"\[Shot[^\]\n]*\]?[^\w\n]*(?:at\s+)?$", self.text[max(0, at - 30):at], re.I))
 
+    def _ranges(self, good: list[tuple[int, int, float]]) -> list[tuple[int, int, float, int, int, float]]:
+        return [(*s, *t) for s, t in zip(good, good[1:])
+                if re.fullmatch(r"\s{0,4}(?:-|\u2013|\u2014|to|until)\s{0,4}", self.text[s[1]:t[0]])]
+
     def _shots(self, good: list[tuple[int, int, float]]) -> list[dict[str, Any]]:
-        """Each shot with the time right behind its marker, and its end when it gives one."""
-        out = []
-        for m in re.finditer(r"\[Shot\s+(\d+)", self.quiet, re.I):
-            first = next(((a, b, v) for a, b, v in good if a >= m.end()), None)
-            if first is None or not re.fullmatch(r"[^\w\n]*(?:(?:at|from|starts? at)\s+)?", self.text[m.end():first[0]], re.I):
+        """Each shot with the time right behind its marker, else with its first range, and its end when it gives one."""
+        out, ranges = [], self._ranges(good)
+        marks = [*re.finditer(r"\[Shot\s+(\d+)", self.quiet, re.I)]
+        for m, end in zip(marks, [*(n.start() for n in marks[1:]), len(self.text)]):
+            i = bisect_left(good, (m.end(),))
+            first = good[i] if i < len(good) and good[i][0] < end else None
+            if first is None:
                 continue
+            inside = ranges[bisect_left(ranges, (m.end(),)):bisect_left(ranges, (end,))]
+            if not re.fullmatch(r"[^\w\n]{0,20}(?:(?:at|from|starts? at)\s+)?", self.text[m.end():min(first[0], m.end() + 40)], re.I):
+                if not inside:
+                    continue
+                first = inside[0][:3]
             a, b, value = first
-            second = next(((x, y, v) for x, y, v in good if x >= b), None)
-            pair = second and re.fullmatch(r"\s*(?:-|\u2013|\u2014|to|until)\s*", self.text[b:second[0]])
-            out.append({"n": int(m[1]), "name": f"[Shot {int(m[1])}]", "a": a, "b": b, "start": value,
-                        "end": second[2] if pair else None})
+            ends = [max(v, w) for _, _, v, _, _, w in inside]
+            start = min(value, *(v for x, *_, v in inside if x == a)) if inside else value
+            out.append({"n": int(m[1]), "name": f"[Shot {int(m[1])}]", "a": a, "b": b, "start": start,
+                        "end": max(ends) if ends else None})
         return out
 
     def _earlier(self, good: list, a: int, b: int, is_start: bool) -> list:
@@ -594,7 +622,7 @@ class _Checker:
         limit = self.ask.seconds
         out = [] if is_start else [(f"Write {_stamp(limit)}", [(a, b, _stamp(limit))])]
         most = max(v for *_, v in good)
-        for share in (1.0, .8):
+        for share in (1.0, .8) if len(good) <= MOST else ():
             out.append(("Fit all times into the clip", [(x, y, _stamp(v * limit * share / most)) for x, y, v in good]))
         return out
 
@@ -617,7 +645,7 @@ class _Checker:
             if part in _SOUND:
                 continue
             with_video, denied = bool(LG._VIDEO.search(quiet)), bool(LG._NOT.search(quiet))
-            if self.ask.teeth is False and not with_video and not denied:
+            if self.ask.teeth is False and not with_video:
                 self._teeth(quiet, a)
             if not lips:
                 continue
@@ -628,8 +656,10 @@ class _Checker:
                          "from a picture here. A picture does not move. Take it from <Video 1>.",
                          lambda: [("Use <Video 1>", [(x, y, "<Video 1>")])],
                          "Take every lip movement from <Video 1>, never from a picture.")
+            self._from_picture(quiet, a)
+            self._ignored(quiet, a)
+            self._pose(quiet, a, denied)
             if not with_video and not denied:
-                self._pose(quiet, a)
                 self._expression(quiet, a, part)
         if self.ask.lips and self.reference:
             self._lip_rules()
@@ -637,20 +667,74 @@ class _Checker:
     def _teeth(self, quiet: str, a: int) -> None:
         spans: list[list[int]] = []
         for m in _TEETH.finditer(quiet):
+            if m[0].lower() == "canines" and not _MOUTH.search(quiet):
+                continue                                    # a pack of canines
             if spans and re.fullmatch(r"[\s,]*(?:and\s+)?", quiet[spans[-1][1]:m.start()]):
                 spans[-1][1] = m.end()                      # "strong teeth with long, pointed canines" is one wish
             else:
                 spans.append([*m.span()])
-        for x, y in ((a + i, a + j) for i, j in spans):
+        if not spans and not _TOOLS.search(quiet):
+            for m in _BARE_TEETH.finditer(quiet):
+                named = _PARTS_BEFORE.search(quiet[max(0, m.start() - 30):m.start()]) or _PARTS_AFTER.match(quiet, m.end())
+                if re.match(r"(?i)\s+(?:(?:is|are|stays?|remains?)\s+)?(?:\w+ly\s+)?(?:hidden|covered)\b", quiet[m.end():m.end() + 40]):
+                    continue
+                if not named or _SEEN.search(quiet):        # "mouth, lips and teeth" only names the parts
+                    spans.append([*m.span()])
+                    break                                   # one wish in one sentence
+        for i, j in spans:
+            if LG._NOT.search(_PIECE.split(quiet[:i])[-1]):
+                continue
+            x, y = a + i, a + j
             self.add("teeth", WARNING, self.text[x:y].lower(), [(x, y)], f"'{_short(self.text[x:y])}' asks for teeth, but the "
-                     "frames show none. H3 then opens the mouth. Take it out.", lambda: _cut(self.text, x, y, self.spans),
+                     "frames show none. H3 then opens the mouth. Take it out.", lambda: _cut(
+                         self.text, x, y, self.spans, bool(_ABOUT_TEETH.fullmatch(quiet))),
                      "Do not ask for teeth. Teeth are visible only in the frames where they are visible in <Video 1>.")
 
-    def _pose(self, quiet: str, a: int) -> None:
-        for m in LG._POSE.finditer(quiet):
+    def _from_picture(self, quiet: str, a: int) -> None:
+        for m in _LIKE_PICTURE.finditer(quiet):
+            if LG._NOT.search(quiet[:m.end()]):
+                continue
+            x, y = a + m.start(1), a + m.end(1)
+            self.add("lips_from_picture", ERROR, m[0].lower(), [(a + m.start(), a + m.end())], "The lips take their movement "
+                     "from a picture here. A picture does not move. Take it from <Video 1>.",
+                     lambda: [("Use <Video 1>", [(x, y, "<Video 1>")])],
+                     "Take every lip movement from <Video 1>, never from a picture.")
+
+    def _ignored(self, quiet: str, a: int) -> None:
+        """An order not to follow the lips of <Video 1>."""
+        for m in (*_IGNORE.finditer(quiet), *_NOT_LIKE_VIDEO.finditer(quiet), *_APART.finditer(quiet)):
+            if m.re is _IGNORE and re.search(r"(?i)(?:\bnot|\bnever|n't)\s+$", quiet[max(0, m.start() - 8):m.start()]):
+                continue
+            said, edits = self.text[a + m.start():a + m.end()], []
+            if m.re is not _APART:
+                x, y = a + m.start(1), a + m.end(1)
+                new = "follow" if m.re is _IGNORE else m[2] if "does" not in m[1].lower() else (
+                    m[2] + ("es" if m[2].lower().endswith("ch") else "s"))
+                edits = [("Follow <Video 1>", [(x, y, _as_written(self.text[x:y], new))])]
+            self.add("lips_ignored", ERROR, said.lower(), [(a + m.start(), a + m.end())], "This tells H3 not to follow the lips of "
+                     "<Video 1>. Let <Video 1> lead.", lambda: edits,
+                     "Take every lip movement from <Video 1>. Take out the words that say otherwise.")
+
+    def _pose(self, quiet: str, a: int, denied: bool) -> None:
+        taken: list[tuple[int, int]] = []
+        for m in sorted((*(() if denied else LG._POSE.finditer(quiet)), *_HELD.finditer(quiet)), key=lambda m: (m.start(), -m.end())):
+            if any(i < m.end() and m.start() < j for i, j in taken) or _led_by_video(quiet, *m.span()):
+                continue
+            taken.append(m.span())
             x, y, said = a + m.start(), a + m.end(), self.text[a + m.start():a + m.end()]
-            noun = re.match(r"(?i)(mouth|lips|jaws?|muzzle)\s+(is|are|hangs?|stands?)\b", said)
-            new = f"{noun[1]} move{'' if noun[1].lower().endswith('s') else 's'} as in <Video 1>" if noun else said.split()[-1]
+            if re.search(r"(?i)(?:\bnot|\bnever|n't)\s+$", quiet[max(0, m.start() - 8):m.start()]):
+                continue                                    # "he does not keep his mouth shut"
+            who = m.groupdict().get("who") or (re.match(r"(?i)(?:mouth|lips|jaws?|muzzle)\s+(?:is|are|hangs?|stands?)\b", said)
+                                               and said.split()[0])
+            keep = re.match(r"(?i)(\w+)\s+(?:\w+ing\s+)?((?:his|her|its|their|the)\s+(?:mouth|lips|jaws?|muzzle))\b", said)
+            if keep:
+                verb = {"with": "with", "without": "moving"}.get(keep[1].lower(), "moves" if keep[1].lower().endswith("s") else
+                                                                 "moving" if keep[1].lower().endswith("ing") else "move")
+                new = f"{_as_written(said, verb)} {keep[2]} as in <Video 1>"
+            elif who:
+                new = f"{who} move{'' if re.match(r'(?i)(?:lips|jaws)', who) else 's'} as in <Video 1>"
+            else:
+                new = said.split()[-1]
             self.add("lips_pose", WARNING, said.lower(), [(x, y)], f"'{said}' holds the mouth still. It fights the lips of "
                      "<Video 1>. Let <Video 1> lead.", lambda: [(f"Write '{new}'", [_with_article(self.text, x, y, new)]), *_cut(
                          self.text, x, y, self.spans)], "Do not describe how far the mouth is open. It follows <Video 1>.")
@@ -695,7 +779,8 @@ class _Checker:
         for m in LG._GUIDE_WORDS.finditer(self.quiet):
             new = _instead(m[0])
             x, y = m.span()
-            gone = _with_article(text, x, y + (not new and text[y:y + 1] == " "), new)
+            grey = re.search(r"(?i)\bgr[ea]y\s+$", text[max(0, x - 8):x])    # "the grey mesh": grey names the drawing too
+            gone = _with_article(text, x - len(grey[0]) if grey else x, y + (not new and text[y:y + 1] == " "), new)
             self.add("lip_words", ERROR, m[0].lower(), [(x, y)], f"'{m[0]}' names the drawn mouth. H3 may then show the drawing. "
                      "Describe the finished picture.", lambda: [(f"Write '{new}'" if new else f"Take out '{m[0]}'", [gone]), *_cut(
                          text, x, y, self.spans)], f"Do not use the word '{m[0]}'. Describe the finished picture.")
@@ -713,16 +798,43 @@ class _Checker:
             if self.part_at(x) in _SOUND:
                 continue
             said = _short(self.text[x:y])
-            plain = next(new for word, new in (("hair", "hair"), ("crease", "soft skin texture"), ("", "soft light"))
-                         if word in said.lower())
             self.add("specks", WARNING, said.lower(), [(x, y)], f"'{said}' made bright specks that sparkle from frame to frame in "
-                     "our renders. Take it out.", lambda: [
-                         *_cut(self.text, x, y, self.spans)[:1 if _without_item(self.text, x, y) or any(
-                             a == x for a, _ in self.spans) else 0], (f"Write '{plain}'", [(x, y, plain)])],
+                     "our renders. Take it out.", lambda: self._plain_words(x, y),
                      f"Do not ask for {said}.")
+
+    def _plain_words(self, x: int, y: int) -> list:
+        """Take the words out, or write plain ones that fit the verb and the capital letter."""
+        words = re.match(_SPECK_NAME, self.text[x:y])[0]
+        if "hair" in words.lower():
+            many = words.lower().endswith("s") and (
+                re.search(r"(?i)\b(?:are|were|these|those|many|few|several)\s+$", self.text[max(0, x - 12):x])
+                or re.match(r"\s+(?!(?:and|or|on|in|at|with|around|along|over|near|under|of|across|above|below)\b)\w", self.text[y:y + 12]))
+            new, end = "" if many else "hair", y
+        else:
+            new, end = ("soft folds" if "crease" in words.lower() else "soft tones" if words.lower().endswith("s") else
+                        "soft light"), x + len(words)
+        new = _as_written(words, new)
+        return [*_cut(self.text, x, y, self.spans), *([(f"Write '{new}'", [(x, end, new)])] if new else [])]
+
+
+def _as_written(old: str, new: str) -> str:
+    """new with the capital letter of old."""
+    return new[:1].upper() + new[1:] if old[:1].isupper() else new
+
+
+def _led_by_video(quiet: str, i: int, j: int) -> bool:
+    """Is the mouth at quiet[i:j] tied to <Video 1> in the same thought? "..., exactly as in <Video 1>"."""
+    for m in LG._VIDEO.finditer(quiet):
+        if m.start() >= j and not _OTHER_THOUGHT.search(quiet[j:m.start()]):
+            return True
+        if m.end() <= i and not re.search(r"(?i);|\b(?:and|but|while)\b", quiet[m.end():i]):
+            return True
+    return False
 
 
 _TIME = re.compile(r"(?<![\d:.])\d{1,2}:\d{1,3}(?:\.\d{1,3})?(?![\d:])")
+
+_PLAIN_TIME = re.compile(r"(?i)\b(?:at|from|until|to|after)\s+((\d{1,5}(?:\.\d{1,3})?)\s?(?:s|secs?|seconds?))\b(?!\s+(?:per|mark|later|apart)\b|/)")
 
 
 def _seconds(said: str) -> tuple[float | None, bool]:
@@ -756,23 +868,69 @@ _TEETH = re.compile(
     r"prominent|simian|animal|ape|monkey|upper|lower|front|top|bottom|gleaming|shiny|healthy|crooked|protruding|powerful|"
     r"clean|bright|stained|wet)(?:\s*,\s*|\s+and\s+|\s+))+(?:canine\s+|eye|front\s+)?(?:teeth|tooth)|"
     r"(?:(?:long|sharp|big|large|pointed|strong|upper|lower|visible|white|simian)(?:\s*,\s*|\s+and\s+|\s+))*"
-    r"(?:canines?(?:\s+(?:teeth|tooth))?|fangs?|tusks?|incisors?)|"
+    r"(?:canines|canine\s+(?:teeth|tooth)|fangs?|tusks?|incisors?)|(?:(?:long|sharp|pointed|upper|lower)[\s,]+)+"
+    r"canine(?=\s*(?:[.,;]|$|(?:and|is|shows?|visible)\b))|"
     r"(?:bar(?:es?|ing)|show(?:s|ing)?|reveal(?:s|ing)?|flash(?:es|ing)?|expos(?:es?|ing))\s+(?:(?:his|her|its|their|the)\s+)?"
     r"(?:teeth|tooth\s+row)|teeth\s+(?:(?:are|is)\s+)?(?:show(?:s|ing)?|visible|bared|exposed))"
     r"(?:\s+(?:with|that|which)\b[^.,;\n]*)?(?![\w-])")
+_MOUTH = re.compile(r"(?i)\b(?:mouth|lips?|jaws?|muzzle|gums?|teeth|tongue|his|her|its)\b|\b(?:long|sharp|pointed)\b")
+_BARE_TEETH = re.compile(r"(?i)(?:\b(?:(?:full|upper|lower|top|bottom)\s+)?(?:set|rows?)\s+of\s+)?(?<![\w-])(?:teeth|tooth)(?![\w-])"
+                         r"(?!\s+(?:surface|texture|colou?r|shape|material|anatomy|movement)\b)")
+_PART = r"(?:mouth|lips?|gums?|tongue|jaws?|nose|muzzle|face|head|snout|chin|beak|eyes?|ears?|cheeks?|skin|hair|fur)"
+_PARTS_BEFORE = re.compile(rf"(?i)\b{_PART}(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+)(?:the\s+)?$")
+_PARTS_AFTER = re.compile(rf"(?i)(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+)(?:the\s+)?{_PART}\b")
+_SEEN = re.compile(r"(?i)\b(?:appear\w*|visible|seen|show\w*|glint\w*|glisten\w*|gleam\w*|shin(?:e|es|ing)|reveal\w*|expos\w*|bar(?:es?|ed|ing))\b")
+_TOOLS = re.compile(r"(?i)\b(?:saws?|combs?|gears?|cogs?|zips?|zippers?|rakes?)\b")
+_PIECE = re.compile(r"(?i);|\b(?:but|while|although)\b")
+_THOUGHT = r"(?:and|but|while|as|when|where|who|which|that)"
+# "His teeth are sharp and yellow.": nothing else is in the sentence
+_ABOUT_TEETH = re.compile(
+    rf"(?i)\s*(?:\[[^\]\n]*\]\s*)?(?:(?:the|his|her|its|their|an?|one|gums?|and|upper|lower|front|long|sharp|white|large|big|gold|"
+    rf"full|set|rows?|of)\s+){{0,6}}(?:teeth|tooth|canines?|fangs?)\b(?![^.]*(?:[,;<]|\b{_THOUGHT}\s+(?:the|an?|he|she|it|they|his|her|"
+    rf"its|their|who)\b|\b(?:while|as|when|where|who|which|that)\b))[^.]*[.!?]?\s*")
+_L = r"(?:mouth|lips?|jaws?|muzzle)"
+# "the lips of <Subject 1>", "his lips, dark and dry,"
+_LS = rf"{_L}(?:\s+of\s+(?:<\s*Subject\s+\d+\s*>|(?:the|this|that)\s+\w+))?(?:\s*,[^,.;\n]{{1,40}},)?"
+_SET = (r"(?:(?:wide\s+)?open|closed|shut|sealed|parted|gaping|agape|ajar|motionless|frozen|apart|pressed\s+together|together|"
+        r"still(?=\s*(?:[.,;]|$|(?:and|for|the\s+whole|throughout|all)\b)))")
+_HELD = re.compile(
+    rf"(?i)\b(?:(?P<who>{_LS})\s+(?:(?:(?:must|should|will|can)\s+)?(?:\w+ly\s+)?(?:(?:stay|remain|keep|rest|hang|stand|fall|drop|snap)s?|is|are)\s+(?:(?:kept|held)\s+)?"
+    rf"(?:(?!not\b|never\b)\w+\s+)?{_SET}|"
+    rf"(?:do(?:es)?\s+not|don't|doesn't|never|cannot|can't|must\s+not|should\s+not|will\s+not|barely|hardly)\s+(?:\w+ly\s+)?"
+    rf"(?:moves?|opens?|closes?|parts?)|(?:is|are)\s+(?:not|never)\s+(?:moving|open|closed))|"
+    rf"(?:keep|keeps|keeping|kept|hold|holds|holding|with)\s+(?:his|her|its|their|the)\s+{_L}\s+(?:\w+ly\s+)?{_SET}|"
+    rf"without\s+(?:moving|opening|closing)\s+(?:his|her|its|their|the)\s+{_L}|(?:open|closed)-mouthed)\b")
+_OTHER_THOUGHT = re.compile(
+    rf"(?i);|\b(?:and|but|while)\s+(?:(?:the|his|her|its|their|an?)\s+(?!{_L}\b)|<\s*(?:Subject|Picture)\b|(?:he|she|it|they)\b)")
+_OF_LIPS = rf"(?:the\s+(?:{_L}|(?:lip\s+)?movements?)\s+(?:of|in|from)\s+)?"
+_LIKE_PICTURE = re.compile(
+    rf"(?i)\b{_LS}\s+(?:\w+ly\s+)?(?:(?:follow|mirror|cop(?:y|ie)|imitate)s?|(?:move|open|close|perform|speak)s?\s+(?:\w+ly\s+|just\s+)?"
+    rf"(?:like|as\s+in|as|from|with))\s+{_OF_LIPS}(<\s*Picture\s+\d+\s*>)")
+_IGNORE = re.compile(
+    rf"(?i)\b(ignore|disregard|do\s+not\s+(?:use|follow|copy|match|take)|don't\s+(?:use|follow|copy|match|take)|"
+    rf"never\s+(?:use|follow|copy|match|take))\s+(?:(?!look|skin|surface|texture|colou?r|appearance)\w+\s+){{0,6}}?"
+    rf"{_L}\b(?:\s+(?!look|skin|surface|texture|colou?r)\w+){{0,4}}?\s+(?:of|in|from)\s+<\s*Video\s+1\s*>")
+_NOT_LIKE_VIDEO = re.compile(
+    rf"(?i)\b{_LS}(?:\s+movements?)?\s+((?:do(?:es)?\s+not|do(?:es)?n't|must\s+not|should\s+not|never)\s+(follow|match|copy|mirror))\b"
+    r"(?:\s+(?!look|skin|surface|texture|colou?r)\w+){0,5}?\s+<\s*Video\s+1\s*>")
+_APART = re.compile(
+    rf"(?i)\b{_LS}\s+(?:\w+ly\s+)?(?:move|open|close|perform)s?\s+(?:\w+\s+){{0,3}}?(?:unlike|instead\s+of|rather\s+than|"
+    r"independent(?:ly)?\s+(?:of|from))\s+(?:\w+\s+){0,4}?<\s*Video\s+1\s*>")
 _EXPRESSION = re.compile(
     r"(?i)\b(?:(?:is|are)\s+)?(?:smil|grin|snarl|roar|yawn|scream|laugh|grimac|pout|growl)(?:e?s|ing)\b(?!\s+(?:of|from|sound))|"
     r"\bpurses\s+(?:his|her|its|their)\s+lips\b")
 _MOUTHISH = re.compile(r"teeth|tooth|canine|fang|tusk|incisor|mouth|lips?\b|jaw|muzzle|smil|grin|snarl|roar|yawn|scream|laugh|"
                        r"grimac|pout|growl")
-_SPECKISH = re.compile(r"hairs|creases|highlight|glint|reflection|sparkle")
+_SPECKISH = re.compile(r"hairs|creases|highlight|glint|reflection|sparkle|hair")
 _SPECKS = re.compile(
     r"(?i)\b(?:(?:small|tiny|subtle|little|fine|soft|bright)\s+)*(?:wet|moist|glossy|glistening|sparkling|specular)\s+"
     r"(?:highlights?|glints?|reflections?|sparkles?)\b(?:\s+on\s+(?:the\s+)?(?:lips?|gums?|nose|teeth|skin|muzzle))?|"
-    r"\b(?:(?:sparse|short|tiny|soft|visible|individual)\s*,?\s+)*fine\s+(?:(?:short|sparse|soft|tiny|facial|individual)\s*,?\s+)*"
-    r"hairs\b(?:\s+that\s+[^.,;\n]*)?|"
+    r"\b(?:(?:sparse|short|tiny|soft|visible|individual)\s*,?\s+)*fine\s*,?\s+(?:(?:short|sparse|soft|tiny|facial|individual)\s*,?\s+"
+    r"(?:(?:short|sparse|soft|tiny|facial|individual)\s*,?\s+)*hair|(?:(?:short|sparse|soft|tiny|facial|individual)\s*,?\s+)*hairs)\b(?:\s+that\s+[^.,;\n]*)?|"
     r"\b(?:(?:small|deep|soft)\s+)?fine\s+(?:\w+\s+)?creases\b(?:\s+(?:around|on|in)\s+(?:the\s+)?(?:\w+\s+)?(?:lips?|mouth|muzzle|skin|"
     r"nose|eyes))?")
+
+_SPECK_NAME = re.compile(r"(?i).*?(?:highlights?|glints?|reflections?|sparkles?|hairs?|creases)\b", re.S)
 
 
 def tags_of(cap: Any, mode_key: str) -> list[str] | None:

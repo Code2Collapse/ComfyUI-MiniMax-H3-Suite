@@ -78,9 +78,10 @@ def do_judge(body: dict, host: Host) -> dict[str, Any]:
     pictures = _pictures(C.get(body["capture_id"])) if body.get("capture_id") else []
     req = service.Request(**R.model_settings(asked, provider))
     to = R.settle_model(req, True, True)
+    times = len(J.questions([c for c in J.split_clauses(prompt, True) if c["kind"] != J.SOUND]))
     frames = 2 * 5 + 5 if two else min(samples, clip.shape[0])
     what = f"the text and {'up to ' if two else ''}{frames + len(pictures)} picture(s)"
-    R._need_consent(asked, to, what)
+    R._need_consent(asked, to, what, times)
     lane = jobs_.lane_of(req) if body.get("allow_now") is True else "queue"
     graph = C.check_graph(body.get("graph") or {}, empty_ok=True)
     alone = lane == "queue" and (not graph or bool(host.missing(graph)))
@@ -106,7 +107,7 @@ def _work(job: jobs_.Job, hooks: service.Hooks, clip: Clip, pictures: list[bytes
         raise Problem("file_missing", f"{clip.name} changed or is gone since you pressed Judge. Pick it again.", clip.name,
                       "pick_file", "Pick another file")
     hooks.phase("reading")
-    said = judging.judge(judging.JudgeRequest(job.request, job.prompt, samples, two), clip, [_batch(p) for p in pictures], hooks)
+    said = judging.judge(judging.JudgeRequest(job.request, job.prompt, samples, two, True), clip, [_batch(p) for p in pictures], hooks)
     with job.lock:
         job.data["judge"] = shown(said, job.prompt, clip.warnings)
 
@@ -122,6 +123,10 @@ def shown(said: judging.JudgeResult, prompt: str, warnings: list[str]) -> dict[s
     rep = json.loads(said.judge_json)
     rows = [{k: c.get(k) or "" for k in ("id", "kind", "text", "ref", "verdict", "reason")} | {"scored": bool(c.get("scored"))}
             for c in rep.get("clauses") or []]
+    lost = sum(r["verdict"] == "unjudged" and r["kind"] != J.SOUND for r in rows)
+    if lost and rep["status"] == "ok":
+        warnings = [*warnings, f"The judge gave no answer for {lost} of {len(rows)} parts, so they are not in the score. Judge "
+                               "again, or pick another model."]
     return {"status": rep["status"], "reason": rep.get("reason", ""), "score": rep.get("score"),
             "scored": sum(r["scored"] for r in rows), "stability": rep.get("stability"), "judge_model": rep.get("judge_model", ""),
             "frames_judged": rep.get("frames_judged", 0), "frames_total": rep.get("frames_total", 0), "warnings": warnings,

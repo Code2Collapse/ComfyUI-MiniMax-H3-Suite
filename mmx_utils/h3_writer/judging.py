@@ -27,6 +27,7 @@ class JudgeRequest:
     prompt: str = ""                # the prompt that made the clip
     samples: int = 8
     two_pass: bool = False          # samples is not used then
+    whole: bool = False             # every clause, in several questions when needed, and sound left out (the window)
 
 
 @dataclass
@@ -53,7 +54,8 @@ def judge(req: JudgeRequest, frames: Any, pictures: Any = (), hooks: service.Hoo
     if not prompt:
         raise WriterError("judge adherence: judge_prompt and brief are both empty; connect the prompt that made "
                           "the clip.")
-    clauses = J.split_clauses(prompt)
+    clauses = J.split_clauses(prompt, req.whole)
+    seen = [c for c in clauses if c["kind"] != J.SOUND]
     total = int(frames.shape[0]) if frames is not None and hasattr(frames, "shape") else 0
 
     def done(rep: dict, out_prompt: str, lines: list[str], secret: str = "") -> JudgeResult:
@@ -66,8 +68,9 @@ def judge(req: JudgeRequest, frames: Any, pictures: Any = (), hooks: service.Hoo
 
     if total < 1:
         return done(J.not_run("judge_frames is not connected or empty (zero frames)", clauses), prompt, [])
-    if not clauses:
-        return done(J.not_run("the prompt has no clause to check"), prompt, [])
+    if not seen:
+        return done(J.not_run("the prompt has no clause that pictures can show" if clauses else
+                              "the prompt has no clause to check", clauses), prompt, [])
     if r.provider in HTTP_PROVIDERS and offline():
         raise WriterError(f"{OFFLINE_ENV} is set (no network): {r.provider} is not used. Pick a local provider, or "
                           f"unset {OFFLINE_ENV}.")
@@ -96,7 +99,12 @@ def judge(req: JudgeRequest, frames: Any, pictures: Any = (), hooks: service.Hoo
 
         def ask(idx: list[int], asked: list[dict]) -> dict:
             jpegs = [media.image_to_jpeg(frames[i])[0] for i in idx]
-            reply = prov.complete(J.judge_messages(asked, prompt, jpegs, references, unsure=req.two_pass), temperature=0.0,
+            lists = J.questions(asked)
+            return J.join([ask_one(jpegs, some, len(seen) <= J.MAX_CLAUSES) for some in lists])
+
+        def ask_one(jpegs: list[bytes], asked: list[dict], rewrite: bool) -> dict:
+            reply = prov.complete(J.judge_messages(asked, prompt, jpegs, references, unsure=req.two_pass, rewrite=rewrite),
+                                  temperature=0.0,
                                   top_p=1.0, max_tokens=int(r.max_tokens), seed=int(r.seed),
                                   check_interrupt=hooks.check_interrupt)
             got = J.parse_reply(reply.get("text", ""), asked)
@@ -109,10 +117,10 @@ def judge(req: JudgeRequest, frames: Any, pictures: Any = (), hooks: service.Hoo
         extra: dict = {}
         pass_lines: list[str] = []
         if req.two_pass:
-            idx, parsed, extra, pass_lines = _two_passes(ask, total, clauses)
+            idx, parsed, extra, pass_lines = _two_passes(ask, total, seen)
         else:
             idx = J.sample_indices(total, int(req.samples))
-            parsed = ask(idx, clauses)
+            parsed = ask(idx, seen)
         closing, prov = prov, None                  # released before the report, so the report can say so
         released = service.release(closing, r.unload_after)
         if references:
