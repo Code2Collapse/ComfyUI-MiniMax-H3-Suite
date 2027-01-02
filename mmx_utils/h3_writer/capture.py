@@ -2,7 +2,7 @@
 
     plan(graph, target_id) -> what is wired, how H3 numbers it, and the extra nodes that prepare what is not a plain file
     receive(window_job, sockets) -> called by the Writer node inside ComfyUI's queue with the finished pictures
-    refs_of(capture) -> media.Reference list for service.write
+    refs_of(capture, mode) -> media.Reference list for service.write
 
 ``graph`` is ComfyUI's own API graph (the page's graphToPrompt), so Get / Set nodes and subgraphs are already resolved.
 It is only read: the reply holds nothing but our own nodes, and the page queues them next to the full graph with
@@ -26,10 +26,10 @@ from typing import Any
 
 from . import media
 from .host import WRITER, Host, ending, locate
-from .modes import ASPECT_RATIOS, REFERENCE_LIMITS, WriterError
+from .modes import ASPECT_RATIOS, REFERENCE_LIMITS, WriterError, is_reference_mode
 from .problems import Problem
 
-FPS = 24.0
+FPS = media.H3_FPS
 MAX_NODES = 5000
 MAX_DEPTH = 100
 MAX_CAPTURES = 8
@@ -43,7 +43,11 @@ _SOCKET = re.compile(r"^(ref_images|ref_videos|ref_video_audios|ref_audios)\.\w*
 CORE = "MiniMaxH3ReferenceToVideo"
 COMBINED = "MiniMaxH3_ImageAndReferenceToVideo"
 TAGGED = "MiniMaxH3_TaggedReferenceToVideo"
-TARGETS = (CORE, COMBINED)
+IMAGE_TO_VIDEO = "MiniMaxH3ImageToVideo"
+REFERENCE_NODES = (CORE, COMBINED)
+TARGETS = (*REFERENCE_NODES, IMAGE_TO_VIDEO)
+KEYFRAMES = {"first_frame": "first frame", "last_frame": "last frame"}      # input -> its tag; H3 takes them in this order
+FILES = "files"                             # the source of a capture made from picked files
 UNSUPPORTED = {TAGGED: "H3 Tagged Reference to Video sends only the references its prompt names with @tags, so a prompt "
                        "with <Picture 1> would send none of them. Use MiniMax H3 Reference to Video or H3 Image + "
                        "Reference to Video for this window."}
@@ -69,6 +73,7 @@ class Socket:
     total_frames: int = 0
     used_frames: int = 0
     error: str = ""
+    keyframe: bool = False                  # first / last frame: the base modes write about it, it is no <Picture N> in others
 
 
 @dataclass
@@ -82,14 +87,19 @@ class Capture:
     sinks: list[str] = field(default_factory=list)                  # our output nodes
     prompt_id: str | None = None
     created: float = field(default_factory=time.monotonic)
+    source: str = "graph"                                           # or FILES
+    files: list[dict] = field(default_factory=list)                 # FILES: what was picked, with size and time
 
     @property
-    def size_ready(self) -> bool:
-        return all(self.target[k] is not None for k in ("width", "height", "length"))
+    def size_ready(self) -> bool:                                   # files: the request gives what is missing
+        return self.source == FILES or all(self.target[k] is not None for k in ("width", "height", "length"))
 
     @property
     def ready(self) -> bool:
         return self.size_ready and all(s.items for s in self.sockets)
+
+    def ready_for(self, mode_key: str) -> bool:
+        return self.size_ready and all(s.items for s in used_sockets(self.sockets, mode_key))
 
     def bytes(self) -> int:
         return sum(len(r.data) for s in self.sockets for r in s.items)
@@ -266,16 +276,38 @@ def _sockets(node: dict) -> list[Socket]:
     guide = node["inputs"].get("guide_video_0")
     if node["class_type"] == COMBINED and is_link(guide):
         out.append(Socket("guide_video_0", "video", list(guide)))       # the next <Video N>, text encoder only
-    return out + [s for _, s in sorted(found["ref_audios"].items())]
+    keys = [Socket(k, "image", list(node["inputs"][k]), keyframe=True) for k in KEYFRAMES
+            if node["class_type"] != CORE and is_link(node["inputs"].get(k))]
+    return out + [s for _, s in sorted(found["ref_audios"].items())] + keys
+
+
+def used_sockets(sockets: list[Socket], mode_key: str = "") -> list[Socket]:
+    """What a mode writes about: a base mode (I2VA, FL2VA, L2VA) the wired keyframes, every other case the references."""
+    keys = [s for s in sockets if s.keyframe]
+    return keys if keys and mode_key and not is_reference_mode(mode_key) else [s for s in sockets if not s.keyframe]
+
+
+def shown(sockets: list[Socket]) -> list[tuple[Socket, int, str]]:
+    """numbered(), then the keyframes as "first frame" / "last frame". The place in this list is the asset's number."""
+    return numbered(sockets) + [(s, 0, KEYFRAMES[s.name]) for s in sockets if s.keyframe]
+
+
+def suggested_mode(node_class: str, sockets: list[Socket]) -> str | None:
+    """The mode the wired keyframes ask for; None when numbered references decide."""
+    keys = tuple(s.name for s in sockets if s.keyframe)
+    if node_class == CORE or len(keys) < len(sockets):
+        return None
+    return {(): "T2VA", ("first_frame",): "I2VA", ("last_frame",): "L2VA"}.get(keys, "FL2VA")
 
 
 def numbered(sockets: list[Socket]) -> list[tuple[Socket, int, str]]:
-    """(socket, item of the socket, "<Picture 1>") in H3's order. A socket that is not ready counts as one item."""
+    """(socket, item of the socket, "<Picture 1>") in H3's order. A socket that is not ready counts as one item. Keyframes
+    have no number."""
     count = {"image": 0, "video": 0, "audio": 0}
     label = {"image": "Picture", "video": "Video", "audio": "Audio"}
     out = []
     for s in sockets:
-        for k in range(max(1, len(s.items))):
+        for k in range(0 if s.keyframe else max(1, len(s.items))):
             count[s.kind] += 1
             out.append((s, k, f"<{label[s.kind]} {count[s.kind]}>"))
     for kind, n in count.items():
@@ -291,7 +323,9 @@ def numbered(sockets: list[Socket]) -> list[tuple[Socket, int, str]]:
 def _roles(graph: dict, sockets: list[Socket], host: Host) -> None:
     videos = 0
     for s in sockets:
-        if s.kind == "image":
+        if s.keyframe:
+            s.role, s.role_why = "keyframe", f"the {KEYFRAMES[s.name]} of the new video"
+        elif s.kind == "image":
             s.role, s.role_why = "look", "a picture gives the look"
         elif s.kind == "audio":
             s.role, s.role_why = ("soundtrack", f"the sound of {s.soundtrack_of}") if s.soundtrack_of else \
@@ -390,8 +424,8 @@ def _pick_target(graph: dict, target_id: Any, target_mode: Any) -> str:
             raise Problem("target_muted", f"Node {target_id} is {'muted' if target_mode == 2 else 'bypassed'}, so ComfyUI "
                           f"leaves it out. Switch it on, or pick another one.", str(target_id), "pick_target",
                           "Pick another node", targets=targets)
-        raise Problem("target_missing", f"Node {target_id} is not an active Reference to Video node: it was deleted, muted "
-                      f"or bypassed, or it is another kind of node.", str(target_id), "pick_target", "Pick a node",
+        raise Problem("target_missing", f"Node {target_id} is not an active Reference to Video or Image to Video node: it "
+                      f"was deleted, muted or bypassed, or it is another kind of node.", str(target_id), "pick_target", "Pick a node",
                       targets=targets)
     if not found["supported"]:
         raise Problem("target_unsupported", found["why"], found["title"], "pick_target", "Pick another node",
@@ -412,15 +446,34 @@ def _describe(graph: dict, node_id: str, video_samples: int, host: Host) -> tupl
     return target, sockets, _hash(size)
 
 
-def _without_target(graph: dict, video_samples: int, host: Host) -> dict[str, Any]:
-    """A capture with no references, for a prompt box that no Reference to Video node uses (CLIP Text Encode, T2VA).
-    Its size is only a start value: 124 frames is H3's own length for about 5 seconds."""
-    target = {"id": None, "class": "", "title": "", "width": 1920, "height": 1080, "length": 124,
-              "prompt": {"text": None, "linked_from": None, "dynamic": False}, "trigger_guess": "", "loras": []}
-    cap = Capture(secrets.token_hex(16), target, [], video_samples, target["length"])
+def empty_target(node_id: str | None, kind: str) -> dict[str, Any]:
+    """The target of a capture that belongs to no node."""
+    return {"id": node_id, "class": kind, "title": "", "width": None, "height": None, "length": None,
+            "prompt": {"text": None, "linked_from": None, "dynamic": False}, "trigger_guess": "", "loras": [],
+            "suggested_mode": None}
+
+
+def keep(cap: Capture) -> None:
     with _LOCK:
         _CAPTURES[cap.id] = cap
         _drop_old()
+
+
+def _only_target(targets: list[dict]) -> str | None:
+    """The node to take when the page names none: the one usable Reference to Video node; an Image to Video node only when
+    there is no Reference to Video node of any kind."""
+    usable = [t["id"] for t in targets if t["supported"] and t["class"] in REFERENCE_NODES]
+    if not usable and all(t["supported"] for t in targets):
+        usable = [t["id"] for t in targets]
+    return usable[0] if len(usable) == 1 else None
+
+
+def _without_target(graph: dict, video_samples: int, host: Host) -> dict[str, Any]:
+    """A capture with no references, for a prompt box that no Reference to Video node uses (CLIP Text Encode, T2VA).
+    Its size is only a start value: 124 frames is H3's own length for about 5 seconds."""
+    target = {**empty_target(None, ""), "width": 1920, "height": 1080, "length": 124, "suggested_mode": "T2VA"}
+    cap = Capture(secrets.token_hex(16), target, [], video_samples, target["length"])
+    keep(cap)
     targets = targets_of(graph)
     return {"capture_id": cap.id, "targets": targets, **view(cap, host), "queue": None,
             "warnings": [t["why"] for t in targets][:1]}
@@ -436,18 +489,18 @@ def plan(graph: Any, target_id: Any = None, force: bool = False, video_samples: 
         return _without_target(graph, max(2, min(24, int(video_samples))), host)
     if target_id in (None, ""):
         targets = targets_of(graph)
-        usable = [t for t in targets if t["supported"]]
-        if len(usable) != 1:
+        target_id = _only_target(targets)
+        if target_id is None:
             if not targets:
                 raise Problem("target_missing", "The graph has no active MiniMax H3 Reference to Video node.", "",
                               "pick_target", "Pick a node", targets=[])
             return {"capture_id": None, "targets": targets, "target": None, "refs": [], "queue": None, "ready": False,
                     "warnings": []}
-        target_id = usable[0]["id"]
     node_id = _pick_target(graph, target_id, target_mode)
     require_known_nodes(graph, host)
     video_samples = max(2, min(24, int(video_samples)))
     target, sockets, size_key = _describe(graph, node_id, video_samples, host)
+    target["suggested_mode"] = suggested_mode(target["class"], sockets)
     numbered(sockets)                                               # too many: say so before anything runs
     _roles(graph, sockets, host)
     first = next((s for s in sockets if s.kind == "video"), None)
@@ -471,16 +524,15 @@ def plan(graph: Any, target_id: Any = None, force: bool = False, video_samples: 
             target.update({k: same.target[k] for k in ("width", "height", "length")})
             cap.length = target["length"]
     queue = _sinks(graph, node_id, cap, host, warnings)
-    with _LOCK:
-        _CAPTURES[cap.id] = cap
-        _drop_old()
+    keep(cap)
     return {"capture_id": cap.id, "targets": targets_of(graph), **view(cap, host), "queue": queue, "warnings": warnings}
 
 
 def _warnings(graph: dict, node_id: str, sockets: list[Socket]) -> list[str]:
     inputs, out = graph[node_id]["inputs"], []
-    for key in ("first_frame", "last_frame"):
-        if is_link(inputs.get(key)):
+    for s in sockets:
+        key = s.name
+        if s.keyframe and suggested_mode(graph[node_id]["class_type"], sockets) is None:    # references decide the mode
             out.append(f"{key} is a keyframe, not a numbered reference: the prompt model does not see it.")
     if any(s.name == "guide_video_0" for s in sockets):
         out.append("guide_video_0 reaches only H3's text encoder; it is numbered as the next <Video N>.")
@@ -488,8 +540,16 @@ def _warnings(graph: dict, node_id: str, sockets: list[Socket]) -> list[str]:
         out.append("image_batches is 'every image': the picture numbers are final only after preparing.")
     orphans = [n for n, v in inputs.items() if n.startswith("ref_video_audios.") and is_link(v)
                and n not in [s.name for s in sockets]]
+    if any(s.kind == "image" and _exr_picture(graph[s.link[0]]) for s in sockets):
+        out.append("An EXR picture is shown to the prompt model as it is stored (linear light), so it can look dark or "
+                   "clipped to it. H3 gets the full picture.")
     out += [f"{n} has no video with the same number, so H3 does not use it." for n in orphans]
     return out
+
+
+def _exr_picture(node: dict) -> bool:
+    name = node["inputs"].get("image")
+    return node["class_type"] == "LoadImage" and isinstance(name, str) and name.split(" [")[0].lower().endswith(".exr")
 
 
 def _from_file(graph: dict, s: Socket, host: Host) -> None:
@@ -646,72 +706,102 @@ def state_of(cap: Capture, host: Host) -> tuple[str, dict]:
 def view(cap: Capture, host: Host) -> dict[str, Any]:
     """target, refs and state, as GET /capture/{id} and POST /capture/plan send them."""
     t = {k: v for k, v in cap.target.items() if k != "role_key"}
-    refs, video_seconds = [], None
-    for n, (s, k, tag) in enumerate(numbered(cap.sockets)):
-        item = s.items[k] if s.items else None
-        ref: dict[str, Any] = {"n": n, "tag": tag, "tag_final": bool(s.items) or not s.every_image, "kind": s.kind,
-                               "socket": s.name, "from": s.way, "ready": item is not None, "maybe_stale": s.maybe_stale,
-                               "role": s.role, "role_why": s.role_why}
-        if s.role == UNKNOWN:
-            ref["role_needed"] = True
-        if item is not None:
-            ref["asset"] = f"/mmx/h3_writer/capture/{cap.id}/asset/{n}"
-            ref["bytes"] = len(item.data)
-            if s.kind != "audio":
-                ref["width"], ref["height"] = item.width, item.height
-                ref["sent_width"], ref["sent_height"] = _jpeg_size(item.data)
-            if s.kind != "image":
-                ref["seconds"] = item.duration
-            if s.kind == "video":
-                ref.update(used_frames=s.used_frames, total_frames=s.total_frames, times=item.timestamps)
-                video_seconds = video_seconds or item.duration
-        refs.append(ref)
+    rows = [_row(cap, n, s, k, tag) for n, (s, k, tag) in enumerate(shown(cap.sockets))]
+    first = next((s.items[0] for s in cap.sockets if s.kind == "video" and s.items and s.items[0].duration), None)
     length = t["length"]
     snapped = None if length is None else max(5, length) + (5 - max(5, length)) % 17
     t["seconds"] = None if snapped is None else round(snapped / FPS, 3)
-    t["video_seconds"] = video_seconds
+    t["video_seconds"] = first.duration if first else None
     t["ratio"] = nearest_ratio(t["width"], t["height"])
     state, more = state_of(cap, host)
-    return {"target": t, "refs": refs, "ready": cap.ready, "state": state, "video_samples": cap.video_samples, **more}
+    plain = len(rows) - sum(s.keyframe for s in cap.sockets)
+    return {"source": cap.source, "target": t, "refs": rows[:plain], "keyframes": rows[plain:], "ready": cap.ready,
+            "ready_for": {"base": cap.ready_for("I2VA"), "reference": cap.ready_for("Reference")}, "state": state,
+            "video_samples": cap.video_samples, **more}
 
 
-def refs_of(cap: Capture) -> list[media.Reference]:
+def _row(cap: Capture, n: int, s: Socket, k: int, tag: str) -> dict[str, Any]:
+    item = s.items[k] if s.items else None
+    row: dict[str, Any] = {"n": n, "tag": tag, "tag_final": bool(s.items) or not s.every_image, "kind": s.kind,
+                           "socket": s.name, "from": s.way, "ready": item is not None, "maybe_stale": s.maybe_stale,
+                           "role": s.role, "role_why": s.role_why}
+    if s.role == UNKNOWN:
+        row["role_needed"] = True
+    if item is not None:
+        row["asset"] = f"/mmx/h3_writer/capture/{cap.id}/asset/{n}"
+        row["bytes"] = len(item.data)
+        if s.kind != "audio":
+            row["width"], row["height"] = item.width, item.height
+            row["sent_width"], row["sent_height"] = _jpeg_size(item.data)
+        if s.kind != "image":
+            row["seconds"] = item.duration
+        if s.kind == "video":
+            row.update(used_frames=s.used_frames, total_frames=s.total_frames, times=item.timestamps)
+    return row
+
+
+def refs_of(cap: Capture, mode_key: str = "") -> list[media.Reference]:
     """The references for service.write, named as the node names them when they are wired to it directly."""
-    if not cap.ready:
+    return [r for _, r in indexed_refs(cap, mode_key)]
+
+
+def indexed_refs(cap: Capture, mode_key: str = "") -> list[tuple[int, media.Reference]]:
+    """refs_of with the number of each one's asset. Keyframes are <Picture 1>, <Picture 2> of a base mode."""
+    if not cap.ready_for(mode_key):
         raise Problem("capture_not_ready", "The references are not prepared yet.", "", "prepare", "Prepare references")
-    out, pictures = [], 0
-    for s, k, tag in numbered(cap.sockets):
-        source = "video_frames" if s.kind == "video" else "audio"
+    chosen = [id(s) for s in used_sockets(cap.sockets, mode_key)]
+    out: list[tuple[int, media.Reference]] = []
+    pictures = 0
+    for n, (s, k, tag) in enumerate(shown(cap.sockets)):
+        if id(s) not in chosen:
+            continue
+        source = s.items[k].source if cap.source == FILES else "video_frames" if s.kind == "video" else "audio"
         if s.kind == "image":
             source, pictures = f"images[{pictures}]", pictures + 1
+            tag = f"<Picture {pictures}>"                           # the same number for a reference, a new one for a keyframe
         elif s.soundtrack_of:
             video = next(t for v, _, t in numbered(cap.sockets) if v.name == s.soundtrack_of)
             source = f"audio track of {video}"
-        out.append(replace(s.items[k], ref=tag, source=source, timestamps=list(s.items[k].timestamps), sent=False))
+        out.append((n, replace(s.items[k], ref=tag, source=source, timestamps=list(s.items[k].timestamps), sent=False)))
     return out
 
 
 def asset(cap: Capture, n: int) -> tuple[bytes, str]:
-    items = numbered(cap.sockets)
+    items = shown(cap.sockets)
     if not 0 <= n < len(items) or not items[n][0].items:
         raise Problem("capture_not_ready", "This reference is not prepared yet.", "", "prepare", "Prepare references")
     s, k, _ = items[n]
     return s.items[k].data, s.items[k].mime
 
 
-def require_fresh(cap: Capture, graph: Any, host: Host) -> None:
-    """The graph still makes the references this capture shows; else say which one changed."""
+def require_fresh(cap: Capture, graph: Any, host: Host, mode_key: str = "") -> None:
+    """The graph (or the picked files) still gives the references this mode uses; else say which one changed."""
+    if cap.source == FILES:
+        return _require_same_files(cap, host)
     if cap.target["id"] is None:
         return                                                      # nothing was taken from the graph
     graph = check_graph(graph)
     node_id = _pick_target(graph, cap.target["id"], None)
     _, now, size_key = _describe(graph, node_id, cap.video_samples, host)
     changed = ""
-    for old, new in zip(cap.sockets, now):
+    was, now = used_sockets(cap.sockets, mode_key), used_sockets(now, mode_key)
+    for old, new in zip(was, now):
         if (old.name, old.key) != (new.name, new.key):
-            changed = next(tag for s, _, tag in numbered(cap.sockets) if s is old)
+            changed = next(tag for s, _, tag in shown(cap.sockets) if s is old)
             break
-    if changed or len(now) != len(cap.sockets) or size_key != cap.size_key:
-        what = changed or ("the connected references" if len(now) != len(cap.sockets) else "the size or length")
+    if changed or len(now) != len(was) or size_key != cap.size_key:
+        what = changed or ("the connected references" if len(now) != len(was) else "the size or length")
         raise Problem("capture_stale", f"The graph changed since the references were prepared: {what}.", changed, "prepare",
                       "Prepare again")
+
+
+def _require_same_files(cap: Capture, host: Host) -> None:
+    for f in cap.files:
+        try:
+            st = os.stat(host.picked_file(f["name"], f["subfolder"], f["type"], f["kind"]))
+            same = (st.st_size, st.st_mtime_ns) == f["stamp"]
+        except (Problem, OSError):
+            same = False
+        if not same:
+            raise Problem("capture_stale", f"The file {f['shown']} changed since the references were prepared.", f["shown"],
+                          "prepare", "Prepare again")

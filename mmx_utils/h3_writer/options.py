@@ -39,6 +39,7 @@ TEXT_LIMITS = {"brief": 20_000, "trigger_line": 200, "negative": 4000, "prompt":
 VIDEO_SAMPLES = (2, 24)
 NODE_VIDEO_SAMPLES = 6                          # the node's own start value; service.Request does not hold it
 SECONDS = (0, 20)
+SIZE = {"width": (32, 16384), "height": (32, 16384), "length": (5, 3600)}            # of /capture/files
 # field of the window's request -> input of the Writer node; the options have the same names on both sides
 COPY_MAP = {"brief": "brief", "mode": "mode", "provider": "provider", "model": "model_id", "base_url": "base_url",
             "api_key_env": "api_key_env", "media": "media_to_model", "video_role": "video_role",
@@ -69,6 +70,14 @@ def option(options: dict, key: str) -> Any:
     return kind(v)
 
 
+def whole(body: dict, key: str, least: int, most: int) -> int | None:
+    """An optional whole number of a request."""
+    v = body.get(key)
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not least <= v <= most):
+        raise Problem("bad_request", f"{key} must be a whole number from {least} to {most}.", key)
+    return v
+
+
 def _word_of(table: dict, value: Any) -> Any:
     return next(k for k, v in table.items() if v == value)
 
@@ -96,5 +105,6 @@ def describe() -> dict:
             "providers": _rows(PROVIDERS), "media": _rows(MEDIA), "roles": _rows(ROLES), "ratios": list(ASPECT_RATIOS),
             "prompt_structures": _rows(STRUCTURES), "output_formats": _rows(FORMATS), "fetch_guides": _rows(GUIDES),
             "defaults": _defaults(), "copy_map": dict(COPY_MAP),
-            "limits": {"numbers": {**ranges, "video_samples": list(VIDEO_SAMPLES), "seconds": list(SECONDS)},
+            "limits": {"numbers": {**ranges, "video_samples": list(VIDEO_SAMPLES), "seconds": list(SECONDS),
+                                   **{k: list(v) for k, v in SIZE.items()}},
                        "characters": {**TEXT_LIMITS, **texts}, "references": dict(REFERENCE_LIMITS)}}

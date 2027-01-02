@@ -1,7 +1,8 @@
 """HTTP routes of the floating H3 Prompt Writer window (ours). Prefix /mmx/h3_writer, JSON, every reply has "v": 1.
 
 The routes read, plan and report. Everything that costs GPU time is a small job the page puts into ComfyUI's own queue
-(capture.py, jobs.py). They answer only the ComfyUI page on this machine, take no file path, never return one, and never
+(capture.py, jobs.py). They answer only the ComfyUI page on this machine, take no path but a name inside ComfyUI's input,
+output or temp folder, never return one, and never
 return a key. Nothing here downloads.
 """
 
@@ -23,6 +24,7 @@ from mmx_utils import llm_http as L
 from . import advice, jobs, ollama_life, providers, service
 from . import capture as C
 from . import options as O
+from . import picked
 from .host import Host, is_ours
 from .modes import ASPECT_RATIOS, WriterError, mode_for
 from .options import MEDIA, OPTIONS, PROVIDERS, ROLES
@@ -151,7 +153,6 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
     if not isinstance(body, dict):
         raise Problem("bad_request", "request must be an object.", "request")
     cap = C.get(_word(body, "capture_id"))
-    refs = C.refs_of(cap)
     provider = PROVIDERS.get(_word(body, "provider", "ollama"))
     if provider is None:
         raise Problem("bad_request", f"provider must be one of: {', '.join(PROVIDERS)}.", "provider", "pick_model",
@@ -165,6 +166,7 @@ def read_request(body: Any, host: Host, need_brief: bool = True, sure: bool = Fa
         mode = mode_for(_word(body, "mode", "Reference"))
     except WriterError as e:
         raise Problem("bad_request", e.message, "mode") from None
+    refs = C.refs_of(cap, mode.key)
     role = _settle_role(cap, role, mode.key)
     brief = _word(body, "brief", most=O.TEXT_LIMITS["brief"])
     if need_brief and not brief.strip():
@@ -259,12 +261,16 @@ def do_models(query: Any) -> dict:
 
 
 def do_plan(body: dict, host: Host) -> dict:
-    samples, (least, most) = body.get("video_samples", C.VIDEO_SAMPLES), O.VIDEO_SAMPLES
-    if isinstance(samples, bool) or not isinstance(samples, int) or not least <= samples <= most:
-        raise Problem("bad_request", f"video_samples must be a whole number from {least} to {most}.", "video_samples")
+    samples = O.whole(body, "video_samples", *O.VIDEO_SAMPLES) or C.VIDEO_SAMPLES
     out = C.plan(body.get("graph"), body.get("target_id"), body.get("force") is True, samples, body.get("target_mode"), host,
                  body.get("allow_no_target") is True)
     return {**out, "waiting_for": _ahead(host)}
+
+
+def do_files(body: dict, host: Host) -> dict:
+    size = {k: O.whole(body, k, *limits) for k, limits in O.SIZE.items()}
+    return {**picked.plan(body.get("files"), size, O.whole(body, "video_samples", *O.VIDEO_SAMPLES) or C.VIDEO_SAMPLES, host),
+            "waiting_for": _ahead(host)}
 
 
 def _ahead(host: Host) -> dict:
@@ -288,7 +294,7 @@ def do_assemble(body: dict, host: Host) -> dict:
         hears = True
     built, report = service.preview(req, refs, sees, hears)
     tokens = providers.message_tokens(built["messages"])
-    assets = {r.ref: f"{PREFIX}/capture/{cap.id}/asset/{n}" for n, r in enumerate(refs)}
+    assets = {r.ref: f"{PREFIX}/capture/{cap.id}/asset/{n}" for n, r in C.indexed_refs(cap, mode_for(req.mode).key)}
     system = next((m for m in built["messages"] if m["role"] == "system"), {"parts": []})
     user = next(m for m in built["messages"] if m["role"] == "user")
     parts = [{"type": p["type"], "tag": p.get("ref", ""), "asset": assets.get(p.get("ref", ""), ""),
@@ -309,10 +315,13 @@ def do_job(body: dict, host: Host) -> dict:
         raise Problem("bad_request", "kind must be write or refine.", "kind")
     request = body.get("request")
     cap, req, refs, to = read_request(request, host, need_brief=kind == "write", sure=True)
-    graph = C.check_graph(body.get("graph"), empty_ok=cap.target["id"] is None)
-    C.require_known_nodes(graph, host)
+    graph = body.get("graph")
+    graph = C.check_graph({} if graph is None and cap.source == C.FILES else graph, empty_ok=not cap.target["id"])
+    alone = cap.source == C.FILES and bool(host.missing(graph))     # that canvas cannot run, so nothing of it is kept ready
+    if not alone:
+        C.require_known_nodes(graph, host)
     if body.get("allow_stale") is not True:
-        C.require_fresh(cap, graph, host)
+        C.require_fresh(cap, graph, host, mode_for(req.mode).key)
     _need_consent(request, to, req, refs)
     prompt, instruction = (_word(body, k, most=O.TEXT_LIMITS[k]) for k in ("prompt", "instruction"))
     if kind == "refine":
@@ -325,7 +334,8 @@ def do_job(body: dict, host: Host) -> dict:
         if not req.brief.strip():
             req.brief = instruction
     job = jobs.create(kind, req, refs, host, prompt, instruction, to)        # 'to' is checked again before sending
-    return {"job_id": job.id, "queue": jobs.queue_of(job, host), "waiting_for": _ahead(host)}
+    queue = {**jobs.queue_of(job, host), **({"alone": True} if alone else {})}
+    return {"job_id": job.id, "queue": queue, "waiting_for": _ahead(host)}
 
 
 def _prompt_id(body: dict) -> str:
@@ -471,6 +481,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
     async def plan(request):
         return await off(do_plan, await _body(request), host)
 
+    async def files(request):
+        return await off(do_files, await _body(request), host)
+
     async def capture(request):
         cap = C.get(request.match_info["id"])
         return {"capture_id": cap.id, **await off(C.view, cap, host)}
@@ -514,8 +527,8 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
 
     for method, path, call in (
             ("get", "/status", status), ("get", "/options", options), ("get", "/keys", keys),
-            ("get", "/models", models), ("post", "/capture/plan", plan), ("get", "/capture/{id}", capture),
-            ("get", "/capture/{id}/asset/{n}", asset),
+            ("get", "/models", models), ("post", "/capture/plan", plan), ("post", "/capture/files", files),
+            ("get", "/capture/{id}", capture), ("get", "/capture/{id}/asset/{n}", asset),
             ("post", "/capture/{id}/queued", capture_queued), ("post", "/capture/{id}/cancel", capture_cancel),
             ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),
             ("get", "/job/{id}", job_get), ("post", "/job/{id}/cancel", job_cancel), ("post", "/unload", unload)):
