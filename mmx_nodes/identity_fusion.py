@@ -489,6 +489,30 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                        "plate from being copied into the replaced area. Needs an expression_mask and a "
                                        "second reference video.",
                                extra_dict={"c2c_show_if": {"enabled": [True]}}),
+                # RC2 - appended; not connected = nothing is installed
+                io.Conditioning.Input("teeth_positive", optional=True,
+                                      tooltip="A second conditioning with the teeth picture and the words for the teeth. It "
+                                              "gets its own latent and can change only the area and frames set below, so it "
+                                              "can not move the lips anywhere else. This holds for the latent: when it is "
+                                              "decoded, pixels right next to that area can still change slightly. "
+                                              "Needs teeth_mask or teeth_on_frames; leave use_on_frames on its "
+                                              "own node empty. "
+                                              "About twice the time per step; to save time, let it start later with "
+                                              "ConditioningSetTimestepRange. Works with enabled off. Not connected = off. "
+                                              "Experimental: not yet compared in a render.",
+                                      extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
+                io.Mask.Input("teeth_mask", optional=True,
+                              tooltip="Where teeth may appear, for example the inner mouth of the cropped picture: one frame, or "
+                                      "one per frame of the clip. On frames with an empty mask no teeth are allowed. The area "
+                                      "is rounded out to blocks of 32 pixels, and frames in a row share one area, so the "
+                                      "teeth do not flicker. Not connected: the whole picture on the frames in teeth_on_frames.",
+                              extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
+                io.String.Input("teeth_on_frames", default="", optional=True,
+                                tooltip="Frames that may show the teeth, for example 5-42, 52-85; start with 'not' for all "
+                                        "others. Count the frames of the clip that is rendered, with held frames. H3 makes 1 "
+                                        "or 4 frames at once; such a group is used only when all its frames are listed. "
+                                        "Empty: every frame where teeth_mask is not empty.",
+                                extra_dict={"c2c_section": "Teeth Without Lip Motion"}),
             ],
             outputs=[io.Model.Output(display_name="model",
                                      tooltip="Clone of the MODEL with the identity-attention override installed "
@@ -513,7 +537,8 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                 live_lip_qc=False, flow_sync_mode="off", source_positive=None, flow_delta_scale=1.0,
                 qk_motion_lock=0.60, qk_block_start=0, qk_block_end=24, qk_sigma_end=0.25,
                 anchor_image=None, vae=None, lock_anchor_frame=False, long_clip_boost=True,
-                performance_video=1, other_videos_on_expression=1.0) -> io.NodeOutput:
+                performance_video=1, other_videos_on_expression=1.0,
+                teeth_positive=None, teeth_mask=None, teeth_on_frames="") -> io.NodeOutput:
         model, report = cls._fusion(model, positive, replacement_mask, expression_mask, occluder_mask, enabled,
                                     identity_inside, identity_outside, identity_on_expression, plate_on_expression,
                                     identity_on_occluder, expression_from, start_percent, end_percent, block_start,
@@ -523,6 +548,37 @@ class MiniMaxH3_IdentityFusion(io.ComfyNode):
                                     other_videos_on_expression=other_videos_on_expression)
         cloned = bool(enabled)
         fusion_line = report
+        if teeth_positive is not None:                          # not connected installs NOTHING (bit-identical)
+            from mmx_utils import two_track
+
+            if teeth_mask is None and not (teeth_on_frames or "").strip():
+                raise ValueError("H3 Identity Fusion: teeth_positive needs to know where teeth may appear. Connect "
+                                 "teeth_mask, or write the frames in teeth_on_frames, for example 5-42, 52-85.")
+            if flow_sync_mode in ("video_contrastive", "flow_edit_qk", "rf_inversion_qk"):
+                raise ValueError(f"H3 Identity Fusion: flow_sync_mode {flow_sync_mode} replaces the sampler, so "
+                                 "teeth_positive can not work with it. Set flow_sync_mode to off.")
+            two_track.check_teeth_conditioning(teeth_positive)
+            if not cloned:
+                model = model.clone()
+                cloned = True
+            two_track.install(model, teeth_positive, teeth_mask, teeth_on_frames)
+            report += ("\nTeeth: a second latent with its own conditioning, allowed only in "
+                       + ("teeth_mask" if teeth_mask is not None else "the whole picture")
+                       + (f" on frames {teeth_on_frames.strip()}" if (teeth_on_frames or "").strip() else "")
+                       + "; everywhere else the latent is the normal render (the decode can change pixels right next to "
+                       "that area slightly). One more model pass per step.")
+            more, lips_refs = two_track.extra_reference_tokens(positive, teeth_positive)
+            if more > 0:
+                warning = (f"teeth_positive has {more:,} more reference tokens than positive ({lips_refs:,}), so the teeth "
+                           "pass needs more graphics memory than the lips pass, and ComfyUI does not plan for it. If memory "
+                           "is tight, use fewer or smaller pictures there.")
+                _LOG.warning("H3 Identity Fusion: %s", warning)
+                report += "\nWarning: " + warning
+            if enabled or flow_sync_mode != "off":
+                report += (" The identity weights are made for the references of `positive`; with other references in "
+                           "teeth_positive they may not act in the teeth pass.")
+        elif teeth_mask is not None or (teeth_on_frames or "").strip():
+            report += "\nTeeth: off - connect teeth_positive to use teeth_mask / teeth_on_frames."
         w_ref = float(reference_guidance or 0.0)
         if w_ref > 0.0:                                        # 0 installs NOTHING (bit-identical)
             from mmx_utils.ref_guidance import install
