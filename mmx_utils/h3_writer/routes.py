@@ -11,6 +11,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -34,6 +35,7 @@ VERSION = 1
 EPOCH = secrets.token_hex(8)                    # new at every start: jobs and captures of an older one are gone
 MAX_BODY = 8 * 1024 ** 2
 REGISTERED: list[str] = []
+KEY_VARIABLES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")       # never a name from the caller
 
 
 # -- addresses ------------------------------------------------------------------------------------------------------
@@ -232,6 +234,11 @@ def do_status(host: Host) -> dict:
     return {"epoch": EPOCH, "queue": {"running": len(running), "pending": len(waiting)},
             "supports_partial_execution": host.supports_partial_execution(),
             "job": None if job is None else {"job_id": job.id, "state": job.state, "phase": job.phase}, "held": held}
+
+
+def do_keys() -> dict:
+    """Which of the usual key variables are set: true or false, and nothing else about them."""
+    return {"keys": {name: bool(os.environ.get(name, "").strip()) for name in KEY_VARIABLES}}
 
 
 def do_models(query: Any) -> dict:
@@ -455,6 +462,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
     async def options(request):
         return O.describe()
 
+    async def keys(request):
+        return do_keys()
+
     async def models(request):
         return await off(do_models, dict(request.query))
 
@@ -503,9 +513,9 @@ def add_routes(routes: Any, host: Host | None = None) -> None:
         return await off(do_unload, await _body(request), host)
 
     for method, path, call in (
-            ("get", "/status", status), ("get", "/options", options), ("get", "/models", models),
-            ("post", "/capture/plan", plan),
-            ("get", "/capture/{id}", capture), ("get", "/capture/{id}/asset/{n}", asset),
+            ("get", "/status", status), ("get", "/options", options), ("get", "/keys", keys),
+            ("get", "/models", models), ("post", "/capture/plan", plan), ("get", "/capture/{id}", capture),
+            ("get", "/capture/{id}/asset/{n}", asset),
             ("post", "/capture/{id}/queued", capture_queued), ("post", "/capture/{id}/cancel", capture_cancel),
             ("post", "/assemble", assemble), ("post", "/job", job), ("post", "/job/{id}/queued", job_queued),
             ("get", "/job/{id}", job_get), ("post", "/job/{id}/cancel", job_cancel), ("post", "/unload", unload)):

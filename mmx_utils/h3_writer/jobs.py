@@ -136,14 +136,14 @@ def view(job: Job, host: Host) -> dict[str, Any]:
         out: dict[str, Any] = {
             "job_id": job.id, "kind": job.kind, "state": job.state, "phase": job.phase, "seq": job.seq,
             "seconds": round(end - (job.started or job.created), 1), "text": job.text, "prompt": "", "negative": "",
-            "report": "", "audit": None, "repaired": False, "usage": {},
+            "brief_json": "", "report": "", "audit": None, "repaired": False, "usage": {},
             "error": job.error.as_dict() if job.error else None}
         if job.state == "waiting":
             out["runs_after"] = before
         if job.result is not None:
             r = job.result
             out.update(prompt=r.prompt, negative=r.negative, report=r.report, repaired=r.repaired, usage=r.usage,
-                       audit=audit_view(r.audit), **box_text(r.prompt))
+                       brief_json=r.brief_json, audit=audit_view(r.audit), **box_text(r.prompt))
     return out
 
 

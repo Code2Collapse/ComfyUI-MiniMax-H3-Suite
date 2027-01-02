@@ -170,6 +170,9 @@ def guide_texts(req: Request, m: Mode, report: list[str], may_fetch: bool = True
     base_text, base_src = guides.load_guide("base", gdir, allow_fetch, notes=guide_notes)
     ref_text, ref_src = (guides.load_guide("reference", gdir, allow_fetch, notes=guide_notes)
                          if m.guide == "reference" else ("", ""))
+    if not may_fetch and dl.downloads_allowed(req.downloads) and "built-in" in base_src + ref_src:
+        guide_notes = [n for n in guide_notes if not n.endswith("downloads are off")] + [
+            "the official guides (about 40 KB) are fetched when the job runs; this preview shows the built-in summary"]
     report.append(f"guide: {ref_src if m.guide == 'reference' else base_src}"
                   + (f" (+ shared base rules: {base_src})" if m.guide == "reference" else ""))
     report.extend("guide note: " + n for n in guide_notes)
@@ -193,7 +196,14 @@ def preview(req: Request, refs: list[media.Reference], sees: bool = True, hears:
             return {"images": sees, "audio": hears}
     send_visual, send_audio, media_notes = pipeline.media_plan(_Model, refs, req.media_to_model)
     texts = guide_texts(req, m, report, may_fetch=False)
-    return prepare(req, m, refs, texts, req.brief, lips, send_visual, send_audio, revise), report + notes + media_notes
+    brief = req.brief
+    if req.prompt_structure == BJ.STRUCTURED:
+        if req.provider == TEMPLATE or BJ.from_text(brief) is not None:             # no model takes part in this
+            _, brief, _ = _structure(None, brief, m, req.duration_seconds, refs, "", notes, req.max_tokens, req.seed)
+        else:
+            notes.append("brief JSON: the model first turns the brief into JSON, and the prompt is written from that; the "
+                         "final text differs from this preview")
+    return prepare(req, m, refs, texts, brief, lips, send_visual, send_audio, revise), report + notes + media_notes
 
 
 def _with_trigger(prompt: str, trigger_line: str, report: list[str]) -> str:
