@@ -209,9 +209,11 @@ class MiniMaxH3_SequenceDiff(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_SequenceDiff",
-            display_name="H3 Sequence Diff",
-            category="MiniMax H3/Media",
+            display_name="DEPR · H3 Sequence Diff",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'picture: frame difference'. "
                 "Compares two versions frame by frame (pixel, SSIM or multi-scale SSIM on luma), inside a mask if "
                 "given, aligned by their frame maps if given. Streams both in chunks. Outputs heatmaps of the worst "
                 "frames, a numeric report, the changed intervals and a flicker graph."

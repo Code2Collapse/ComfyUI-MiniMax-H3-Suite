@@ -19,9 +19,11 @@ class MiniMaxH3_ProtectedLayerGuard(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_ProtectedLayerGuard",
-            display_name="H3 Protected Layer Guard",
-            category="MiniMax H3/Sampling",
+            display_name="DEPR · H3 Protected Layer Guard",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'before: model patches'. "
                 "Refuse sampling if patches_replace hijacks protected DiT blocks "
                 "(block 0, last block, Union injection blocks 10/20/30/40) or FinalLayer / "
                 "norm_out / proj_out / audio_proj_out. Official Block Cache T8 hooks on "

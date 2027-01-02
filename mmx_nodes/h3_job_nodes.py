@@ -341,9 +341,11 @@ class MiniMaxH3_CompatibilityValidator(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MiniMaxH3_CompatibilityValidator", display_name="H3 Compatibility Validator",
-            category="MiniMax H3/Job",
-            description="Checks a task spec against its inputs before anything runs: the 17k + 5 grid, sizes in "
+            node_id="MiniMaxH3_CompatibilityValidator", display_name="DEPR · H3 Compatibility Validator",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'job: task spec'. "
+                        "Checks a task spec against its inputs before anything runs: the 17k + 5 grid, sizes in "
                         "multiples of 32, 24 fps, the frame range inside the media, the context length. strict "
                         "stops the run with the reasons; otherwise they are reported.",
             inputs=[io.String.Input("task_spec", force_input=True,
@@ -963,9 +965,11 @@ class MiniMaxH3_QCGate(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MiniMaxH3_QCGate", display_name="H3 QC Gate", category="MiniMax H3/Job",
+            node_id="MiniMaxH3_QCGate", display_name="DEPR · H3 QC Gate", category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             has_intermediate_output=True,  # L9.290: core resends this ui when the node is served from cache
-            description="Judges the generated segment: frame count, finite values, no black frames, not frozen, "
+            description="Replaced by H3 QC, mode 'job: finished segment'. "
+                        "Judges the generated segment: frame count, finite values, no black frames, not frozen, "
                         "continues the accepted frames at the context, optionally the difference from the source (an "
                         "H3 Sequence Diff report). The verdict decides commit / retry / review in H3 Job Commit.",
             inputs=[io.String.Input("segment", force_input=True,

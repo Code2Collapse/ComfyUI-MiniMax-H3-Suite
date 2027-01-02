@@ -230,9 +230,11 @@ class MiniMaxH3_GeometryReport(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MiniMaxH3_GeometryReport",
-            display_name="H3 Geometry Report",
-            category="MiniMax H3/Diagnostics",
+            display_name="DEPR · H3 Geometry Report",
+            category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
             description=(
+                "Replaced by H3 QC, mode 'before: positions'. "
                 "Before sampling: where each reference, guide and mask lands on H3's token grid. Wire the positive "
                 "conditioning and the latent the sampler gets. It says, in pixels, how far a reference video that "
                 "shows the same shot is from the output's own tokens, whether guides share the output's grid, "

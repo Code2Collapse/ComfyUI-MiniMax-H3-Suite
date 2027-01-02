@@ -368,8 +368,10 @@ class MiniMaxH3_PropConsistencyChecker(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MiniMaxH3_PropConsistencyChecker", display_name="H3 Prop Consistency Checker", category=CATEGORY,
-            description="Stops a take whose references (or anchor, or prompt) give the new character a prop the "
+            node_id="MiniMaxH3_PropConsistencyChecker", display_name="DEPR · H3 Prop Consistency Checker", category="MiniMax H3/DEPR/QC",
+            is_deprecated=True,
+            description="Replaced by H3 QC, mode 'before: props'. "
+                        "Stops a take whose references (or anchor, or prompt) give the new character a prop the "
                         "performer does not hold in the source - a hat, a bag, a phone. The video model takes props "
                         "from the source performance, so such a prop pops in and out. A prop the performer already "
                         "holds is allowed (also in the anchor); locked props are always allowed. Props are found by "
