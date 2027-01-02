@@ -316,13 +316,16 @@ def do_job(body: dict, host: Host) -> dict:
     request = body.get("request")
     cap, req, refs, to = read_request(request, host, need_brief=kind == "write", sure=True)
     graph = body.get("graph")
-    graph = C.check_graph({} if graph is None and cap.source == C.FILES else graph, empty_ok=not cap.target["id"])
-    alone = cap.source == C.FILES and bool(host.missing(graph))     # that canvas cannot run, so nothing of it is kept ready
-    if not alone:
-        C.require_known_nodes(graph, host)
+    graph = C.check_graph({} if graph is None and not cap.target["id"] else graph, empty_ok=not cap.target["id"])
     if body.get("allow_stale") is not True:
         C.require_fresh(cap, graph, host, mode_for(req.mode).key)
     _need_consent(request, to, req, refs)
+    client = _word(body, "client_id", most=200)
+    lane = jobs.lane_of(req) if body.get("allow_now") is True else "queue"
+    # a canvas with a missing node cannot run, so ComfyUI holds no results of it that our nodes alone would drop
+    alone = lane == "queue" and cap.source == C.FILES and bool(host.missing(graph))
+    if lane == "queue" and not alone:
+        C.require_known_nodes(graph, host)
     prompt, instruction = (_word(body, k, most=O.TEXT_LIMITS[k]) for k in ("prompt", "instruction"))
     if kind == "refine":
         if not prompt.strip() or not instruction.strip():
@@ -333,9 +336,12 @@ def do_job(body: dict, host: Host) -> dict:
                           "Pick a model")
         if not req.brief.strip():
             req.brief = instruction
-    job = jobs.create(kind, req, refs, host, prompt, instruction, to)        # 'to' is checked again before sending
+    job = jobs.create(kind, req, refs, host, prompt, instruction, to, lane)  # 'to' is checked again before sending
+    if lane == "now":
+        jobs.start_now(job, host, client)
+        return {"job_id": job.id, "lane": lane, "queue": None, "waiting_for": {"render": False, "text": ""}}
     queue = {**jobs.queue_of(job, host), **({"alone": True} if alone else {})}
-    return {"job_id": job.id, "queue": queue, "waiting_for": _ahead(host)}
+    return {"job_id": job.id, "lane": lane, "queue": queue, "waiting_for": _ahead(host)}
 
 
 def _prompt_id(body: dict) -> str:

@@ -77,6 +77,7 @@ class Hooks:
     phase: Callable[[str], None] = lambda name: None            # making_room, loading, reading, checking, ...
     on_text: Callable[[str | None], None] | None = None         # live text; None = a new text starts
     may_send_to: str | None = None                              # Settings.may_send_to; the node leaves it None
+    may_stay: Callable[[], bool] = lambda: True                 # False: a render waits, so the prompt model must go
 
 
 @dataclass
@@ -112,6 +113,11 @@ def release(prov: Any, unload: bool) -> str | None:
     if said:
         _LOG.info("H3 Prompt Writer: %s", said)
     return said
+
+
+def _must_unload(req: Request, hooks: Hooks) -> bool:
+    """unload_after, and also without it when the next render is already waiting for the GPU."""
+    return bool(req.unload_after) or not hooks.may_stay()
 
 
 def resolve_mode(req: Request, notes: list[str]) -> tuple[Mode, bool]:
@@ -286,7 +292,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
                               check_interrupt=hooks.check_interrupt, on_text=hooks.on_text, phase=hooks.phase)
         hooks.phase("releasing")
         done, prov = prov, None                         # released before the report, so the report can say so
-        released = release(done, req.unload_after)
+        unload = _must_unload(req, hooks)
+        released = release(done, unload)
         sent_imgs = sum(1 for r in refs if r.sent and r.kind == "image")
         sent_vids = sum(1 for r in refs if r.sent and r.kind == "video")
         sent_aud = sum(1 for r in refs if r.sent and r.kind == "audio")
@@ -305,6 +312,8 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         report.extend("http: " + line for line in getattr(done, "log", []))
         if released:
             report.append("prompt model: " + released)
+            if unload and not req.unload_after:
+                report.append("prompt model: unload_after is off, but a render is waiting, so it does not stay")
         report.append("a model reply is not deterministic: change seed for another (same inputs = cached)")
         prompt = _format(_with_trigger(result["prompt"], req.trigger_line, report), req.output_format, m,
                          req.duration_seconds, req.aspect_ratio, refs, negative_out, report)
@@ -317,7 +326,7 @@ def write(req: Request, refs: list[media.Reference], hooks: Hooks | None = None,
         raise WriterError(scrub(e.message, secret)) from None
     finally:
         if prov is not None:                            # an error or Stop on the way
-            release(prov, req.unload_after)
+            release(prov, _must_unload(req, hooks))
 
 
 def _write_template(req: Request, m: Mode, lips: bool, refs: list[media.Reference], negative_out: str,
